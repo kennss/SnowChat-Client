@@ -3,16 +3,19 @@
 ///              digits (the default), digits of a free length, letters and
 ///              digits — stored as a salted Argon2id record, never as the
 ///              passcode or a fast hash of it. Checking runs the KDF off the
-///              UI isolate. A record in the old format (unsalted SHA-256 of a
-///              4–6 digit PIN, builds ≤ 1000) is replaced by the new one the
-///              first time it unlocks. Wrong guesses are counted on disk with
-///              growing waits, so killing the app does not reset them.
+///              UI isolate. Wrong guesses are counted on disk with growing
+///              waits, so killing the app does not reset them; the waits are
+///              measured with the boot clock, so setting the device clock
+///              forward does not end them either (SC-24).
 ///              Design: Documentation/TO-DO/2026-11-22-passcode-redesign-design.md.
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-11-22
-/// @lastUpdated 2026-11-22 (a [Perf] line with the KDF time — time and parameters only — to tune
-///              the parameters on phones)
+/// @lastUpdated 2026-11-29 (SC-24: waits are measured with the boot clock (boot_clock.dart) — stored as
+///              {start, length} on it, restarted in full after a reboot — not as a wall-clock end time;
+///              the old unsalted SHA-256 PIN record (`pin_hash`, builds ≤ 1000) is no longer read:
+///              discardOldRecords() deletes it and the old wall-clock wait at start-up). Earlier 2026-11-22
+///              (a [Perf] line with the KDF time — time and parameters only — to tune the parameters on phones)
 ///
 /// @functions
 ///  - PasscodeKind / PasscodeKindRules: the kinds and what each accepts
@@ -22,6 +25,7 @@
 ///  - PasscodeStore.check(): verify an entry (with the wait policy)
 ///  - PasscodeStore.lockedFor(): how long entries are refused now
 ///  - PasscodeStore.clearForReset(): forget the passcode (recovery-phrase reset)
+///  - PasscodeStore.discardOldRecords(): delete the pre-1006 PIN record and wall-clock wait (start-up)
 ///  - passcodeVerifier(): HMAC of the derived key — what the record keeps
 ///  - waitAfterFailures(): the wait policy
 ///
@@ -43,8 +47,9 @@ import 'dart:typed_data';
 import 'package:flutter/foundation.dart' show debugPrint;
 import 'package:snowchat_zkgroup/snowchat_zkgroup.dart';
 
-import '../crypto/hkdf.dart' show hmacSha256, sha256;
+import '../crypto/hkdf.dart' show hmacSha256;
 import '../storage/secure_storage.dart';
+import 'boot_clock.dart';
 
 /// The kinds of passcode. The lock screen shows the input that fits the kind;
 /// only the kind is stored, never the length.
@@ -243,38 +248,50 @@ class PasscodeLockedOut extends PasscodeCheck {
 
 /// The app passcode, in secure storage.
 class PasscodeStore {
-  PasscodeStore(this._storage, {DateTime Function()? now, Random? random})
-      : _now = now ?? DateTime.now,
+  PasscodeStore(this._storage, {int Function()? bootClock, Random? random})
+      : _bootClock = bootClock ?? bootClockMillis,
         _random = random ?? Random.secure();
 
   final SecureStorageService _storage;
-  final DateTime Function() _now;
+
+  /// Milliseconds on the boot clock (boot_clock.dart) — not settable by the
+  /// user, restarts from zero at every boot.
+  final int Function() _bootClock;
   final Random _random;
 
   static const String recordKey = 'passcode_v2';
 
-  /// The pre-2026-11-22 record: unsalted SHA-256 hex of a 4–6 digit PIN.
-  static const String legacyKey = 'pin_hash';
-
   static const String failuresKey = 'passcode_failures';
-  static const String lockedUntilKey = 'passcode_locked_until';
 
-  /// Whether a passcode is set (either format).
-  Future<bool> has() async =>
-      await _storage.containsKey(recordKey) ||
-      await _storage.containsKey(legacyKey);
+  /// The running wait: JSON {"start": boot-clock ms, "ms": length}.
+  static const String waitKey = 'passcode_wait';
 
-  /// The kind the lock screen should ask for. An old-format PIN (4–6 digits,
-  /// length not recorded) is asked for as [PasscodeKind.numeric].
+  /// Records of builds before 1006, deleted by [discardOldRecords]: the
+  /// unsalted SHA-256 hex of a 4–6 digit PIN, and the wait's end as a
+  /// wall-clock time.
+  static const String oldPinKey = 'pin_hash';
+  static const String oldLockedUntilKey = 'passcode_locked_until';
+
+  /// Whether a passcode is set.
+  Future<bool> has() => _storage.containsKey(recordKey);
+
+  /// The kind the lock screen should ask for.
   Future<PasscodeKind?> kind() async {
     final raw = await _storage.read(recordKey);
-    if (raw != null) return PasscodeRecord.tryParse(raw)?.kind;
-    if (await _storage.containsKey(legacyKey)) return PasscodeKind.numeric;
-    return null;
+    return raw == null ? null : PasscodeRecord.tryParse(raw)?.kind;
   }
 
-  /// Store [passcode] of [kind] as the app passcode (replacing any, in either
-  /// format) and clear the wrong-entry count. Throws [ArgumentError] when
+  /// Delete what builds before 1006 stored (start-up). Every account since
+  /// the 1006 server reset set its passcode in the current format, so an old
+  /// PIN record can only be left from an earlier install (the iOS keychain
+  /// outlives the app) — a fast hash of 4–6 digits that must not stay.
+  Future<void> discardOldRecords() async {
+    await _storage.delete(oldPinKey);
+    await _storage.delete(oldLockedUntilKey);
+  }
+
+  /// Store [passcode] of [kind] as the app passcode (replacing any) and
+  /// clear the wrong-entry count. Throws [ArgumentError] when
   /// it is not a valid passcode of that kind.
   Future<void> set(PasscodeKind kind, String passcode) async {
     final problem = kind.validate(passcode);
@@ -297,41 +314,46 @@ class PasscodeStore {
       verifier: verifier,
     );
     await _storage.write(recordKey, record.toJson());
-    await _storage.delete(legacyKey);
     await _clearFailures();
   }
 
   /// How long entries are refused from now (zero when they are not).
+  /// Measured on the boot clock: a wait started before the last reboot (the
+  /// clock is below its start) runs again in full from now — a restart makes
+  /// it longer, never shorter.
   Future<Duration> lockedFor() async {
-    final until = int.tryParse(await _storage.read(lockedUntilKey) ?? '');
-    if (until == null) return Duration.zero;
-    final left = until - _now().millisecondsSinceEpoch;
+    final raw = await _storage.read(waitKey);
+    if (raw == null) return Duration.zero;
+    final int start;
+    final int length;
+    try {
+      final map = jsonDecode(raw) as Map<String, dynamic>;
+      start = map['start'] as int;
+      length = map['ms'] as int;
+    } catch (_) {
+      // Unreadable: the longest wait, from now.
+      final longest = waitAfterFailures(1 << 20);
+      await _startWait(longest);
+      return longest;
+    }
+    final now = _bootClock();
+    if (now < start) {
+      await _startWait(Duration(milliseconds: length));
+      return Duration(milliseconds: length);
+    }
+    final left = start + length - now;
     return left > 0 ? Duration(milliseconds: left) : Duration.zero;
   }
 
   /// Check [entry]. While a wait is running nothing is checked. A right
-  /// entry clears the count; an old-format record that matches is replaced
-  /// by a new-format one in place.
+  /// entry clears the count.
   Future<PasscodeCheck> check(String entry) async {
     final wait = await lockedFor();
     if (wait > Duration.zero) return PasscodeLockedOut(wait);
 
-    final bool right;
     final raw = await _storage.read(recordKey);
-    if (raw != null) {
-      final record = PasscodeRecord.tryParse(raw);
-      right = record != null && await _matches(record, entry);
-    } else {
-      right = await _matchesLegacy(entry);
-      if (right) {
-        // Old format: re-store in the new one under the kind its length
-        // implies (old PINs were 4–6 digits).
-        await set(
-          entry.length == 6 ? PasscodeKind.numeric6 : PasscodeKind.numeric,
-          entry,
-        );
-      }
-    }
+    final record = raw == null ? null : PasscodeRecord.tryParse(raw);
+    final right = record != null && await _matches(record, entry);
 
     if (right) {
       await _clearFailures();
@@ -341,10 +363,7 @@ class PasscodeStore {
         (int.tryParse(await _storage.read(failuresKey) ?? '') ?? 0) + 1;
     await _storage.write(failuresKey, '$failures');
     final next = waitAfterFailures(failures);
-    if (next > Duration.zero) {
-      await _storage.write(lockedUntilKey,
-          '${_now().add(next).millisecondsSinceEpoch}');
-    }
+    if (next > Duration.zero) await _startWait(next);
     return PasscodeRejected(
       wait: next,
       attemptsLeft: max(0, kPasscodeFreeAttempts - failures),
@@ -355,7 +374,6 @@ class PasscodeStore {
   /// account with its recovery phrase and sets a new one next).
   Future<void> clearForReset() async {
     await _storage.delete(recordKey);
-    await _storage.delete(legacyKey);
     await _clearFailures();
   }
 
@@ -370,20 +388,15 @@ class PasscodeStore {
     return _equal(verifier, record.verifier);
   }
 
-  Future<bool> _matchesLegacy(String entry) async {
-    final stored = await _storage.read(legacyKey);
-    if (stored == null) return false;
-    final hash = sha256(Uint8List.fromList(utf8.encode(entry)));
-    final hex = hash.map((b) => b.toRadixString(16).padLeft(2, '0')).join();
-    return _equal(
-      Uint8List.fromList(utf8.encode(hex)),
-      Uint8List.fromList(utf8.encode(stored)),
-    );
-  }
+  /// Start a wait of [length] now (boot clock).
+  Future<void> _startWait(Duration length) => _storage.write(
+        waitKey,
+        jsonEncode({'start': _bootClock(), 'ms': length.inMilliseconds}),
+      );
 
   Future<void> _clearFailures() async {
     await _storage.delete(failuresKey);
-    await _storage.delete(lockedUntilKey);
+    await _storage.delete(waitKey);
   }
 
   /// Constant-time comparison (time depends on the length only).

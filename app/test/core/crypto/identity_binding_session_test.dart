@@ -8,7 +8,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-11-10
-/// @lastUpdated 2026-11-20 (bindings always mandatory: the legacy TOFU cases became refusals — an
+/// @lastUpdated 2026-11-29 (A-14: decrypt takes the sealed certificate's identity key — certifiedIdentityKey). Earlier 2026-11-20 (bindings always mandatory: the legacy TOFU cases became refusals — an
 ///              unbound bundle / binding-less sender is refused and nothing is recorded)
 ///
 /// @functions
@@ -299,6 +299,7 @@ void main() {
         deviceId: _devA,
         ciphertext: enc['ciphertext'] as Uint8List,
         messageType: 2,
+        certifiedIdentityKey: alice.signal.identityPublicKey!,
         envelopeDeviceId: _devA,
         identityDirectoryLookup: () async {
           lookups++;
@@ -326,6 +327,9 @@ void main() {
           deviceId: _devA,
           ciphertext: _utf8(jsonEncode(tampered)),
           messageType: 2,
+          // The binding layer is under test: the certificate is taken to
+          // vouch for the swapped header IK (Step 9 passes).
+          certifiedIdentityKey: mitm.identityKey,
           envelopeDeviceId: _devA,
         ),
         throwsA(_bindingRejected(IdentityBindingFailure.signatureInvalid)),
@@ -336,6 +340,7 @@ void main() {
         deviceId: _devA,
         ciphertext: enc['ciphertext'] as Uint8List,
         messageType: 2,
+        certifiedIdentityKey: alice.signal.identityPublicKey!,
         envelopeDeviceId: _devA,
       );
       expect(utf8.decode(pt), 'hello');
@@ -350,6 +355,7 @@ void main() {
           deviceId: _devA,
           ciphertext: enc['ciphertext'] as Uint8List,
           messageType: 2,
+          certifiedIdentityKey: alice.signal.identityPublicKey!,
           envelopeDeviceId: 'cccccccc-4444-4444-8444-444444444444',
         ),
         throwsA(_bindingRejected(IdentityBindingFailure.deviceMismatch)),
@@ -367,6 +373,7 @@ void main() {
         deviceId: _devA,
         ciphertext: enc['ciphertext'] as Uint8List,
         messageType: 2,
+        certifiedIdentityKey: alice.signal.identityPublicKey!,
         envelopeDeviceId: _devA,
         identityDirectoryLookup: () async {
           lookups++;
@@ -402,6 +409,7 @@ void main() {
           deviceId: _devA,
           ciphertext: enc['ciphertext'] as Uint8List,
           messageType: 2,
+          certifiedIdentityKey: alice.signal.identityPublicKey!,
           envelopeDeviceId: _devA,
         ),
         throwsA(_bindingRejected(IdentityBindingFailure.downgrade)),
@@ -418,6 +426,7 @@ void main() {
           deviceId: _devA,
           ciphertext: enc['ciphertext'] as Uint8List,
           messageType: 2,
+          certifiedIdentityKey: alice.signal.identityPublicKey!,
           envelopeDeviceId: _devA,
           identityDirectoryLookup: () async => RemoteIdentityDirectory(
             accountPublicKey: other.accountPub,
@@ -446,6 +455,7 @@ void main() {
           deviceId: _devA,
           ciphertext: enc['ciphertext'] as Uint8List,
           messageType: 2,
+          certifiedIdentityKey: alice.signal.identityPublicKey!,
           envelopeDeviceId: _devA,
           identityDirectoryLookup: () async => throw StateError('offline'),
         ),

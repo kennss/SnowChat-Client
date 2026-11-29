@@ -10,7 +10,8 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-03-29
-/// @lastUpdated 2026-11-23 (call_show_caller_name — whether system call screens show the
+/// @lastUpdated 2026-11-29 (notification_content — how much a local notification shows; absent = the
+///              default for this device, notification_content.dart). Earlier 2026-11-23 (call_show_caller_name — whether system call screens show the
 ///              caller's name; absent = on). Earlier 2026-11-22 (the PIN API (storePin / getPin / verifyPin / hasPin, unsalted SHA-256) moved to
 ///              PasscodeStore — salted Argon2id; auto-lock delay and biometric lock persisted).
 ///              Earlier 2026-04-30 (Phase E-2 v3.1: relaxed-key routing for VoIP
@@ -29,6 +30,8 @@
 ///  - SecureStorageService.storeBiometricLock() / getBiometricLock(): biometric unlock on/off
 ///  - SecureStorageService.storeCallShowCallerName() / getCallShowCallerName(): caller name on
 ///    system call screens (default on)
+///  - SecureStorageService.storeNotificationContent() / getNotificationContent(): how much a local
+///    notification shows (null = never chosen)
 ///    (the app passcode itself is core/security/passcode.dart — PasscodeStore)
 ///  - SecureStorageService.storeDisplayName(name): store nickname
 ///  - SecureStorageService.getDisplayName(): read nickname
@@ -40,6 +43,8 @@ import 'dart:io' show Platform;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+
+import '../notifications/notification_content.dart';
 
 /// Wrapper around flutter_secure_storage.
 /// iOS: Keychain (kSecAttrAccessibleWhenUnlockedThisDeviceOnly)
@@ -165,6 +170,7 @@ class SecureStorageService {
   static const _callShowCallerNameKey = 'call_show_caller_name';
   static const _autoLockSecondsKey = 'app_auto_lock_seconds';
   static const _biometricLockKey = 'app_biometric_lock';
+  static const _notificationContentKey = 'notification_content';
 
   /// Store display name (nickname).
   Future<void> storeDisplayName(String name) async {
@@ -244,4 +250,15 @@ class SecureStorageService {
 
   Future<bool> getBiometricLock() async =>
       await read(_biometricLockKey) == 'true';
+
+  /// A-16: how much a local notification shows (the user's choice).
+  Future<void> storeNotificationContent(NotificationContent level) async {
+    await write(_notificationContentKey, level.stored);
+  }
+
+  /// The level the user chose, or null when never chosen (the default then
+  /// depends on the app passcode — defaultNotificationContent). Throws when
+  /// the store cannot be read (device locked since boot).
+  Future<NotificationContent?> getNotificationContent() async =>
+      NotificationContent.fromStored(await read(_notificationContentKey));
 }

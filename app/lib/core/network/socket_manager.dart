@@ -3,7 +3,11 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-03-29
-/// @lastUpdated 2026-11-22 (no account or conversation id in a log line — logRef; no message_deleted
+/// @lastUpdated 2026-11-29 (W-14: the call signal ack is {accepted: true} or an error — doc
+///              only). Earlier 2026-11-29 (A-15: no message_status listener or onMessageStatus stream — the server
+///              sends no status events any more ("delivered" is the peer device's sealed receipt);
+///              sendSealedMessage sends no clientMessageId — nothing echoes it back). Earlier
+///              2026-11-22 (no account or conversation id in a log line — logRef; no message_deleted
 ///              listener — the server sends no such event any more). Earlier 2026-11-22 (a sealed message, a sealed call signal and a typing event go only to a
 ///              canonical SnowChat ID — `snow` + 32 lowercase hex; anything else is not sent (the
 ///              server refuses internal ids). Friend graph off the server — contract §12.2: no presence (online_users /
@@ -94,8 +98,6 @@ class SocketManager with WidgetsBindingObserver {
   // (Group messages are rows of the group queue — gv2_message.)
   final _incomingEnvelopeController =
       StreamController<Map<String, dynamic>>.broadcast();
-  final _messageStatusController =
-      StreamController<Map<String, dynamic>>.broadcast();
   final _typingController = StreamController<Map<String, dynamic>>.broadcast();
   final _connectionController = StreamController<bool>.broadcast();
   final _prekeysLowController = StreamController<void>.broadcast();
@@ -150,8 +152,6 @@ class SocketManager with WidgetsBindingObserver {
   Stream<Map<String, dynamic>> get onSealedCallSignaling =>
       _sealedCallSignalingController.stream;
 
-  Stream<Map<String, dynamic>> get onMessageStatus =>
-      _messageStatusController.stream;
   Stream<Map<String, dynamic>> get onTyping => _typingController.stream;
 
   // Phase 3: AI Desktop Task
@@ -513,13 +513,6 @@ class SocketManager with WidgetsBindingObserver {
       }
     });
 
-    // Message status update (delivered, read)
-    socket.on('message_status', (data) {
-      if (data is Map) {
-        _messageStatusController.add(Map<String, dynamic>.from(data));
-      }
-    });
-
     // Typing indicators
     socket.on('user_typing', (data) {
       if (namesV2Group(data)) return;
@@ -696,7 +689,6 @@ class SocketManager with WidgetsBindingObserver {
   ///
   /// [recipientId]: Recipient's SnowChat ID (for server routing)
   /// [sealedContent]: Base64-encoded sealed envelope bytes
-  /// [clientMessageId]: Client-generated local ID for round-trip matching
   /// [expiresIn]: Optional TTL in seconds
   /// [control]: Silent E2EE control envelope (read receipt etc.) — server
   ///            stores it as type='sealed_control': no push, no badge count,
@@ -704,7 +696,6 @@ class SocketManager with WidgetsBindingObserver {
   void sendSealedMessage({
     required String recipientId,
     required String sealedContent,
-    required String clientMessageId,
     int? expiresIn,
     bool control = false,
     Function(dynamic)? onAck,
@@ -722,7 +713,6 @@ class SocketManager with WidgetsBindingObserver {
     _socket!.emitWithAck('sealed_message', {
       'recipientId': recipientId,
       'sealedContent': sealedContent,
-      'clientMessageId': clientMessageId,
       if (expiresIn != null) 'expiresIn': expiresIn,
       if (control) 'control': true,
     }, ack: (response) {
@@ -806,7 +796,6 @@ class SocketManager with WidgetsBindingObserver {
     _socket = null;
     _incomingEnvelopeController.close();
     _gv2RowController.close();
-    _messageStatusController.close();
     _typingController.close();
     _connectionController.close();
     _prekeysLowController.close();
@@ -820,7 +809,8 @@ class SocketManager with WidgetsBindingObserver {
 
   /// Phase 8.2 VoIP: Sealed Sender signaling send (§24.2).
   /// Server does not know envelope contents and only performs memory-only relay.
-  /// onAck callback receives `{relayed: true}`, `{offline: true}`, or an error response.
+  /// onAck callback receives `{accepted: true}` or an error response — never the callee's
+  /// state (W-14).
   ///
   /// Path B v4 (C2) + Fix D/E (2026-05-06):
   /// - [signalType]: coarse type tag for server push gating.

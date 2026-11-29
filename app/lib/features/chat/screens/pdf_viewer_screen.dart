@@ -8,7 +8,8 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-05-11
-/// @lastUpdated 2026-05-11
+/// @lastUpdated 2026-11-29 (SC-22: the share copy is a ShareTempFiles copy — own folder, attachment
+///              protection class, deleted when the share returns)
 ///
 /// @functions
 ///  - PdfViewerScreen: full-screen PDF viewer StatefulWidget
@@ -16,13 +17,11 @@
 
 library;
 
-import 'dart:io';
-
 import 'package:flutter/material.dart';
-import 'package:path_provider/path_provider.dart';
 import 'package:pdfx/pdfx.dart';
 import 'package:share_plus/share_plus.dart';
 
+import '../../../core/storage/local_file_protection.dart';
 import '../models/message.dart';
 
 class PdfViewerScreen extends StatefulWidget {
@@ -71,13 +70,8 @@ class _PdfViewerScreenState extends State<PdfViewerScreen> {
     // on extension. Our stored attachments live at snowchat_attachments/{uuid}
     // with no .pdf extension after decryption — iOS would refuse to present
     // PDF actions otherwise.
-    final cleanName = widget.fileName
-        .split('/')
-        .last
-        .replaceAll(RegExp(r'[^A-Za-z0-9._-]'), '_');
-    final tempDir = await getTemporaryDirectory();
-    final tempPath = '${tempDir.path}/$cleanName'
-        '${cleanName.toLowerCase().endsWith('.pdf') ? '' : '.pdf'}';
+    final cleanName =
+        ShareTempFiles.safeName(widget.fileName, requiredExtension: '.pdf');
 
     Rect? origin;
     final box = context.findRenderObject() as RenderBox?;
@@ -87,11 +81,15 @@ class _PdfViewerScreenState extends State<PdfViewerScreen> {
     }
 
     try {
-      await File(widget.pdfPath).copy(tempPath);
-      await SharePlus.instance.share(ShareParams(
-        files: [XFile(tempPath, name: cleanName, mimeType: 'application/pdf')],
-        sharePositionOrigin: origin,
-      ));
+      // SC-22: the copy lives only while the share runs (ShareTempFiles).
+      await ShareTempFiles.share(
+        name: cleanName,
+        sourcePath: widget.pdfPath,
+        share: (path) => SharePlus.instance.share(ShareParams(
+          files: [XFile(path, name: cleanName, mimeType: 'application/pdf')],
+          sharePositionOrigin: origin,
+        )),
+      );
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(

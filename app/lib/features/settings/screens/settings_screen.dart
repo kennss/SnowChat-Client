@@ -3,7 +3,8 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-03-29
-/// @lastUpdated 2026-11-27 (wallet removed: no Wallet section — network tile, Hidden Accounts — and
+/// @lastUpdated 2026-11-29 (Notifications: "Notification Content" — name and message / name only /
+///              nothing (A-16); reset also deletes share copies (SC-22)). Earlier 2026-11-27 (wallet removed: no Wallet section — network tile, Hidden Accounts — and
 ///              the reset warning no longer names wallet data; no AppConfig). Earlier 2026-11-23 (Privacy: "Show caller name on calls" — whether the system call
 ///              screens show the name this phone knows for the other party; default on).
 ///              Earlier 2026-11-22 (Security: Change Passcode, Auto-Lock (default 1 min); biometric unlock
@@ -28,6 +29,8 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import '../../../core/call/call_permission_helper.dart';
 import '../../../core/network/account_deletion.dart';
+import '../../../core/notifications/notification_content.dart';
+import '../../../core/storage/local_file_protection.dart';
 import '../../../shared/constants/colors.dart';
 import '../../../shared/constants/sizes.dart';
 import '../../../shared/widgets/snow_avatar.dart';
@@ -175,6 +178,15 @@ class SettingsScreen extends ConsumerWidget {
             value: settings.notificationsEnabled,
             onChanged: (v) =>
                 ref.read(settingsProvider.notifier).setNotifications(v),
+          ),
+          // A-16: how much a notification shows on the lock screen and in
+          // the system's notification history.
+          _buildNavTile(
+            icon: Icons.visibility_off_rounded,
+            title: 'Notification Content',
+            subtitle: settings.notificationContent.label,
+            onTap: () => _pickNotificationContent(
+                context, ref, settings.notificationContent),
           ),
           // Android 14+ only: the full-screen-intent permission that lets an
           // incoming call show full-screen over the lock screen (otherwise it's
@@ -340,6 +352,48 @@ class SettingsScreen extends ConsumerWidget {
     );
     if (picked != null) {
       await ref.read(settingsProvider.notifier).setAutoLockSeconds(picked);
+    }
+  }
+
+  Future<void> _pickNotificationContent(
+      BuildContext context, WidgetRef ref, NotificationContent current) async {
+    final picked = await showModalBottomSheet<NotificationContent>(
+      context: context,
+      backgroundColor: SnowColors.surface,
+      builder: (ctx) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Padding(
+              padding: EdgeInsets.fromLTRB(16, 16, 16, 8),
+              child: Text(
+                'What notifications show on the lock screen and in the '
+                'notification history. They are made on this phone — the '
+                'server never sends a name or a message.',
+                style: TextStyle(color: SnowColors.textSecondary),
+              ),
+            ),
+            for (final level in NotificationContent.values)
+              ListTile(
+                title: Text(
+                  level.label,
+                  style: const TextStyle(color: SnowColors.textPrimary),
+                ),
+                subtitle: Text(
+                  level.description,
+                  style: const TextStyle(color: SnowColors.textSecondary),
+                ),
+                trailing: level == current
+                    ? const Icon(Icons.check_rounded, color: SnowColors.primary)
+                    : null,
+                onTap: () => Navigator.of(ctx).pop(level),
+              ),
+          ],
+        ),
+      ),
+    );
+    if (picked != null) {
+      await ref.read(settingsProvider.notifier).setNotificationContent(picked);
     }
   }
 
@@ -829,6 +883,8 @@ class SettingsScreen extends ConsumerWidget {
     //    (data-isolation leak). Runs before step 5 for that ordering reason.
     await ref.read(snowDatabaseProvider).close();
     await deleteDriftDatabaseFile(ref.read(secureStorageProvider));
+    // SC-22: no share copy survives the account either.
+    await ShareTempFiles.purge();
 
     // 5. Clear secure storage (identity, PIN, Signal keys — token already
     //    wiped in step 3, DB key in step 4, deleteAll covers everything else).

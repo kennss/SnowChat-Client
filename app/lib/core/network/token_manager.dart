@@ -27,7 +27,12 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-05-03
-/// @lastUpdated 2026-05-07 (transient-aware failure classification —
+/// @lastUpdated 2026-11-29 (A-10 / SC-21: every refresh makes one random attemptId
+///              (16 bytes, hex) and sends it on each of its retries — RefreshFn
+///              takes it. The server hands the cached rotation result only to a
+///              retry of the winning attempt; any other reuse of a rotated
+///              refresh token revokes the family. Held in memory only.)
+///              Earlier 2026-05-07 (transient-aware failure classification —
 ///              RefreshTransientFailure (network/5xx) does NOT count toward
 ///              the 3-strike expiredHard cap; only the 60s wall-clock cap
 ///              trips it. RefreshHardReject (4xx / malformed body) counts
@@ -47,12 +52,14 @@
 ///  - TokenManager.isMainIsolateOwner(): IsolateNameServer 가드 (BG isolate 차단)
 ///  - TokenManager._decodeExpAt(): JWT payload 의 exp claim → DateTime
 ///  - TokenManager._scheduleProactive(): exp - now - 0.2 × ttl 시점 Timer
+///  - newRefreshAttemptId(): 16 random bytes as lowercase hex — one per refresh
 
 library;
 
 import 'dart:async';
 import 'dart:convert';
 import 'dart:isolate' show ReceivePort;
+import 'dart:math' show Random;
 import 'dart:ui' show IsolateNameServer;
 
 import 'package:flutter/foundation.dart';
@@ -266,7 +273,25 @@ class TokenEvent {
 /// reject (defensive default). The actual classifier lives in the closure
 /// at `app/lib/app/providers.dart:tokenManagerProvider` so this layer stays
 /// HTTP-library-agnostic.
-typedef RefreshFn = Future<TokenSnapshot> Function(String refresh);
+/// [attemptId] is the same on every retry of one refresh and new for the next
+/// refresh (see [newRefreshAttemptId]); the HTTP implementation sends it with
+/// the refresh token.
+typedef RefreshFn = Future<TokenSnapshot> Function(String refresh, String attemptId);
+
+/// A refresh attemptId: 16 bytes from a secure random source, lowercase hex
+/// (32 chars — the server refuses any other shape). The server gives the
+/// cached result of a rotation only to a request carrying the attemptId that
+/// won it, so a retry of a refresh whose answer was lost still gets its pair,
+/// while someone replaying a stolen rotated token (who never saw the id) gets
+/// the family revoked. Never stored: a cold start begins a new attempt.
+String newRefreshAttemptId() {
+  final random = Random.secure();
+  final buffer = StringBuffer();
+  for (var i = 0; i < 16; i++) {
+    buffer.write(random.nextInt(256).toRadixString(16).padLeft(2, '0'));
+  }
+  return buffer.toString();
+}
 
 /// Network-side or transient server failure during a refresh attempt. The
 /// manager will retry these without counting toward `_kMaxAttempts`, capping
@@ -395,6 +420,8 @@ class TokenManager {
   Future<TokenSnapshot> _doRefresh(String reason) async {
     int hardAttempts = 0;
     DateTime? transientStartedAt;
+    // One attempt id for this refresh and all of its retries (A-10 / SC-21).
+    final attemptId = newRefreshAttemptId();
     try {
       while (true) {
         try {
@@ -402,7 +429,7 @@ class TokenManager {
           if (cur == null) {
             throw StateError('refresh: snapshot disappeared mid-flight');
           }
-          final next = await _refreshFn(cur.refresh);
+          final next = await _refreshFn(cur.refresh, attemptId);
           _current = next;
           await _saveAtomic();
           _scheduleProactive();

@@ -20,7 +20,10 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-11-11
-/// @lastUpdated 2026-11-21 (P5.6: AttachmentStorage.relativePathFor — a file id and an extension that cannot leave the directory). Earlier 2026-11-11
+/// @lastUpdated 2026-11-29 (SC-22: ShareTempFiles — the decrypted copy a share needs lives in its own
+///              folder under the temporary directory, gets the attachment protection class and is deleted
+///              when the share returns; the folder (and Android's share_plus cache) is emptied at start-up
+///              and on reset). Earlier 2026-11-21 (P5.6: AttachmentStorage.relativePathFor — a file id and an extension that cannot leave the directory). Earlier 2026-11-11
 ///
 /// @functions
 ///  - LocalFileProtection.excludeFromBackup(path): iOS backup exclusion
@@ -32,9 +35,12 @@
 ///  - AttachmentStorage.ensureDirectory(): create + protect the attachments dir
 ///  - AttachmentStorage.protectFile(path): enforce the class on a copied file
 ///  - AttachmentStorage.purgeContents(): delete every file in the dir (fresh DB)
+///  - ShareTempFiles.share(): a protected temporary copy for one share, deleted when it returns
+///  - ShareTempFiles.purge(): delete every share copy left behind (start-up, reset)
 library;
 
 import 'dart:io';
+import 'dart:math';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
@@ -177,5 +183,113 @@ class AttachmentStorage {
       }
     }
     return removed;
+  }
+}
+
+/// SC-22: the decrypted copy a share (or "Save to Files") needs. Share
+/// targets read the file's name and extension, so the copy keeps the
+/// attachment's original (sanitized) name — which is why it cannot be the
+/// stored file itself (`snowchat_attachments/{uuid}.{ext}`). Each share gets
+/// its own folder `<temporary>/snowchat_share/<random>/`; the copy gets the
+/// attachments' protection class and the folder is deleted as soon as the
+/// share returns, whatever happened. Copies left by a process that died
+/// mid-share are deleted at start-up and on reset ([purge]).
+class ShareTempFiles {
+  /// Folder under the temporary directory that holds every share copy.
+  static const String directoryName = 'snowchat_share';
+
+  /// share_plus (Android) copies the shared files into `<cache>/share_plus/`
+  /// and serves them from there; it empties that folder only at the next
+  /// share. Emptied with ours.
+  static const String _sharePlusCacheName = 'share_plus';
+
+  static final RegExp _unsafe = RegExp(r'[^A-Za-z0-9._-]');
+
+  /// Where the temporary directory is (tests point it at a scratch folder).
+  @visibleForTesting
+  static Future<Directory> Function() temporaryDirectory = getTemporaryDirectory;
+
+  /// The name a share copy is written under: the last path segment of
+  /// [fileName] with anything but letters, digits, '.', '_' and '-' replaced,
+  /// and [requiredExtension] (e.g. '.pdf') appended when it is missing.
+  static String safeName(String fileName, {String? requiredExtension}) {
+    var name = fileName.split('/').last.replaceAll(_unsafe, '_');
+    if (name.isEmpty || name == '.' || name == '..') name = 'file';
+    if (requiredExtension != null &&
+        !name.toLowerCase().endsWith(requiredExtension.toLowerCase())) {
+      name = '$name$requiredExtension';
+    }
+    return name;
+  }
+
+  /// Write the plaintext — copied from [sourcePath] or [bytes] (exactly
+  /// one) — to a fresh share folder as [name] (already [safeName]d), run
+  /// [share] with its path, and delete the folder when [share] completes or
+  /// throws. Returns what [share] returns.
+  static Future<T> share<T>({
+    required String name,
+    String? sourcePath,
+    Uint8List? bytes,
+    required Future<T> Function(String path) share,
+  }) async {
+    if ((sourcePath == null) == (bytes == null)) {
+      throw ArgumentError('exactly one of sourcePath and bytes');
+    }
+    final root = await _root();
+    final folder = Directory(p.join(root.path, _randomFolderName()));
+    await folder.create(recursive: true);
+    try {
+      final path = p.join(folder.path, name);
+      if (sourcePath != null) {
+        await File(sourcePath).copy(path);
+      } else {
+        await File(path).writeAsBytes(bytes!, flush: true);
+      }
+      // iOS: the same class as the attachments (unreadable while locked
+      // once closed). The tmp directory is not backed up.
+      await LocalFileProtection.protectAttachmentFile(path);
+      return await share(path);
+    } finally {
+      try {
+        if (folder.existsSync()) folder.deleteSync(recursive: true);
+      } catch (e) {
+        debugPrint('[FileProtection] ❌ share copy not deleted: ${e.runtimeType}');
+      }
+    }
+  }
+
+  /// Delete every share copy left behind, and share_plus's Android cache.
+  /// Returns the number of entries removed. Never throws.
+  static Future<int> purge() async {
+    var removed = 0;
+    try {
+      final tmp = await temporaryDirectory();
+      for (final name in [
+        directoryName,
+        if (Platform.isAndroid) _sharePlusCacheName,
+      ]) {
+        final dir = Directory(p.join(tmp.path, name));
+        if (!dir.existsSync()) continue;
+        for (final entity in dir.listSync(followLinks: false)) {
+          try {
+            entity.deleteSync(recursive: true);
+            removed++;
+          } catch (e) {
+            debugPrint('[FileProtection] ❌ share copy not purged: ${e.runtimeType}');
+          }
+        }
+      }
+    } catch (e) {
+      debugPrint('[FileProtection] ❌ share copies purge failed: ${e.runtimeType}');
+    }
+    return removed;
+  }
+
+  static Future<Directory> _root() async =>
+      Directory(p.join((await temporaryDirectory()).path, directoryName));
+
+  static String _randomFolderName() {
+    final random = Random.secure();
+    return List.generate(16, (_) => random.nextInt(16).toRadixString(16)).join();
   }
 }

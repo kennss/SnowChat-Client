@@ -8,7 +8,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-11-21
-/// @lastUpdated 2026-11-23 (_CallKit records showIncoming / updateCallerName: the Android branch
+/// @lastUpdated 2026-11-29 (W-14: the fake signaling answers SendResult.accepted). Earlier 2026-11-23 (_CallKit records showIncoming / updateCallerName: the Android branch
 ///              of CallNotifier now runs under debugDefaultTargetPlatformOverride)
 ///
 /// @functions
@@ -42,7 +42,7 @@ class _Signaling extends Fake implements CallSignaling {
     required Map<String, dynamic> innerPayload,
   }) async {
     sent.add((eventType, innerPayload));
-    return const SendResult.relayed();
+    return const SendResult.accepted();
   }
 }
 

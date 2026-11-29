@@ -10,7 +10,8 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-11-13
-/// @lastUpdated 2026-11-21 (no IdentityKeyChangedException (the legacy identity policy is gone)). Earlier 2026-11-20
+/// @lastUpdated 2026-11-29 (A-14: Gv2SignalSessions.decrypt takes the certificate's identity key — only
+///              a session with that identity opens the envelope). Earlier 2026-11-21 (no IdentityKeyChangedException (the legacy identity policy is gone)). Earlier 2026-11-20
 ///
 /// @functions
 ///  - Gv2PairwiseCrypto: seal / open / reset / forget, as the pairwise layer
@@ -129,11 +130,15 @@ abstract interface class Gv2SignalSessions {
   /// [certifiedIdentityKey].
   int messageTypeOf(Uint8List ciphertext, Uint8List certifiedIdentityKey);
 
+  /// The plaintext of [ciphertext] from [peer]; only a session established
+  /// with [certifiedIdentityKey] (the sealed certificate's identity) may
+  /// open it (A-14).
   Future<Uint8List> decrypt(
     String peer,
     String deviceId,
     Uint8List ciphertext,
     int messageType,
+    Uint8List certifiedIdentityKey,
   );
 
   /// Archive the session with [peer] and set up a new one, telling no one.
@@ -214,6 +219,7 @@ class Gv2SealedPairwiseCrypto implements Gv2PairwiseCrypto {
         unsealed.senderDeviceId,
         unsealed.drCiphertext,
         messageType,
+        unsealed.senderIdentityKey,
       );
       return Gv2PairwiseOpened(
         senderSnowId: sender,
@@ -281,11 +287,13 @@ class Gv2SessionManagerSessions implements Gv2SignalSessions {
     String deviceId,
     Uint8List ciphertext,
     int messageType,
+    Uint8List certifiedIdentityKey,
   ) => _manager.decrypt(
     peer,
     deviceId,
     ciphertext,
     messageType,
+    certifiedIdentityKey: certifiedIdentityKey,
     envelopeDeviceId: deviceId,
   );
 

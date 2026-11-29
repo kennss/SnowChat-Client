@@ -6,7 +6,8 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-05-03
-/// @lastUpdated 2026-05-03
+/// @lastUpdated 2026-11-29 (A-10: RefreshFn takes the attemptId; new group — the retries of one
+///              refresh carry the same attemptId, the next refresh a new one, always 32 hex chars)
 ///
 /// @functions
 ///  - _MemoryStorage: in-memory SecureStorageService stub for isolation
@@ -77,7 +78,7 @@ void main() {
       var refreshCount = 0;
       final tm = TokenManager(
         storage: storage,
-        refreshFn: (refresh) async {
+        refreshFn: (refresh, _) async {
           refreshCount++;
           // Yield to give all other concurrent callers time to enter the
           // mutex check before this one resolves.
@@ -109,7 +110,7 @@ void main() {
         storage: storage,
         // Each refresh returns a token that is also already expired so the
         // next ensureFresh sees a stale snapshot and fires again.
-        refreshFn: (refresh) async {
+        refreshFn: (refresh, _) async {
           refreshCount++;
           return _makeSnapshot(expInSeconds: -10, version: refreshCount + 1);
         },
@@ -130,7 +131,7 @@ void main() {
       final events = <TokenEvent>[];
       final tm = TokenManager(
         storage: storage,
-        refreshFn: (_) async => throw Exception('network down'),
+        refreshFn: (_, _) async => throw Exception('network down'),
       );
       tm.events.listen(events.add);
       await tm.setFromLogin(_makeSnapshot(expInSeconds: -10, version: 1));
@@ -161,7 +162,7 @@ void main() {
       final attemptTimes = <DateTime>[];
       final tm = TokenManager(
         storage: storage,
-        refreshFn: (_) async {
+        refreshFn: (_, _) async {
           attemptTimes.add(DateTime.now());
           throw Exception('boom');
         },
@@ -184,6 +185,45 @@ void main() {
     }, timeout: const Timeout(Duration(seconds: 30)));
   });
 
+  group('Refresh attemptId (A-10)', () {
+    test('the retries of one refresh carry the same attemptId, the next refresh a new one',
+        () async {
+      final storage = _MemoryStorage();
+      final seen = <String>[];
+      var calls = 0;
+      final tm = TokenManager(
+        storage: storage,
+        refreshFn: (_, attemptId) async {
+          seen.add(attemptId);
+          calls++;
+          // The first refresh fails once (its retry must reuse the id), then
+          // every call succeeds with a token that is already stale, so the
+          // next ensureFresh refreshes again.
+          if (calls == 1) throw RefreshTransientFailure(Exception('lost answer'));
+          return _makeSnapshot(expInSeconds: -10, version: calls + 1);
+        },
+      );
+      await tm.setFromLogin(_makeSnapshot(expInSeconds: -10, version: 1));
+
+      await tm.ensureFresh(reason: 'first');
+      await tm.ensureFresh(reason: 'second');
+
+      expect(seen.length, 3);
+      expect(seen[0], seen[1], reason: 'a retry repeats its attemptId');
+      expect(seen[2], isNot(seen[0]), reason: 'the next refresh makes a new one');
+      for (final id in seen) {
+        expect(RegExp(r'^[0-9a-f]{32}$').hasMatch(id), isTrue,
+            reason: 'the server takes 32 lowercase hex chars only');
+      }
+      tm.dispose();
+    }, timeout: const Timeout(Duration(seconds: 30)));
+
+    test('newRefreshAttemptId is random', () {
+      final ids = List.generate(64, (_) => newRefreshAttemptId()).toSet();
+      expect(ids.length, 64);
+    });
+  });
+
   group('hydrate — v2 envelope', () {
     test('reads stored snapshot and emits hydrated', () async {
       final storage = _MemoryStorage();
@@ -193,7 +233,7 @@ void main() {
       final events = <TokenEvent>[];
       final tm = TokenManager(
         storage: storage,
-        refreshFn: (_) async => throw StateError('should not be called'),
+        refreshFn: (_, _) async => throw StateError('should not be called'),
       );
       tm.events.listen(events.add);
       await tm.hydrateFromStorage();
@@ -216,7 +256,7 @@ void main() {
 
       final tm = TokenManager(
         storage: storage,
-        refreshFn: (_) async => throw StateError('should not be called'),
+        refreshFn: (_, _) async => throw StateError('should not be called'),
       );
       await tm.hydrateFromStorage();
 
@@ -236,7 +276,7 @@ void main() {
       final storage = _MemoryStorage();
       final tm = TokenManager(
         storage: storage,
-        refreshFn: (_) async => throw StateError('should not be called'),
+        refreshFn: (_, _) async => throw StateError('should not be called'),
       );
       await tm.hydrateFromStorage();
       expect(tm.snapshot, isNull);
@@ -249,7 +289,7 @@ void main() {
       final storage = _MemoryStorage();
       final tm = TokenManager(
         storage: storage,
-        refreshFn: (_) async => throw StateError('should not be called'),
+        refreshFn: (_, _) async => throw StateError('should not be called'),
       );
       final events = <TokenEvent>[];
       tm.events.listen(events.add);
@@ -273,7 +313,7 @@ void main() {
       var refreshCount = 0;
       final tm = TokenManager(
         storage: storage,
-        refreshFn: (_) async {
+        refreshFn: (_, _) async {
           refreshCount++;
           return _makeSnapshot(version: 99);
         },

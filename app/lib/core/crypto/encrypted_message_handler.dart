@@ -3,7 +3,14 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-03-29
-/// @lastUpdated 2026-11-27 (wallet removed: no transfer_* dispatcher, validators or transfer bus
+/// @lastUpdated 2026-11-29 (A-15: sendSealedDeliveryReceipt() — the silent sealed control telling a
+///              sender its messages are stored on this device (inner type 'delivery_receipt'), surfaced
+///              on decrypt as metadata `_isDeliveryReceipt`; a peer's read / delivery receipt is read
+///              with at most maxReceiptIds ids; _sendSealedControl checks the live socket
+///              (isReadyToSend) before the ratchet steps; no wire clientMessageId and no
+///              newWireMessageId() — the server echoes nothing back any more, so sendSealedMessage takes
+///              no wire id). Earlier 2026-11-29 (A-14: the sealed decrypt hands the certificate's identity key to decrypt() —
+///              only a session with that identity opens the message). Earlier 2026-11-27 (wallet removed: no transfer_* dispatcher, validators or transfer bus
 ///              and no solana import — an inner transfer_* type is now an unknown type, consumed
 ///              and never shown (_isUnknownType)). Earlier 2026-11-22 (review fixes: every sealed 1:1 plaintext is padded with spaces to a multiple
 ///              of sealedPlaintextBlock (512 bytes — encodeSealedPlaintext), so a contact notice, a
@@ -38,10 +45,10 @@
 ///  - EncryptedMessageHandler.sendSealedMessage(): Send Sealed Sender 1:1 encrypted message (seal() wraps DR ciphertext)
 ///  - EncryptedMessageHandler.sendSealedPayload(): Seal a raw inner payload (contact notices) after refreshing the peer's identity
 ///  - EncryptedMessageHandler.sendSealedSessionReset(): Sealed control telling the peer this device re-established the session
-///  - EncryptedMessageHandler.sendSealedReadReceipt() / sendSealedUnsend() / sendSealedDeleteChat(): silent sealed controls
+///  - EncryptedMessageHandler.sendSealedReadReceipt() / sendSealedDeliveryReceipt() / sendSealedUnsend() / sendSealedDeleteChat(): silent sealed controls
 ///  - EncryptedMessageHandler.sendSealedGroupInvite(): the group protocol v2 invite over the sealed 1:1 path
 ///  - EncryptedMessageHandler.decryptSealedMessage(): Sealed Sender unseal + DR decrypt -> return Message
-///  - newWireMessageId(): a random UUID for a sealed send's wire clientMessageId
+///  - maxReceiptIds: the most ids a peer's read / delivery receipt is read with
 ///  - encodeSealedPlaintext(): the inner JSON as UTF-8, padded with spaces to a multiple of
 ///    sealedPlaintextBlock
 
@@ -50,7 +57,6 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:flutter/foundation.dart';
-import 'package:uuid/uuid.dart';
 
 import '../blocking/block_list.dart' show BlockedSenderException;
 import '../contacts/contact_notice.dart';
@@ -88,12 +94,6 @@ class SealedDecryptException implements Exception {
   String toString() => 'SealedDecryptException: $cause';
 }
 
-/// A random UUID for the wire `clientMessageId` of a sealed send. The
-/// server echoes it back and stores it with the row; it must say nothing —
-/// not the kind of envelope, not the time, not the local message id
-/// (contract §12.2, SC-25).
-String newWireMessageId() => const Uuid().v4();
-
 /// Every sealed 1:1 plaintext is padded to a multiple of this many bytes
 /// (contract §12.4 "padding"). Measured (sealed_padding_test.dart): a contact
 /// notice with this account's name certificate, a short message with the
@@ -101,6 +101,12 @@ String newWireMessageId() => const Uuid().v4();
 /// envelopes are the same size — first contact (a prekey message) and later
 /// alike.
 const int sealedPlaintextBlock = 512;
+
+/// The most message ids one read or delivery receipt may name: a peer's
+/// receipt with more is cut to this many (an unbounded list made the
+/// database update fail on the SQLite variable limit). This app's own
+/// delivery receipts name at most 100.
+const int maxReceiptIds = 1000;
 
 /// [payload] as the plaintext of a sealed 1:1 envelope: its UTF-8 JSON
 /// followed by spaces (0x20) up to the next multiple of
@@ -122,8 +128,9 @@ Uint8List encodeSealedPlaintext(Map<String, dynamic> payload) {
 /// - Unseals and decrypts incoming sealed envelopes
 /// - Carries the sealed invite of group protocol v2 and the contact notices
 ///
-/// Socket send payload: { recipientId, sealedContent (base64),
-///   clientMessageId (random UUID), expiresIn?, control? }
+/// Socket send payload: { recipientId, sealedContent (base64), expiresIn?,
+///   control? } — nothing else: the local message id travels only inside the
+///   E2EE payload (`cid`).
 ///
 /// IMPORTANT: This handler never logs plaintext message content.
 class EncryptedMessageHandler {
@@ -214,16 +221,11 @@ class EncryptedMessageHandler {
   ///
   /// The server never learns the sender identity — only the recipient can
   /// unseal and discover who sent the message.
-  ///
-  /// [wireMessageId] is the wire `clientMessageId` — a new
-  /// [newWireMessageId] for every send, chosen by the caller so that it can
-  /// match the server's status events (which echo it) to its message.
   Future<void> sendSealedMessage({
     required String conversationId,
     required String recipientId,
     required String text,
     required String clientMessageId,
-    required String wireMessageId,
     String? attachmentFileKey,
     MessageType type = MessageType.text,
     Map<String, dynamic>? metadata,
@@ -296,13 +298,12 @@ class EncryptedMessageHandler {
       messageContext: sealedType1to1,
     );
 
-    // Step 6: Send via socket 'sealed_message' event. The wire id is a
-    // random UUID; [clientMessageId] travels only inside the E2EE payload
-    // (`cid`, the receiver's duplicate guard).
+    // Step 6: Send via socket 'sealed_message' event. [clientMessageId]
+    // travels only inside the E2EE payload (`cid`, the receiver's duplicate
+    // guard).
     _socketManager.sendSealedMessage(
       recipientId: recipientId,
       sealedContent: base64Encode(sealedEnvelope),
-      clientMessageId: wireMessageId,
       expiresIn: ttlSeconds,
       onAck: onAck,
     );
@@ -359,7 +360,6 @@ class EncryptedMessageHandler {
     _socketManager.sendSealedMessage(
       recipientId: recipientId,
       sealedContent: base64Encode(sealedEnvelope),
-      clientMessageId: newWireMessageId(),
       control: control,
       onAck: onAck,
     );
@@ -391,6 +391,29 @@ class EncryptedMessageHandler {
         'type': 'read_receipt',
         'readIds': readIds,
         'readAt': DateTime.now().millisecondsSinceEpoch,
+      },
+    );
+  }
+
+  /// Send a sealed E2EE delivery receipt to [recipientId] (1:1 only): the
+  /// messages [deliveredIds] (server row ids — the drift PK both peers share)
+  /// are stored on this device. The only "delivered" a sender gets (A-15):
+  /// the server says nothing about delivery. A silent sealed_control like the
+  /// read receipt — never pushed, opaque to the server. Best effort: false
+  /// when it could not be sent (socket down, no sealed channel yet) — a lost
+  /// receipt costs only the delivered mark, and a read receipt still comes.
+  /// Whom to send it to is the caller's (DeliveryReceiptBatcher: only
+  /// accounts this user chose).
+  Future<bool> sendSealedDeliveryReceipt({
+    required String recipientId,
+    required List<String> deliveredIds,
+  }) async {
+    if (deliveredIds.isEmpty) return false;
+    return _sendSealedControl(
+      recipientId: recipientId,
+      payload: {
+        'type': 'delivery_receipt',
+        'deliveredIds': deliveredIds,
       },
     );
   }
@@ -487,7 +510,10 @@ class EncryptedMessageHandler {
       throw StateError(
           'SealedSenderService or SenderCertificateManager not configured');
     }
-    if (!_socketManager.isConnected) return false;
+    // The live socket state, not the connection flag: a stale flag would let
+    // the ratchet step and then the socket drop the envelope while this
+    // still answered true.
+    if (!_socketManager.isReadyToSend) return false;
 
     await _sessionManager.ensureSession(recipientId);
 
@@ -520,7 +546,6 @@ class EncryptedMessageHandler {
     _socketManager.sendSealedMessage(
       recipientId: recipientId,
       sealedContent: base64Encode(sealedEnvelope),
-      clientMessageId: newWireMessageId(),
       control: true,
     );
     return true;
@@ -592,7 +617,6 @@ class EncryptedMessageHandler {
     _socketManager.sendSealedMessage(
       recipientId: recipientId,
       sealedContent: base64Encode(sealedEnvelope),
-      clientMessageId: newWireMessageId(),
       onAck: (response) {
         if (accepted.isCompleted) return;
         accepted.complete(response is Map && response['messageId'] is String);
@@ -721,6 +745,7 @@ class EncryptedMessageHandler {
         senderDeviceId,
         unsealed.drCiphertext,
         messageType,
+        certifiedIdentityKey: unsealed.senderIdentityKey,
         envelopeDeviceId: senderDeviceId,
       );
 
@@ -753,8 +778,9 @@ class EncryptedMessageHandler {
       // generic Message build so it can never render as a phantom bubble.
       if (payload['type'] == 'read_receipt') {
         final rawIds = payload['readIds'];
-        final readIds =
-            rawIds is List ? rawIds.whereType<String>().toList() : <String>[];
+        final readIds = rawIds is List
+            ? rawIds.whereType<String>().take(maxReceiptIds).toList()
+            : <String>[];
         return Message(
           id: messageId,
           conversationId: resolvedConversationId,
@@ -766,6 +792,29 @@ class EncryptedMessageHandler {
           metadata: {
             '_isReadReceipt': true,
             'readIds': readIds,
+          },
+        );
+      }
+
+      // Sealed delivery receipt (A-15): the peer stored our messages. Silent
+      // like the read receipt; surfaced via metadata so MessageQueue's control
+      // branch flips outgoingStatus 'sent' → 'delivered' and ACKs.
+      if (payload['type'] == 'delivery_receipt') {
+        final rawIds = payload['deliveredIds'];
+        final deliveredIds = rawIds is List
+            ? rawIds.whereType<String>().take(maxReceiptIds).toList()
+            : <String>[];
+        return Message(
+          id: messageId,
+          conversationId: resolvedConversationId,
+          senderSnowchatId: senderId,
+          plaintext: '',
+          timestamp: timestamp,
+          type: MessageType.system,
+          status: MessageStatus.delivered,
+          metadata: {
+            '_isDeliveryReceipt': true,
+            'deliveredIds': deliveredIds,
           },
         );
       }

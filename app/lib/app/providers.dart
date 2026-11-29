@@ -3,7 +3,12 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-03-29
-/// @lastUpdated 2026-11-27 (wallet removed: no solanaNetworkProvider, no transferEventBusProvider,
+/// @lastUpdated 2026-11-29 (A-15: the message queue gets a DeliveryReceiptBatcher — sealed delivery
+///              receipts to accounts this user chose; the 1:1 outbox reads no server status events).
+///              Earlier 2026-11-29 (A-10: the refresh call sends the TokenManager's attemptId with the refresh token).
+///              Earlier 2026-11-29 (startup deletes the pre-1006 passcode records (SC-24) and the share copies a
+///              dead process left (SC-22); notificationServiceProvider gives NotificationService the
+///              notification content reader (A-16)). Earlier 2026-11-27 (wallet removed: no solanaNetworkProvider, no transferEventBusProvider,
 ///              no transfer recovery at startup; the message handler takes no transfer bus).
 ///              Earlier 2026-11-23 (callProvider gets the "Show caller name on calls" reader — SettingsNotifier.callShowCallerNameForCall). Earlier 2026-11-22 (notificationServiceProvider no longer asks the microphone — askStartupPrompts in PushService owns the start prompts). Earlier 2026-11-22 (review fixes: contactSyncProvider runs a ContactSyncRunner — one run at a
 ///              time, one timer, cancelled on dispose, re-armed when a block / unblock makes the
@@ -104,6 +109,7 @@ import '../core/group_v2/gv2_outbox.dart' show Gv2MessageSent;
 import '../core/group_v2/gv2_pairwise_crypto.dart';
 import '../core/group_v2/gv2_runtime.dart';
 import '../core/group_v2/gv2_trusted_keys.dart';
+import '../core/messaging/delivery_receipts.dart';
 import '../core/messaging/direct_outbox.dart';
 import '../core/messaging/global_message_router.dart';
 import '../core/messaging/gv2_message_sink.dart';
@@ -245,6 +251,18 @@ final appStartupProvider = FutureProvider<bool>((ref) async {
   unawaited(AttachmentStorage.ensureDirectory().then((_) {},
       onError: (Object e) =>
           debugPrint('[AppStartup] attachments dir protection failed: $e')));
+
+  // SC-24: what builds before 1006 stored for the passcode (an unsalted PIN
+  // hash, a wall-clock wait) is deleted — never read.
+  try {
+    await ref.read(passcodeStoreProvider).discardOldRecords();
+  } catch (e) {
+    debugPrint('[AppStartup] old passcode records not deleted: ${e.runtimeType}');
+  }
+
+  // SC-22: share copies a process left behind (it died while a share sheet
+  // was open) are deleted — a share copy never outlives its share.
+  unawaited(ShareTempFiles.purge());
 
   // Phase 11 (2026-05-04 fresh-install fix): wire authTokenSyncProvider
   // BEFORE the no-identity early return. Previously the wire happened only
@@ -448,7 +466,7 @@ final tokenManagerProvider = Provider<TokenManager>((ref) {
   late final TokenManager mgr;
   mgr = TokenManager(
     storage: ref.read(secureStorageProvider),
-    refreshFn: (refresh) async {
+    refreshFn: (refresh, attemptId) async {
       // 2026-05-07 — failure classification lives here so token_manager.dart
       // stays HTTP-library-agnostic. Transient (network unreachable / 5xx /
       // request cancel) → RefreshTransientFailure (manager retries without
@@ -462,7 +480,8 @@ final tokenManagerProvider = Provider<TokenManager>((ref) {
       try {
         res = await refreshDio.post(
           ApiEndpoints.authRefresh,
-          data: {'refreshToken': refresh},
+          // attemptId: the same on this refresh's retries only (A-10 / SC-21).
+          data: {'refreshToken': refresh, 'attemptId': attemptId},
         );
       } on DioException catch (e, st) {
         final code = e.response?.statusCode;
@@ -1074,6 +1093,26 @@ final messageQueueProvider = Provider<MessageQueue>((ref) {
   queue.onPeerNameCert = (sender, cert) async {
     await ref.read(nameCertServiceProvider).receive(sender, cert);
   };
+  // A-15: the delivered mark is this device's to give — a sealed delivery
+  // receipt for each stored message, only to accounts this user chose.
+  final receipts = DeliveryReceiptBatcher(
+    send: (peer, ids) => ref
+        .read(encryptedMessageHandlerProvider)
+        .sendSealedDeliveryReceipt(recipientId: peer, deliveredIds: ids),
+    isChosen: (peer) => ref.read(verifiedIdentityStoreProvider).isVouched(peer),
+  );
+  queue.deliveryReceipts = receipts;
+  // Receipts that could not go while the socket was down leave on connect.
+  final receiptsOnConnect = ref
+      .read(socketManagerProvider)
+      .onConnectionChange
+      .listen((connected) {
+    if (connected) unawaited(receipts.flush());
+  });
+  ref.onDispose(() {
+    unawaited(receiptsOnConnect.cancel());
+    receipts.dispose();
+  });
   // B-2: instantiating the handler subscribes it to identity store events.
   ref.read(identityChangeHandlerProvider);
   return queue;
@@ -1095,8 +1134,6 @@ final Provider<DirectOutbox> directOutboxProvider =
     handler: () => ref.read(encryptedMessageHandlerProvider),
     isConnected: () => socket.isReadyToSend,
     connectionChanges: socket.onConnectionChange,
-    // The server's status events (they name each send by its wire id).
-    statusEvents: socket.onMessageStatus,
     upload: (data, hash) =>
         ref.read(fileServiceProvider).uploadEncryptedFile(data, hash),
     documentsPath: () async => (await getApplicationDocumentsDirectory()).path,
@@ -1275,6 +1312,10 @@ final gv2RuntimeProvider = Provider<Gv2Runtime?>((ref) {
 // --- Notification Service ---
 final notificationServiceProvider = Provider<NotificationService>((ref) {
   final service = NotificationService();
+  // A-16: every local notification is worded at the level read just before
+  // it is shown.
+  service.contentLevel = () =>
+      ref.read(settingsProvider.notifier).notificationContentForDisplay();
   // Initialize async — callers should await initialize() before showing
   // notifications. The prompts (notifications, then the microphone) are
   // PushService's, through askStartupPrompts.

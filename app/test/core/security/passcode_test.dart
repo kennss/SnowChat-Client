@@ -1,28 +1,23 @@
 /// @file        passcode_test.dart
 /// @description PasscodeStore: the kinds' rules, the stored record (no
-///              passcode in it), checking, the wait policy kept on disk, the
-///              old SHA-256 PIN replaced on its first unlock, the reset; and
-///              the KDF time at the record's parameters (printed).
+///              passcode in it), checking, the wait policy kept on disk and
+///              measured on the boot clock (a reboot restarts it, the wall
+///              clock plays no part), the pre-1006 records deleted and never
+///              read, the reset; and the KDF time at the record's parameters
+///              (printed).
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-11-22
-/// @lastUpdated 2026-11-22
+/// @lastUpdated 2026-11-29 (SC-24: boot-clock waits; the old SHA-256 PIN is deleted, not migrated)
 ///
 /// @functions
 ///  - main(): the cases
 
-import 'dart:convert';
-import 'dart:typed_data';
-
 import 'package:flutter_test/flutter_test.dart';
-import 'package:snowchat/core/crypto/hkdf.dart' show sha256;
+import 'package:snowchat/core/security/boot_clock.dart';
 import 'package:snowchat/core/security/passcode.dart';
 
 import '../crypto/identity_test_support.dart';
-
-String _legacyHash(String pin) => sha256(Uint8List.fromList(utf8.encode(pin)))
-    .map((b) => b.toRadixString(16).padLeft(2, '0'))
-    .join();
 
 void main() {
   group('kinds', () {
@@ -89,9 +84,9 @@ void main() {
   });
 
   test('wrong entries wait on disk; a new store keeps the count', () async {
-    var now = DateTime.utc(2026, 11, 22, 12);
+    var boot = 5000000; // boot-clock ms
     final storage = InMemorySecureStorage();
-    final store = PasscodeStore(storage, now: () => now);
+    final store = PasscodeStore(storage, bootClock: () => boot);
     await store.set(PasscodeKind.numeric6, '123456');
 
     for (var i = 1; i <= 4; i++) {
@@ -103,11 +98,10 @@ void main() {
     expect(fifth.wait, const Duration(seconds: 30));
 
     // Killing the app does not reset it: a fresh store reads the same disk.
-    final again = PasscodeStore(storage, now: () => now);
-    final refused = await again.check('123456');
-    expect(refused, isA<PasscodeLockedOut>());
+    final again = PasscodeStore(storage, bootClock: () => boot);
+    expect(await again.check('123456'), isA<PasscodeLockedOut>());
 
-    now = now.add(const Duration(seconds: 31));
+    boot += 31000;
     expect(await again.check('123456'), isA<PasscodeAccepted>());
     // The count is cleared by the right entry.
     final r = await again.check('000000') as PasscodeRejected;
@@ -115,26 +109,65 @@ void main() {
     expect(r.attemptsLeft, 4);
   });
 
-  test('an old SHA-256 PIN unlocks once and is replaced', () async {
+  test('the wait is on the boot clock: no wall-clock record, nothing to '
+      'move forward', () async {
+    const boot = 900000;
     final storage = InMemorySecureStorage();
-    await storage.write(PasscodeStore.legacyKey, _legacyHash('123456'));
-    final store = PasscodeStore(storage);
-    expect(await store.has(), isTrue);
-    expect(await store.kind(), PasscodeKind.numeric);
+    final store = PasscodeStore(storage, bootClock: () => boot);
+    await store.set(PasscodeKind.numeric6, '123456');
+    for (var i = 0; i < 5; i++) {
+      await store.check('000000');
+    }
+    expect(await storage.containsKey(PasscodeStore.oldLockedUntilKey), isFalse);
+    // However much wall time is claimed to pass, the boot clock decides.
+    expect(await store.lockedFor(), const Duration(seconds: 30));
+    expect(await store.check('123456'), isA<PasscodeLockedOut>());
+  });
 
-    expect(await store.check('654321'), isA<PasscodeRejected>());
-    expect(await store.check('123456'), isA<PasscodeAccepted>());
-    expect(await storage.containsKey(PasscodeStore.legacyKey), isFalse);
-    expect(await store.kind(), PasscodeKind.numeric6);
+  test('a reboot (the boot clock below the start) restarts the wait in full',
+      () async {
+    var boot = 10000000;
+    final storage = InMemorySecureStorage();
+    final store = PasscodeStore(storage, bootClock: () => boot);
+    await store.set(PasscodeKind.numeric6, '123456');
+    for (var i = 0; i < 5; i++) {
+      await store.check('000000');
+    }
+    boot += 30000; // the first wait is over
+    expect(await store.check('000000'), isA<PasscodeRejected>());
+    expect(await store.lockedFor(), const Duration(minutes: 1));
+    boot += 50000; // 10 s left
+    expect(await store.lockedFor(), const Duration(seconds: 10));
+
+    boot = 2000; // rebooted
+    expect(await store.lockedFor(), const Duration(minutes: 1));
+    boot += 59000;
+    expect(await store.check('123456'), isA<PasscodeLockedOut>());
+    boot += 1000;
     expect(await store.check('123456'), isA<PasscodeAccepted>());
   });
 
-  test('an old 4-digit PIN becomes a custom numeric code', () async {
+  test('pre-1006 records are deleted and never read', () async {
     final storage = InMemorySecureStorage();
-    await storage.write(PasscodeStore.legacyKey, _legacyHash('1234'));
-    final store = PasscodeStore(storage);
-    expect(await store.check('1234'), isA<PasscodeAccepted>());
-    expect(await store.kind(), PasscodeKind.numeric);
+    await storage.write(PasscodeStore.oldPinKey,
+        '8d969eef6ecad3c29a3a629280e686cf0c3f5d5a86aff3ca12020c923adc6c92');
+    await storage.write(PasscodeStore.oldLockedUntilKey, '99999999999999');
+    final store = PasscodeStore(storage, bootClock: () => 1000);
+    // An old PIN record alone is no passcode.
+    expect(await store.has(), isFalse);
+    expect(await store.kind(), isNull);
+    expect(await store.lockedFor(), Duration.zero);
+
+    await store.discardOldRecords();
+    expect(await storage.containsKey(PasscodeStore.oldPinKey), isFalse);
+    expect(await storage.containsKey(PasscodeStore.oldLockedUntilKey), isFalse);
+  });
+
+  test('the boot clock of this host reads and does not go back', () {
+    final a = bootClockMillis();
+    final b = bootClockMillis();
+    expect(a, greaterThan(0));
+    expect(b, greaterThanOrEqualTo(a));
   });
 
   test('set refuses an invalid passcode; reset forgets it', () async {

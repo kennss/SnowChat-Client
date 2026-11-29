@@ -8,7 +8,12 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-04-07
-/// @lastUpdated 2026-11-27 (wallet removed: no transfer-control branch — an old build's transfer_*
+/// @lastUpdated 2026-11-29 (A-15: a stored 1:1 message — and a repeat of one — goes to the delivery
+///              receipt batcher (deliveryReceipts, wired by providers: a sealed delivery receipt to
+///              its sender, only to accounts this user chose; not when a read receipt goes at once);
+///              a peer's delivery receipt flips this user's messages to that peer from sent to
+///              delivered (_applyDeliveryReceipt), on the control path and, defensively, the message
+///              path). Earlier 2026-11-27 (wallet removed: no transfer-control branch — an old build's transfer_*
 ///              notice reaches the queue as an unknown inner type and is consumed). Earlier
 ///              2026-11-22 (no account or conversation id in a log line — logRef). Earlier 2026-11-22 (review fixes: a contact notice is handed on with whether it answers one of
 ///              this user's (onContactNotice's isAnswer), and its row id is remembered for a while —
@@ -60,6 +65,8 @@
 ///  - _processSealedControl(envelope): silent sealed controls (receipts, unsend, delete chat,
 ///    session reset, contact_removed)
 ///  - _applyContactNotice(): a contact notice to the contact store (onContactNotice)
+///  - _applyDeliveryReceipt(): a peer's delivery receipt — this user's sent rows to it become delivered
+///  - _noteStored(): a stored message to the delivery receipt batcher (deliveryReceipts)
 ///  - wasContactNotice(): whether a row id was a contact notice handled lately (push taps)
 ///  - _processIncomingAttachments(): Insert attachment rows + trigger encrypted-blob download
 ///  - _downloadAttachment(): Download + decrypt + persist a single file attachment
@@ -87,6 +94,7 @@ import '../crypto/file_encryptor.dart';
 import '../crypto/identity_binding_exception.dart';
 import '../crypto/signal_session_manager.dart';
 import '../group_v2/gv2_codec.dart' show gv2IsGroupId;
+import 'delivery_receipts.dart';
 import '../network/api_client.dart';
 import '../network/api_endpoints.dart';
 import '../network/file_service.dart';
@@ -218,6 +226,10 @@ class MessageQueue {
   /// carried: checked and applied (NameCertService.receive) before the
   /// message is stored and notified. Wired by providers.
   Future<void> Function(String senderSnowId, String cert)? onPeerNameCert;
+
+  /// Sends the delivery receipts of stored messages (A-15). Wired by
+  /// providers; null sends none.
+  DeliveryReceiptBatcher? deliveryReceipts;
   final FileService _fileService;
   final ExpiringMessageManager _expiringManager;
   final ApiClient _apiClient;
@@ -748,6 +760,9 @@ class MessageQueue {
       if (decrypted.metadata?['_isReadReceipt'] == true) {
         await _applyReadReceipt(
             decrypted.metadata!, decrypted.senderSnowchatId, messageId);
+      } else if (decrypted.metadata?['_isDeliveryReceipt'] == true) {
+        await _applyDeliveryReceipt(
+            decrypted.metadata!, decrypted.senderSnowchatId, messageId);
       } else if (decrypted.metadata?['_isUnsend'] == true) {
         await _applyUnsend(
             decrypted.metadata!, decrypted.senderSnowchatId, messageId);
@@ -802,6 +817,33 @@ class MessageQueue {
     );
     debugPrint('[DIAG:SealedControl] $messageId read receipt applied '
         '($updated/${readIds.length} rows -> read)');
+  }
+
+  /// Apply a decrypted delivery receipt (A-15): this user's messages to the
+  /// receipt's authenticated sender go from 'sent' to 'delivered'. Zero
+  /// matched rows is a benign no-op (already read, or racing the
+  /// local→server id swap).
+  Future<void> _applyDeliveryReceipt(
+      Map<String, dynamic> metadata, String sender, String messageId) async {
+    final rawIds = metadata['deliveredIds'];
+    final ids =
+        rawIds is List ? rawIds.whereType<String>().toList() : <String>[];
+    if (ids.isEmpty) return;
+    final updated = await _messageDao.markOutgoingAsDelivered(
+      ids,
+      myId: _myIdResolver(),
+      conversationId: sender,
+    );
+    debugPrint('[DIAG:SealedControl] $messageId delivery receipt applied '
+        '($updated/${ids.length} rows -> delivered)');
+  }
+
+  /// Hand a stored message of [sender] to the delivery receipt batcher.
+  /// Never throws, never waits.
+  void _noteStored(String sender, String messageId) {
+    final receipts = deliveryReceipts;
+    if (receipts == null) return;
+    unawaited(receipts.add(sender, messageId));
   }
 
   /// Apply a decrypted unsend ("delete for everyone"): physically remove the
@@ -1034,6 +1076,17 @@ class MessageQueue {
       return;
     }
 
+    // The same for a delivery receipt on the non-control path.
+    if (decrypted.metadata != null &&
+        decrypted.metadata!['_isDeliveryReceipt'] == true) {
+      debugPrint('[DIAG:Sealed] $messageId DELIVERY_RECEIPT via sealed path — drift skip');
+      await _applyDeliveryReceipt(
+          decrypted.metadata!, decrypted.senderSnowchatId, messageId);
+      _enqueueAck(messageId);
+      envelope['_consumed'] = true;
+      return;
+    }
+
     // Same defense-in-depth for unsend: a control payload arriving on the
     // non-control (control:false) sealed path must NOT insert a phantom empty
     // system bubble. Apply (senderSnowchatId-guarded, so harmless) and skip.
@@ -1093,6 +1146,9 @@ class MessageQueue {
     // stored already under the first copy's id — this copy is only acked.
     if (await _isRepeatFromPeer(senderId, decrypted.peerClientId)) {
       debugPrint('[DIAG:Sealed] $messageId repeat of a stored message — ACK, not stored');
+      // The sender's row carries this copy's server id (the first copy's
+      // ack was lost), so the receipt names this copy.
+      _noteStored(senderId, messageId);
       envelope['_consumed'] = true;
       return;
     }
@@ -1179,12 +1235,16 @@ class MessageQueue {
     );
 
     // Live-read receipt (sealed path) — same fire-and-forget as 1:1 above.
+    // Read includes delivered: a message read at once gets no delivery
+    // receipt of its own.
     if (isViewing) {
       unawaited(_e2eeHandler
           .sendSealedReadReceipt(recipientId: senderId, readIds: [messageId])
           .catchError((Object e) {
         debugPrint('[DIAG:Sealed] live read receipt failed (dropped): $e');
       }));
+    } else {
+      _noteStored(senderId, messageId);
     }
 
     if (ttl != null && ttl > 0 && isViewing) {

@@ -2,13 +2,12 @@
 /// @description The sealed sends of EncryptedMessageHandler. SC-05: the session_reset notice
 ///              is a sealed control (sealed_control); the peer reads it as metadata
 ///              `_isSessionReset`. Contract §12.2 / SC-25: every sealed send — a message, a
-///              control, a group invite, a raw payload — carries a random UUID as its wire
-///              clientMessageId, never a kind prefix, a time or the local message id (that
-///              travels only inside, as `cid`). sendSealedPayload refreshes the peer's identity
+///              control, a group invite, a raw payload — hands the socket the envelope only
+///              (since A-15 no wire clientMessageId at all; the local message id travels only
+///              inside, as `cid`). sendSealedPayload refreshes the peer's identity
 ///              first and sends a contact notice as a normal row or a control. A message's name
 ///              certificate sits at the top level of the inner JSON. With Sealed Sender not
-///              active nothing is sent at all. Review fixes: a message goes under the wire id its
-///              caller chose (the 1:1 outbox maps status events by it); every inner plaintext is
+///              active nothing is sent at all. Review fixes: every inner plaintext is
 ///              padded with spaces to a multiple of 512 bytes; an answer notice surfaces as such;
 ///              a peer's metadata loses keys of this device's own (`_…`); a peer's inner type
 ///              `system` is not shown; a prekey message from a peer is reported
@@ -16,7 +15,9 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-11-22
-/// @lastUpdated 2026-11-22 (review fixes: the caller's wire id, padding, the answer, peer metadata,
+/// @lastUpdated 2026-11-29 (A-15: no wire clientMessageId — the socket gets the envelope only, so the
+///              wire-id cases are gone; the delivery receipt is a silent control read back as
+///              `_isDeliveryReceipt`). Earlier 2026-11-29 (A-14: decrypt takes the sealed certificate's identity key — certifiedIdentityKey). Earlier 2026-11-22 (review fixes: the caller's wire id, padding, the answer, peer metadata,
 ///              `system`, onNewInboundSession). Earlier 2026-11-22 (from sealed_reset_retry_test.dart: no retry answer — the server relays no
 ///              retry requests; the wire id and sendSealedPayload cases)
 ///
@@ -83,10 +84,9 @@ class _SenderSessions extends Fake implements SignalSessionManager {
 }
 
 class _Sealed {
-  _Sealed(this.recipientId, this.sealedContent, this.clientMessageId, this.control);
+  _Sealed(this.recipientId, this.sealedContent, this.control);
   final String recipientId;
   final String sealedContent;
-  final String clientMessageId;
   final bool control;
 }
 
@@ -104,12 +104,11 @@ class _Socket extends Fake implements SocketManager {
   void sendSealedMessage({
     required String recipientId,
     required String sealedContent,
-    required String clientMessageId,
     int? expiresIn,
     bool control = false,
     Function(dynamic)? onAck,
   }) {
-    sent.add(_Sealed(recipientId, sealedContent, clientMessageId, control));
+    sent.add(_Sealed(recipientId, sealedContent, control));
     onAck?.call({'messageId': 'srv-${sent.length}'});
   }
 }
@@ -141,6 +140,7 @@ class _ReceiverSessions extends Fake implements SignalSessionManager {
     String deviceId,
     Uint8List ciphertext,
     int messageType, {
+    required Uint8List certifiedIdentityKey,
     String? envelopeDeviceId,
   }) async => ciphertext;
 }
@@ -205,14 +205,13 @@ void main() {
     expect(read.plaintext, isEmpty);
   });
 
-  final uuidV4 = RegExp(
-      r'^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$');
-
-  test('every sealed send carries a random UUID wire id — no kind prefix, no '
-      'time, never the local message id', () async {
+  test('every sealed send hands the socket only the envelope — the local '
+      'message id travels inside the E2EE payload alone', () async {
     await aliceHandler.sendSealedSessionReset(bob.snowId);
     await aliceHandler.sendSealedReadReceipt(
         recipientId: bob.snowId, readIds: ['r1']);
+    await aliceHandler.sendSealedDeliveryReceipt(
+        recipientId: bob.snowId, deliveredIds: ['v1']);
     await aliceHandler.sendSealedUnsend(
         recipientId: bob.snowId, deleteIds: ['d1']);
     await aliceHandler.sendSealedDeleteChat(recipientId: bob.snowId);
@@ -221,7 +220,6 @@ void main() {
       recipientId: bob.snowId,
       text: 'hi',
       clientMessageId: 'msg_1700000000000_voice',
-      wireMessageId: newWireMessageId(),
     );
     await aliceHandler.sendSealedPayload(
       recipientId: bob.snowId,
@@ -233,26 +231,38 @@ void main() {
           recipientId: bob.snowId, invite: Uint8List.fromList([1, 2, 3])),
       isTrue,
     );
-    expect(socket.sent, hasLength(7));
-    final ids = {for (final out in socket.sent) out.clientMessageId};
-    expect(ids, hasLength(7), reason: 'a new id for every send');
-    for (final id in ids) {
-      expect(uuidV4.hasMatch(id), isTrue, reason: id);
-      for (final prefix in [
-        'receipt',
-        'unsend',
-        'delchat',
-        'reset',
-        'retry',
-        'gv2inv',
-        'msg_',
-      ]) {
-        expect(id.startsWith(prefix), isFalse, reason: id);
-      }
-    }
+    expect(socket.sent, hasLength(8));
+    expect(socket.sent.every((out) => out.recipientId == bob.snowId), isTrue);
     // The local id travels inside the E2EE payload only.
-    final message = jsonDecode(utf8.decode(aliceSessions.encrypted[4]));
+    final message = jsonDecode(utf8.decode(aliceSessions.encrypted[5]));
     expect(message['cid'], 'msg_1700000000000_voice');
+  });
+
+  test('a delivery receipt is a silent control the peer reads as one (A-15)',
+      () async {
+    expect(
+      await aliceHandler.sendSealedDeliveryReceipt(
+          recipientId: bob.snowId, deliveredIds: ['m1', 'm2']),
+      isTrue,
+    );
+    expect(
+      await aliceHandler.sendSealedDeliveryReceipt(
+          recipientId: bob.snowId, deliveredIds: const []),
+      isFalse,
+      reason: 'nothing to say: nothing sent',
+    );
+    final out = socket.sent.single;
+    expect(out.control, isTrue, reason: 'never pushed');
+    final read = await bobHandler.decryptSealedMessage({
+      'id': 'row13',
+      'sealedContent': out.sealedContent,
+    });
+    expect(read.metadata, {
+      '_isDeliveryReceipt': true,
+      'deliveredIds': ['m1', 'm2'],
+    });
+    expect(read.plaintext, isEmpty);
+    expect(read.senderSnowchatId, alice.snowId);
   });
 
   test('sendSealedPayload: the peer identity is refreshed first; a control '
@@ -295,7 +305,6 @@ void main() {
       recipientId: bob.snowId,
       text: 'hello',
       clientMessageId: 'msg_2',
-      wireMessageId: newWireMessageId(),
       nameCert: 'Q0VSVA==',
     );
     final inner = jsonDecode(utf8.decode(aliceSessions.encrypted.single));
@@ -346,18 +355,6 @@ void main() {
     expect(aliceSessions.encrypted, isEmpty);
   });
 
-  test('a message goes under the wire id its caller chose', () async {
-    final wire = newWireMessageId();
-    await aliceHandler.sendSealedMessage(
-      conversationId: bob.snowId,
-      recipientId: bob.snowId,
-      text: 'hi',
-      clientMessageId: 'msg_3',
-      wireMessageId: wire,
-    );
-    expect(socket.sent.single.clientMessageId, wire);
-  });
-
   test('every inner plaintext is padded with spaces to a multiple of 512 '
       'bytes and still reads the same', () async {
     await aliceHandler.sendSealedSessionReset(bob.snowId);
@@ -371,7 +368,6 @@ void main() {
       recipientId: bob.snowId,
       text: 'x' * 600,
       clientMessageId: 'msg_4',
-      wireMessageId: newWireMessageId(),
     );
     final sizes = [for (final p in aliceSessions.encrypted) p.length];
     expect(sizes, [512, 512, 1024]);
@@ -407,7 +403,6 @@ void main() {
       recipientId: bob.snowId,
       text: 'hi',
       clientMessageId: 'msg_5',
-      wireMessageId: newWireMessageId(),
       metadata: {'_isReadReceipt': true, 'readIds': ['m1'], 'fileName': 'a.txt'},
     );
     final read = await bobHandler.decryptSealedMessage({

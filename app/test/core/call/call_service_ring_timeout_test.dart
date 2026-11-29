@@ -6,7 +6,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-11-21
-/// @lastUpdated 2026-11-21
+/// @lastUpdated 2026-11-29 (W-14: the fake signaling answers SendResult.accepted). Earlier 2026-11-21
 ///
 /// @functions
 ///  - _Signaling: records the sealed signaling CallService sends; no events of its own
@@ -34,7 +34,7 @@ class _Signaling extends Fake implements CallSignaling {
     required Map<String, dynamic> innerPayload,
   }) async {
     sent.add((recipientSnowchatId, eventType, innerPayload));
-    return const SendResult.relayed();
+    return const SendResult.accepted();
   }
 }
 

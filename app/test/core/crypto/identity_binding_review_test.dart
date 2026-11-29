@@ -12,7 +12,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-11-10
-/// @lastUpdated 2026-11-22 (the directory and the bundle are POST /keys/identity/fetch and POST
+/// @lastUpdated 2026-11-29 (A-14: decrypt takes the sealed certificate's identity key — certifiedIdentityKey). Earlier 2026-11-22 (the directory and the bundle are POST /keys/identity/fetch and POST
 ///              /keys/prekeys/fetch with the snowId in the body; no batch call — the route is gone).
 ///              Earlier 2026-11-22 (SignalSessionManager takes no socket). Earlier 2026-11-21 (legacy TOFU removed: M1 is the bound-only key-change notice; M2's held queue is gone). Earlier 2026-11-20 (bindings always mandatory: the legacy blocked-notice case is gone, and the
 ///              M4 legacy key change case is now an unbound directory device refused before any
@@ -520,6 +520,7 @@ void main() {
           deviceId: _devA,
           ciphertext: Uint8List.fromList(utf8.encode(jsonEncode(json))),
           messageType: 2,
+          certifiedIdentityKey: alice.signal.identityPublicKey!,
           envelopeDeviceId: _devA,
         ),
         throwsA(isA<IdentityBindingInvalidException>().having(

@@ -3,7 +3,10 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-03-30
-/// @lastUpdated 2026-11-22 (asks no permission: the notification prompt is askStartupPrompts only — requestPermissions() removed). Earlier 2026-11-22 (route payloads are `route:<path>` — the group invite notification opens the chat list, where invites wait, instead of /chat/<groupId>; a tap that launched the app — getNotificationAppLaunchDetails — is
+/// @lastUpdated 2026-11-29 (A-16 / SC-34: every notification is worded at the level the user chose —
+///              name and message, name only, or nothing that names anyone (notification_content.dart);
+///              contentLevel is read just before showing, and a level that cannot be read is "nothing").
+///              Earlier 2026-11-22 (asks no permission: the notification prompt is askStartupPrompts only — requestPermissions() removed). Earlier 2026-11-22 (route payloads are `route:<path>` — the group invite notification opens the chat list, where invites wait, instead of /chat/<groupId>; a tap that launched the app — getNotificationAppLaunchDetails — is
 ///              delivered once its callback is set, so a friend notification tapped after the app was
 ///              closed still opens the Friends tab (and a message one its chat); handleTapPayload()
 ///              routes a payload). Earlier 2026-11-22 (showFriendNotification(): a friend request
@@ -15,6 +18,7 @@
 /// @functions
 ///  - NotificationService: local notification initialization and management class
 ///  - NotificationService.initialize(): initialize notification plugin and request permissions
+///  - NotificationService.contentLevel: reads the level notifications are worded at (A-16)
 ///  - NotificationService.showMessageNotification(): show 1:1 message local notification
 ///  - NotificationService.showGroupNotification(): show group message local notification
 ///  - NotificationService.showGroupInviteNotification(): an invite that arrived while the app is open
@@ -28,6 +32,8 @@ import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
+
+import 'notification_content.dart';
 
 /// Callback type for handling notification taps.
 /// Receives the conversationId to navigate to.
@@ -59,6 +65,23 @@ class NotificationService {
   /// The payload of the notification whose tap launched the app, until the
   /// callback that takes it is set.
   String? _launchPayload;
+
+  /// A-16: reads the level the notifications are worded at (the user's
+  /// choice, or the default for this device). Set by the app's provider; until
+  /// it is set, or when it throws (secure storage unreadable — the device was
+  /// not unlocked since boot), the level is [NotificationContent.nothing].
+  Future<NotificationContent> Function()? contentLevel;
+
+  Future<NotificationContent> _level() async {
+    final read = contentLevel;
+    if (read == null) return NotificationContent.nothing;
+    try {
+      return await read();
+    } catch (e) {
+      debugPrint('[NotificationService] content level not read: ${e.runtimeType}');
+      return NotificationContent.nothing;
+    }
+  }
 
   /// Callback invoked when user taps a notification.
   NotificationTapCallback? get onNotificationTap => _onNotificationTap;
@@ -176,10 +199,15 @@ class NotificationService {
         ? conversationId.hashCode
         : DateTime.now().millisecondsSinceEpoch % 0x7FFFFFFF;
 
+    final text = messageNotificationText(
+      await _level(),
+      senderName: senderName,
+      preview: preview,
+    );
     await _plugin.show(
       notificationId,
-      senderName,
-      preview,
+      text.title,
+      text.body,
       details,
       payload: conversationId,
     );
@@ -231,10 +259,16 @@ class NotificationService {
         ? conversationId.hashCode
         : DateTime.now().millisecondsSinceEpoch % 0x7FFFFFFF;
 
+    final text = groupMessageNotificationText(
+      await _level(),
+      groupName: groupName,
+      senderName: senderName,
+      preview: preview,
+    );
     await _plugin.show(
       notificationId,
-      groupName,
-      '$senderName: $preview',
+      text.title,
+      text.body,
       details,
       payload: conversationId,
     );
@@ -272,11 +306,15 @@ class NotificationService {
     );
     const details = NotificationDetails(android: androidDetails, iOS: iosDetails);
 
-    final title = (groupTitle == null || groupTitle.isEmpty) ? 'a group' : groupTitle;
+    final text = groupInviteNotificationText(
+      await _level(),
+      inviterName: inviterName,
+      groupTitle: groupTitle,
+    );
     await _plugin.show(
       groupId.hashCode,
-      'Group invitation',
-      '$inviterName invited you to $title',
+      text.title,
+      text.body,
       details,
       payload: chatListPayload,
     );
@@ -315,12 +353,15 @@ class NotificationService {
       presentSound: true,
     );
     const details = NotificationDetails(android: androidDetails, iOS: iosDetails);
+    final text = friendNotificationText(
+      await _level(),
+      name: name,
+      accepted: accepted,
+    );
     await _plugin.show(
       'friend:$peer'.hashCode,
-      'SnowChat',
-      accepted
-          ? '$name accepted your friend request'
-          : '$name sent you a friend request',
+      text.title,
+      text.body,
       details,
       payload: friendsPayload,
     );

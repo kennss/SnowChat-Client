@@ -34,8 +34,8 @@
 │            │   봉투 내용 미인지    │                      │
 │            └───────────────────────┘                      │
 │                                                           │
-│  STUN: Metered.ca / Google                               │
-│  TURN: Metered.ca → coturn (V2)                          │
+│  STUN/TURN: Cloudflare Realtime TURN (managed default)   │
+│         or a self-run coturn (TURN_PROVIDER=self)        │
 └─────────────────────────────────────────────────────────┘
 ```
 
@@ -422,7 +422,7 @@ socket.on('sealed_call_signaling', async (payload: {
 
 메시징 `sealed_message` 이벤트와 동일한 불투명 relay 패턴. 서버는 "누가 누구에게 통화 시그널링을 보냈는지"를 **저장·기록하지 않는다** — 봉투에는 수신자 ID만 있다. (보내는 소켓은 인증돼 있어 서버가 중계하는 순간 거는 쪽을 알기는 한다: 같은 이유로 `senderHash`를 계산한다. 그 순간 외에는 남기지 않는다.)
 
-**차단 (X1, 2026-11-21; 2026-11-22부터 `block_tags`)**: 수신자가 거는 쪽을 차단했으면(서버의 차단 태그 — 기기 목록이 원본, 서버는 환경 키로만 대조되는 태그를 둔다) 서버는 그 순간 확인해 중계·푸시·큐 저장 없이 버리고, 로그도 남기지 않는다. 거는 쪽에는 "오프라인 수신자에게 푸시함"과 같은 ack(`offline: true, pushed: true`)를 준다 — 차단 사실을 알리지 않는다(거는 쪽은 응답 없음 시간까지 울린다). 수신자 앱도 `CallSignaling`에서 복호한 뒤 차단한 계정의 신호를 흘려보내지 않는다(세션은 맞춰 둠, 복구 신호도 보내지 않음, 받기·거절 경로의 `parseEnvelope`는 null). 설계: `Documentation/TO-DO/2026-11-21-x1-blocked-accounts-design.md`.
+**차단 (X1, 2026-11-21; 2026-11-22부터 `block_tags`)**: 수신자가 거는 쪽을 차단했으면(서버의 차단 태그 — 기기 목록이 원본, 서버는 환경 키로만 대조되는 태그를 둔다) 서버는 그 순간 확인해 중계·푸시·큐 저장 없이 버리고, 로그도 남기지 않는다. 거는 쪽에는 다른 모든 신호와 같은 ack(`{accepted: true}`, W-14)를 준다 — 차단 사실을 알리지 않는다(거는 쪽은 응답 없음 시간까지 울린다). 수신자 앱도 `CallSignaling`에서 복호한 뒤 차단한 계정의 신호를 흘려보내지 않는다(세션은 맞춰 둠, 복구 신호도 보내지 않음, 받기·거절 경로의 `parseEnvelope`는 null). 설계: `Documentation/TO-DO/2026-11-21-x1-blocked-accounts-design.md`.
 
 ---
 
@@ -854,4 +854,6 @@ Phase E (PushKit/CallKit/ConnectionService)
 | 2026-11-22 | 마이크 권한 — 첫 실행에 한 번 묻고(`askMicrophoneOnce`), 받을 때 마이크를 못 열면 `call_end`(`permission_denied`/`failed`)로 바로 끝낸다. §9.4 개정. 1003 TestFlight 실기 시험에서 잠금 화면 첫 수신이 연결되지 않던 문제. |
 | 2026-11-22 | 친구 그래프를 서버에서 내림(`Documentation/TO-DO/2026-11-22-friend-graph-off-server-design.md`) — `fpSig` 필수(없으면 `failed`), 수신 전화 이름은 거는 쪽이 보낸 값이 아니라 기기의 이름(연락처 → 이름 증명서 캐시 → 짧은 snowId; 초대에 `senderDisplayName`을 싣지 않는다), X1의 서버 차단은 `block_tags`. |
 | 2026-11-22 | SC-10 (2026-11-10 보안 보고서 A-5) — DTLS 지문 서명 구현: 보내는 모든 SDP(offer·answer·ICE 재시작)에 `fpSig` = 통화 id에 묶인 지문의 Ed25519 서명(Signal 계층 키), 받은 `fpSig`는 상대의 계정에 묶인 키로 검증 — 틀리거나 검증할 수 없으면 통화 종료(`failed`). `fpSig` 없는 SDP는 빌드 1000 상대로 받아들임(최소 지원 빌드 이후 필수). §3.2·§4.1 갱신. 설계: `Documentation/TO-DO/2026-11-22-audit-remainder-design.md` §4. |
+| 2026-11-29 | W-14 — `sealed_call_signaling` ack가 받는 사람 상태를 말하지 않는다: 받아들인 신호는 모두 `{accepted: true}`(접속·오프라인·백그라운드·차단 같은 모양), 오류는 입력·한도(A-13)·없는 snowId만. ack는 입력 검사·한도·받는 사람 조회 직후, 차단 확인·푸시·큐·중계 전에 보낸다 — ack 시점이 푸시 여부를 말하지 않는다. 소켓마다 두 줄(받아들이기·보내기)로 거는 쪽 신호 순서를 지킨다. 앱 `SendResult`는 accepted / error(옛 서버의 relayed·offline도 accepted). 설계: `Documentation/TO-DO/2026-11-29-w14-call-signal-ack-design.md`. |
+| 2026-11-29 | A-8 — 통화 중계를 고를 수 있다: `TURN_PROVIDER` = `cloudflare`(기본, 지금 운영) 또는 `self`(coturn `use-auth-secret`, `TURN_URLS`·`TURN_SHARED_SECRET` — 서버가 TURN REST API 자격증명을 만든다, 사용자 이름 = 만료 시각:무작위 값). 설정 오류·운영에서 미설정이면 서버가 시작하지 않는다. 앱 변경 없음(응답 모양 `{iceServers, ttl}` 그대로). 서버 `services/TurnService.ts`, 설계 `Documentation/TO-DO/2026-11-29-a8-front-service-web-logs-turn-design.md`. |
 | 2026-11-23 | **`includesCallsInRecents` 위반 수정**(§7.1·§7.3·§10) — iOS의 어느 경로도 값을 넘기지 않았고 포크 기본값이 `true`여서 통화가 Phone 앱 최근 기록에 남았다. PushKit dict·모든 `IOSParams`에 `false` 명시, 포크 `Call.swift` 기본값 `false`, 포크 Dart `IOSParams`에 필드 추가. **시스템 통화 화면의 이름 설정**(§2.6.1, 오너 결정, 기본 켜짐) — 모든 창은 익명으로 띄우고, 메인 isolate가 복호한 뒤 켜져 있으면 기기의 이름으로 `updateCallerName`(포크 새 메서드: iOS `CXCallUpdate.localizedCallerName`, Android Telecom 표시 이름·알림·전체 화면, 이름은 메모리에만). 꺼지면 "SnowChat Call"만(Android 메인 isolate 경로 포함). iOS 발신 창도 설정을 따르고 handle은 비운다(snowId 없음). 포크의 Telecom 로그에서 이름 제거. |

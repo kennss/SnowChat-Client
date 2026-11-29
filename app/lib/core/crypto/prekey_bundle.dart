@@ -3,7 +3,9 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-03-30
-/// @lastUpdated 2026-04-26 (header English translation)
+/// @lastUpdated 2026-11-29 (W-12: verifySignature is strict Ed25519 — verifyEd25519Strict: S < L, no
+///              small-order or non-canonical key — the same rule as the server and dart-signal-protocol 0.4.0).
+///              Earlier 2026-04-26 (header English translation)
 ///
 /// @functions
 ///  - PreKeyBundle: Server-upload PreKey bundle data class
@@ -17,6 +19,7 @@ import 'dart:typed_data';
 
 import 'package:pinenacl/ed25519.dart' as ed;
 
+import 'ed25519_strict.dart';
 import 'x25519.dart';
 
 /// A prekey bundle containing all keys needed for X3DH session establishment.
@@ -52,19 +55,15 @@ class PreKeyBundle {
     required this.registrationId,
   });
 
-  /// Verify the signed prekey signature using the identity public key (Ed25519).
-  bool verifySignature(Uint8List identityPublicKeyEd25519) {
-    try {
-      final verifyKey = ed.VerifyKey(identityPublicKeyEd25519);
-      verifyKey.verify(
-        signature: ed.Signature(signedPreKeySignature),
-        message: signedPreKey,
+  /// Verify the signed prekey signature using the identity public key
+  /// (Ed25519), strictly: a non-reduced scalar (S >= L) or a small-order /
+  /// non-canonical key is refused (W-12). Never throws.
+  bool verifySignature(Uint8List identityPublicKeyEd25519) =>
+      verifyEd25519Strict(
+        identityPublicKeyEd25519,
+        signedPreKey,
+        signedPreKeySignature,
       );
-      return true;
-    } catch (_) {
-      return false;
-    }
-  }
 }
 
 /// A signed prekey with both private and public keys.

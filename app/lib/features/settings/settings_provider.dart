@@ -3,7 +3,10 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-03-29
-/// @lastUpdated 2026-11-23 (callShowCallerName — system call screens show the caller's name,
+/// @lastUpdated 2026-11-29 (A-16: notificationContent — how much a local notification shows, persisted;
+///              never chosen = name only with an app passcode, name and message without;
+///              notificationContentForDisplay() is what NotificationService reads, fresh each time).
+///              Earlier 2026-11-23 (callShowCallerName — system call screens show the caller's name,
 ///              default on; callShowCallerNameForCall() is what call code reads: it waits for the
 ///              stored value and answers false while that value cannot be read).
 ///              Earlier 2026-11-22 (autoLockSeconds — lock again after the app was in the background that long,
@@ -27,12 +30,16 @@
 ///  - setBiometricLock(): biometric unlock (now persisted)
 ///  - setCallShowCallerName(): caller name on system call screens (persisted, default on)
 ///  - callShowCallerNameForCall(): the stored value for a call — false while it cannot be read
+///  - setNotificationContent(): how much a local notification shows (persisted)
+///  - notificationContentForDisplay(): the level a notification is worded at now (storage, fresh)
 
 import 'dart:ui' show PlatformDispatcher;
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../app/providers.dart';
+import '../../core/notifications/notification_content.dart';
+import '../../core/security/passcode.dart';
 import '../../core/storage/secure_storage.dart';
 import '../ai/service/supported_languages.dart';
 
@@ -61,6 +68,11 @@ class SettingsState {
   /// Default on (Signal-like). In-app call screens always show the name.
   final bool callShowCallerName;
 
+  /// A-16: how much a local notification shows. Until the stored value is
+  /// read this is the most private level; the settings screen shows it once
+  /// loaded.
+  final NotificationContent notificationContent;
+
   const SettingsState({
     this.notificationsEnabled = true,
     this.biometricLockEnabled = false,
@@ -73,6 +85,7 @@ class SettingsState {
     this.callRequirePin = false,
     this.autoLockSeconds = kDefaultAutoLockSeconds,
     this.callShowCallerName = true,
+    this.notificationContent = NotificationContent.nothing,
   });
 
   SettingsState copyWith({
@@ -87,6 +100,7 @@ class SettingsState {
     bool? callRequirePin,
     int? autoLockSeconds,
     bool? callShowCallerName,
+    NotificationContent? notificationContent,
   }) {
     return SettingsState(
       notificationsEnabled: notificationsEnabled ?? this.notificationsEnabled,
@@ -101,6 +115,7 @@ class SettingsState {
       callRequirePin: callRequirePin ?? this.callRequirePin,
       autoLockSeconds: autoLockSeconds ?? this.autoLockSeconds,
       callShowCallerName: callShowCallerName ?? this.callShowCallerName,
+      notificationContent: notificationContent ?? this.notificationContent,
     );
   }
 }
@@ -122,6 +137,7 @@ class SettingsNotifier extends StateNotifier<SettingsState> {
     _loadCallRequirePin();
     _loadLock();
     _loadCallShowCallerName();
+    _loadNotificationContent();
   }
 
   /// Initial language from device locale. Falls back to English for unsupported locales.
@@ -258,6 +274,34 @@ class SettingsNotifier extends StateNotifier<SettingsState> {
     if (stored != state.callShowCallerName) {
       state = state.copyWith(callShowCallerName: stored);
     }
+  }
+
+  /// A-16: how much a local notification shows. Persisted immediately.
+  Future<void> setNotificationContent(NotificationContent level) async {
+    state = state.copyWith(notificationContent: level);
+    await _storage.storeNotificationContent(level);
+  }
+
+  /// The level a notification is worded at now: the stored choice, else the
+  /// default for this device (name only with an app passcode). Read from
+  /// storage each time — the choice may have changed, and a notification can
+  /// be shown before this notifier loaded. Throws when storage cannot be read;
+  /// NotificationService then shows nothing that names anyone.
+  Future<NotificationContent> notificationContentForDisplay() async =>
+      await _storage.getNotificationContent() ??
+      defaultNotificationContent(
+        hasPasscode: await PasscodeStore(_storage).has(),
+      );
+
+  Future<void> _loadNotificationContent() async {
+    final NotificationContent level;
+    try {
+      level = await notificationContentForDisplay();
+    } catch (_) {
+      return;
+    }
+    if (!mounted) return;
+    state = state.copyWith(notificationContent: level);
   }
 }
 

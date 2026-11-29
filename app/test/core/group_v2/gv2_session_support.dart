@@ -8,7 +8,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-11-13
-/// @lastUpdated 2026-11-21 (refreshEndorsements says how it ended; revisionDiffers). Earlier 2026-11-21 (the counting crypto records whose sessions were dropped). Earlier 2026-11-20
+/// @lastUpdated 2026-11-29 (A-14: decrypt takes the sealed certificate's identity key — certifiedIdentityKey). Earlier 2026-11-21 (refreshEndorsements says how it ended; revisionDiffers). Earlier 2026-11-21 (the counting crypto records whose sessions were dropped). Earlier 2026-11-20
 ///
 /// @functions
 ///  - Gv2TestDirectory: who the test parties are (implemented by a test's
@@ -117,11 +117,13 @@ class Gv2TestSessions implements Gv2SignalSessions {
     String deviceId,
     Uint8List ciphertext,
     int messageType,
+    Uint8List certifiedIdentityKey,
   ) => me.signal.decryptMessage(
     senderId: peer,
     deviceId: deviceId,
     ciphertext: ciphertext,
     messageType: messageType,
+    certifiedIdentityKey: certifiedIdentityKey,
     envelopeDeviceId: deviceId,
   );
 

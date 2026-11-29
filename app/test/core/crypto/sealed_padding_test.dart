@@ -10,7 +10,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-11-22
-/// @lastUpdated 2026-11-22
+/// @lastUpdated 2026-11-29 (A-15: sendSealedMessage takes no wire id). Earlier 2026-11-29 (A-14: decrypt takes the sealed certificate's identity key — certifiedIdentityKey). Earlier 2026-11-22
 ///
 /// @functions
 ///  - _Sessions: the sender's SignalSessionManager over a real SignalProtocolService
@@ -93,7 +93,6 @@ class _Socket extends Fake implements SocketManager {
   void sendSealedMessage({
     required String recipientId,
     required String sealedContent,
-    required String clientMessageId,
     int? expiresIn,
     bool control = false,
     Function(dynamic)? onAck,
@@ -154,6 +153,7 @@ class _Pair {
       deviceId: alice.deviceId,
       ciphertext: first['ciphertext'] as Uint8List,
       messageType: 2,
+      certifiedIdentityKey: alice.signal.identityPublicKey!,
       envelopeDeviceId: alice.deviceId,
       identityDirectoryLookup: () async => throw StateError('bound sender'),
     );
@@ -167,6 +167,7 @@ class _Pair {
       deviceId: bob.deviceId,
       ciphertext: reply['ciphertext'] as Uint8List,
       messageType: 1,
+      certifiedIdentityKey: bob.signal.identityPublicKey!,
       envelopeDeviceId: bob.deviceId,
     );
   }
@@ -215,7 +216,6 @@ void main() {
           recipientId: p.bob.snowId,
           text: 'see you at 7?',
           clientMessageId: 'msg_1795000000000_text',
-          wireMessageId: newWireMessageId(),
           nameCert: cert,
         ));
     await measure('short text', (p, _) => p.handler.sendSealedMessage(
@@ -223,7 +223,6 @@ void main() {
           recipientId: p.bob.snowId,
           text: 'see you at 7?',
           clientMessageId: 'msg_1795000000000_text',
-          wireMessageId: newWireMessageId(),
         ));
     return sizes;
   }

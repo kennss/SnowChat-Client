@@ -4,7 +4,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-04-05
-/// @lastUpdated 2026-11-23 (no account, conversation or community id in a log line — logRef). Earlier 2026-11-22 (friend graph off the server: the PERSONAL channel is gone —
+/// @lastUpdated 2026-11-29 (channelCategories: 'NFT & Crypto' removed with the wallet). Earlier 2026-11-23 (no account, conversation or community id in a log line — logRef). Earlier 2026-11-22 (friend graph off the server: the PERSONAL channel is gone —
 ///              personalChannelProvider, friendListProvider, friendRequestsProvider, FriendActions and
 ///              settleNickFriendRequests are removed (the friend list is ContactStore, the actions are
 ///              contactProvider's); a community ban no longer touches the block list). Earlier
@@ -360,7 +360,6 @@ final channelActionsProvider = Provider<ChannelActions>((ref) {
 /// Available channel categories.
 const channelCategories = [
   'Gaming',
-  'NFT & Crypto',
   'Business',
   'Technology',
   'Art & Design',

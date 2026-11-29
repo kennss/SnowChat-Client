@@ -6,7 +6,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-11-21
-/// @lastUpdated 2026-11-22 (SealedSenderService takes trustedServerKeys). Earlier 2026-11-21
+/// @lastUpdated 2026-11-29 (A-14: decrypt takes the sealed certificate's identity key — certifiedIdentityKey). Earlier 2026-11-22 (SealedSenderService takes trustedServerKeys). Earlier 2026-11-21
 ///
 /// @functions
 ///  - main(): the test cases.
@@ -44,6 +44,7 @@ class _Sessions extends Fake implements SignalSessionManager {
     String deviceId,
     Uint8List ciphertext,
     int messageType, {
+    required Uint8List certifiedIdentityKey,
     String? envelopeDeviceId,
   }) async {
     decrypts++;

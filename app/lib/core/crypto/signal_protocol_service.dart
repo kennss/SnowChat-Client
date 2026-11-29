@@ -3,7 +3,11 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-03-29
-/// @lastUpdated 2026-11-22 (no message send log: nothing asks for a 1:1 message again — the server relays no retry requests, Part 3 E). Earlier 2026-11-21 (legacy TOFU removed: the identity store is required — a null store no longer switches admission off; admission results are always bound; a session without a stored remote IK is treated as not matching the bound identity (no inference / labelling for pre-B-2 sessions); no legacy IK seeding; no remoteIdentityKeySnapshot; no IdentityKeyChangedException). Earlier 2026-11-20 (a peer without an identity binding is refused at every admission point — refuseUnbound(); v1 groups removed: no Sender Key manager, SKDM tracker or group encrypt/decrypt here — group protocol v2 keeps its keys in the database; the session store no longer writes `senderKeys`. archiveSessionsOf(): archive the sessions with every device of a peer — used when the peer states that its sessions are gone). Earlier 2026-11-10 (B-2 Identity Binding v1: the TOFU IdentityPinStore is replaced by VerifiedIdentityStore + IdentityAdmission. createSession() verifies the account-signed binding of the bundle (or applies the Signal-style legacy policy) BEFORE X3DH; type-2 messages carry our binding (identityBinding) and decryptMessage() verifies the sender's binding offline BEFORE _receiveSession (header IK + envelope deviceId + epoch latch), falling back to the non-consuming identity directory only for binding-less senders. Sessions persist remoteIdentityKey; sessions (active + archived) that do not match a bound peer's IK are purged and never used (§5.6)). Earlier 2026-08-04 (Tier 2 persistent-PreKey re-arm: stop clearing isPreKeySession after the first SEND; instead retire the pending-prekey state (_clearPrekeyState) only when we DECRYPT an inbound message on the session — matching libsignal, which keeps emitting PreKey/type-2 until the peer replies. Fixes receive-first bootstrap failure (group GMK delivery + sealed first-contact): a lost single type-2 could previously leave the peer unable to establish the inbound session. Clear targets only the specific decrypting session (never blanket per-peer → glare safety) and nulls all X3DH metadata fields; type-2 _receiveSession failures now consult the archive fallback like type-1, preserving IdentityKeyChangedException propagation). Earlier 2026-08-03 (F3: resolveSealedMessageType() — recover Signal messageType from the unsealed DR ciphertext itself). Earlier 2026-05-05 (P0 fail-loud: throw when sender-named OPK missing locally)
+/// @lastUpdated 2026-11-29 (A-14 / SC-32: decryptMessage() takes the sealed certificate's identity key
+///              (certifiedIdentityKey, required) — only sessions whose remote IK equals it, compared in constant
+///              time, are tried (active and archived), and a prekey message whose X3DH IK differs is refused;
+///              SC-23: the session store is never read as plaintext — no key, no load; a store that does not
+///              decrypt is refused (no migration branch, no "was encrypted" flag)). Earlier 2026-11-22 (no message send log: nothing asks for a 1:1 message again — the server relays no retry requests, Part 3 E). Earlier 2026-11-21 (legacy TOFU removed: the identity store is required — a null store no longer switches admission off; admission results are always bound; a session without a stored remote IK is treated as not matching the bound identity (no inference / labelling for pre-B-2 sessions); no legacy IK seeding; no remoteIdentityKeySnapshot; no IdentityKeyChangedException). Earlier 2026-11-20 (a peer without an identity binding is refused at every admission point — refuseUnbound(); v1 groups removed: no Sender Key manager, SKDM tracker or group encrypt/decrypt here — group protocol v2 keeps its keys in the database; the session store no longer writes `senderKeys`. archiveSessionsOf(): archive the sessions with every device of a peer — used when the peer states that its sessions are gone). Earlier 2026-11-10 (B-2 Identity Binding v1: the TOFU IdentityPinStore is replaced by VerifiedIdentityStore + IdentityAdmission. createSession() verifies the account-signed binding of the bundle (or applies the Signal-style legacy policy) BEFORE X3DH; type-2 messages carry our binding (identityBinding) and decryptMessage() verifies the sender's binding offline BEFORE _receiveSession (header IK + envelope deviceId + epoch latch), falling back to the non-consuming identity directory only for binding-less senders. Sessions persist remoteIdentityKey; sessions (active + archived) that do not match a bound peer's IK are purged and never used (§5.6)). Earlier 2026-08-04 (Tier 2 persistent-PreKey re-arm: stop clearing isPreKeySession after the first SEND; instead retire the pending-prekey state (_clearPrekeyState) only when we DECRYPT an inbound message on the session — matching libsignal, which keeps emitting PreKey/type-2 until the peer replies. Fixes receive-first bootstrap failure (group GMK delivery + sealed first-contact): a lost single type-2 could previously leave the peer unable to establish the inbound session. Clear targets only the specific decrypting session (never blanket per-peer → glare safety) and nulls all X3DH metadata fields; type-2 _receiveSession failures now consult the archive fallback like type-1, preserving IdentityKeyChangedException propagation). Earlier 2026-08-03 (F3: resolveSealedMessageType() — recover Signal messageType from the unsealed DR ciphertext itself). Earlier 2026-05-05 (P0 fail-loud: throw when sender-named OPK missing locally)
 ///
 /// @functions
 ///  - SignalProtocolService: Pure Dart Signal Protocol implementation class
@@ -157,10 +161,12 @@ class SignalProtocolService {
   /// Try decrypting [encrypted] using archived sessions for [sessionKey].
   /// Uses snapshot/restore to avoid corrupting archived session state on
   /// failed attempts. Returns the plaintext on success, null if no archived
-  /// session could decrypt.
+  /// session could decrypt. Only sessions whose remote identity key is
+  /// [certifiedIdentityKey] are tried (A-14).
   Uint8List? _tryDecryptFromArchive(
     String sessionKey,
     EncryptedMessage encrypted,
+    Uint8List certifiedIdentityKey,
   ) {
     final archived = _archivedSessions[sessionKey];
     if (archived == null || archived.isEmpty) return null;
@@ -169,6 +175,7 @@ class SignalProtocolService {
       final entry = archived[i];
       try {
         final session = DoubleRatchetSession.fromJson(entry.sessionJson);
+        if (!_sessionIsCertified(session, certifiedIdentityKey)) continue;
         final plaintext = session.decrypt(encrypted);
         // Success — update the archived entry's session state (ratchet advanced)
         archived[i] = _ArchivedSessionEntry(
@@ -544,9 +551,13 @@ class SignalProtocolService {
   _TrialDecryptResult? _trialDecrypt(
     List<DoubleRatchetSession> sessions,
     EncryptedMessage encrypted,
+    Uint8List certifiedIdentityKey,
   ) {
     for (var i = sessions.length - 1; i >= 0; i--) {
       final session = sessions[i];
+      // A-14: a session with another identity is never tried — its ratchet
+      // does not move for a message it must not open.
+      if (!_sessionIsCertified(session, certifiedIdentityKey)) continue;
       final snapshot = session.toJson();
       try {
         final plaintext = session.decrypt(encrypted);
@@ -559,6 +570,20 @@ class SignalProtocolService {
       }
     }
     return null;
+  }
+
+  /// A-14 (SC-32): whether [session] was established with the identity the
+  /// sealed sender certificate vouches for — its remote X25519 identity key
+  /// equals [certifiedIdentityKey] (constant time). A session without a
+  /// stored remote identity key never qualifies.
+  static bool _sessionIsCertified(
+    DoubleRatchetSession session,
+    Uint8List certifiedIdentityKey,
+  ) {
+    final ik = session.remoteIdentityKey;
+    return ik != null &&
+        ik.length == certifiedIdentityKey.length &&
+        _constantTimeBytesEqual(ik, certifiedIdentityKey);
   }
 
   /// Generate Ed25519 signing key ONLY if missing. Does NOT touch _identityKeyPair.
@@ -1037,12 +1062,20 @@ class SignalProtocolService {
   /// For a bound peer, sessions whose remote IK differs from the bound IK are
   /// purged before any trial decrypt (§5.6), including archived ones.
   ///
+  /// A-14 (SC-32): [certifiedIdentityKey] is the X25519 identity key the
+  /// sealed sender certificate vouches for (every inbound 1:1 path is
+  /// sealed). Only sessions established with that identity are tried —
+  /// active and archived — and a prekey message whose X3DH identity differs
+  /// is refused before anything else. A mismatch reads as any other decrypt
+  /// failure (`Sealed message rejected` / no session decrypted).
+  ///
   /// IMPORTANT: Never log the returned plaintext.
   Future<Uint8List> decryptMessage({
     required String senderId,
     required String deviceId,
     required Uint8List ciphertext,
     required int messageType,
+    required Uint8List certifiedIdentityKey,
     String? envelopeDeviceId,
     Future<RemoteIdentityDirectory?> Function()? identityDirectoryLookup,
   }) async {
@@ -1058,6 +1091,13 @@ class SignalProtocolService {
       //    appends, not replaces — see _appendSession). Then try the new
       //    session. If the new session also fails, remove it (broken).
       final parsed = _deserializePreKeyMessage(ciphertext);
+
+      // Sealed Sender Step 9, enforced here as well as by the callers'
+      // resolveSealedMessageType(): the X3DH initiator is the certified one.
+      if (parsed.identityKey.length != certifiedIdentityKey.length ||
+          !_constantTimeBytesEqual(parsed.identityKey, certifiedIdentityKey)) {
+        throw SignalProtocolException('Sealed message rejected');
+      }
 
       // B-2: offline admission first (embedded binding). A null result means
       // "binding-less sender, not latched" — resolved with the directory
@@ -1077,7 +1117,8 @@ class SignalProtocolService {
 
       final existing = _sessions[sessionKey];
       if (existing != null && existing.isNotEmpty) {
-        final result = _trialDecrypt(existing, parsed.encryptedMessage);
+        final result = _trialDecrypt(
+            existing, parsed.encryptedMessage, certifiedIdentityKey);
         if (result != null) {
           _markMostRecentlyUsed(sessionKey, result.session);
           // Defensive prekey retire on the specific decrypting session only.
@@ -1127,7 +1168,8 @@ class SignalProtocolService {
         rethrow;
       } catch (_) {
         final archivedResult =
-            _tryDecryptFromArchive(sessionKey, parsed.encryptedMessage);
+            _tryDecryptFromArchive(
+                sessionKey, parsed.encryptedMessage, certifiedIdentityKey);
         if (archivedResult != null) {
           _archiveDecryptDirty = true; // trigger save at next saveSessionStore call
           return archivedResult;
@@ -1150,7 +1192,8 @@ class SignalProtocolService {
 
         // Phase 10 Mechanism 0: try archived sessions before giving up.
         final archivedResult =
-            _tryDecryptFromArchive(sessionKey, parsed.encryptedMessage);
+            _tryDecryptFromArchive(
+                sessionKey, parsed.encryptedMessage, certifiedIdentityKey);
         if (archivedResult != null) {
           _archiveDecryptDirty = true; // trigger save at next saveSessionStore call
           return archivedResult;
@@ -1168,7 +1211,7 @@ class SignalProtocolService {
 
     final list = _sessions[sessionKey];
     if (list != null && list.isNotEmpty) {
-      final result = _trialDecrypt(list, encrypted);
+      final result = _trialDecrypt(list, encrypted, certifiedIdentityKey);
       if (result != null) {
         _markMostRecentlyUsed(sessionKey, result.session);
         // Persistent-PreKey (Tier 2) PRIMARY retire point: decrypting an
@@ -1188,7 +1231,8 @@ class SignalProtocolService {
     // archived sessions as fallback. This handles in-flight messages that
     // were encrypted under a ratchet state that has since been archived
     // due to a session reset.
-    final archivedResult = _tryDecryptFromArchive(sessionKey, encrypted);
+    final archivedResult =
+        _tryDecryptFromArchive(sessionKey, encrypted, certifiedIdentityKey);
     if (archivedResult != null) {
       _archiveDecryptDirty = true; // trigger save at next saveSessionStore call
       return archivedResult;
@@ -1318,7 +1362,6 @@ class SignalProtocolService {
           await tmp.delete().catchError((_) => tmp);
           rethrow;
         }
-        _storeWasEncrypted = true;
         return true;
       } else {
         // P1-4 (2026-04-18): refuse plaintext fallback. The previous
@@ -1346,18 +1389,13 @@ class SignalProtocolService {
   /// Set the encryption key used for session store file protection.
   /// Should be derived from device-specific secure storage.
   Uint8List? _storeEncryptionKey;
-  /// Track whether the store was successfully encrypted/decrypted.
-  /// Once true, plaintext fallback is permanently disabled (tamper protection).
-  bool _storeWasEncrypted = false;
-  /// Whether the session store has been encrypted at least once.
-  bool get isStoreEncrypted => _storeWasEncrypted;
   /// P1-4: Whether a store encryption key has been installed (does not require
   /// a successful save). Used by SignalSessionManager to short-circuit the
   /// `_setupStoreEncryptionKey()` call inside `_doUploadPreKeys()` once the
   /// key is in memory.
   bool get hasStoreEncryptionKey => _storeEncryptionKey != null;
-  /// Mark the store as encrypted (called from session manager with persisted flag).
-  void markStoreEncrypted() { _storeWasEncrypted = true; }
+  /// Install the key the session store is sealed with (SecretBox). Without
+  /// it the store is neither saved nor loaded (SC-23).
   void setStoreEncryptionKey(Uint8List key) {
     _storeEncryptionKey = key;
   }
@@ -1368,35 +1406,29 @@ class SignalProtocolService {
       final file = File(path);
       if (!await file.exists()) return;
 
-      Map<String, dynamic> store;
-      if (_storeEncryptionKey != null) {
-        // Encrypted store: read bytes → decrypt with SecretBox → parse JSON
-        final rawData = await file.readAsBytes();
-        try {
-          final box = nacl_api.SecretBox(_storeEncryptionKey!);
-          final nonceLen = nacl_api.EncryptedMessage.nonceLength;
-          final decrypted = box.decrypt(nacl_api.EncryptedMessage(
-            nonce: rawData.sublist(0, nonceLen),
-            cipherText: rawData.sublist(nonceLen),
-          ));
-          store = jsonDecode(utf8.decode(decrypted)) as Map<String, dynamic>;
-          _storeWasEncrypted = true;
-        } catch (_) {
-          if (_storeWasEncrypted) {
-            // Store was previously encrypted — reject tampered/replaced file
-            debugPrint('[SignalProtocolService] Encrypted session store '
-                'decryption failed — refusing plaintext fallback (tamper protection)');
-            return;
-          }
-          // One-time migration: read legacy plaintext store, will be encrypted on next save
-          final content = await file.readAsString();
-          store = jsonDecode(content) as Map<String, dynamic>;
-          debugPrint('[SignalProtocolService] Migrating plaintext session store '
-              'to encrypted format');
-        }
-      } else {
-        final content = await file.readAsString();
-        store = jsonDecode(content) as Map<String, dynamic>;
+      // SC-23: the store is only ever read encrypted. Without a key there
+      // is no account to load it for; a file that does not decrypt under the
+      // key (tampered, replaced, plaintext) is refused — never parsed.
+      final key = _storeEncryptionKey;
+      if (key == null) {
+        debugPrint('[SignalProtocolService] Session store not loaded — '
+            'no encryption key set');
+        return;
+      }
+      final Map<String, dynamic> store;
+      final rawData = await file.readAsBytes();
+      try {
+        final box = nacl_api.SecretBox(key);
+        final nonceLen = nacl_api.EncryptedMessage.nonceLength;
+        final decrypted = box.decrypt(nacl_api.EncryptedMessage(
+          nonce: rawData.sublist(0, nonceLen),
+          cipherText: rawData.sublist(nonceLen),
+        ));
+        store = jsonDecode(utf8.decode(decrypted)) as Map<String, dynamic>;
+      } catch (_) {
+        debugPrint('[SignalProtocolService] Session store does not decrypt '
+            'under the store key — refused');
+        return;
       }
 
       // Identity

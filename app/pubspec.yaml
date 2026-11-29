@@ -1,7 +1,7 @@
 name: snowchat
 description: E2EE Messenger
 publish_to: 'none'
-version: 1.0.0+1007
+version: 1.0.0+1008
 
 environment:
   sdk: ^3.11.0
@@ -53,6 +53,10 @@ dependencies:
 
   # Hash (Safety Number SHA-512 iteration; transitive via flutter SDK already)
   crypto: ^3.0.0
+
+  # dart:ffi helpers: the boot clock the passcode waits are measured with
+  # (core/security/boot_clock.dart, SC-24)
+  ffi: ^2.1.0
 
   # QR code: my QR / friend QR scan, community invite QR, Safety Number QR
   qr_flutter: ^4.1.0

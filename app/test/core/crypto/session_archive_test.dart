@@ -7,7 +7,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-11-20
-/// @lastUpdated 2026-11-20
+/// @lastUpdated 2026-11-29 (A-14: decrypt takes the sealed certificate's identity key — certifiedIdentityKey). Earlier 2026-11-20
 ///
 /// @functions
 ///  - main(): the cases above.
@@ -63,6 +63,7 @@ void main() {
       deviceId: from.deviceId,
       ciphertext: message['ciphertext'] as Uint8List,
       messageType: message['messageType'] as int,
+      certifiedIdentityKey: from.signal.identityPublicKey!,
       envelopeDeviceId: from.deviceId,
     ),
   );

@@ -3,7 +3,8 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-04-11
-/// @lastUpdated 2026-11-23 (no account, conversation or community id in a log line — logRef). Earlier 2026-11-22 (verify() takes the trusted key list pinned in the build and accepts a
+/// @lastUpdated 2026-11-29 (W-12: the server signature is checked with strict Ed25519 — verifyEd25519Strict).
+///              Earlier 2026-11-23 (no account, conversation or community id in a log line — logRef). Earlier 2026-11-22 (verify() takes the trusted key list pinned in the build and accepts a
 ///              signature of any of them — key rotation; SC-06). Earlier 2026-04-26 (header English translation)
 ///
 /// @functions
@@ -16,9 +17,8 @@
 import 'dart:convert';
 import 'dart:typed_data';
 
-import 'package:pinenacl/ed25519.dart' as ed;
-
 import '../diagnostics/log_ref.dart';
+import 'ed25519_strict.dart';
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -242,9 +242,8 @@ class SenderCertificate {
       );
     }
 
-    // 3. Server signature verification
-    // Uses the same VerifyKey.verify() pattern as prekey_bundle.dart and
-    // sender_key.dart. Throws on invalid signature.
+    // 3. Server signature verification — strict Ed25519 (W-12), the same
+    // rule as prekey_bundle.dart, sender_key.dart and the server.
     final certBytes = toBytes();
     final signedPortion = Uint8List.sublistView(
       certBytes,
@@ -253,15 +252,7 @@ class SenderCertificate {
     );
 
     for (final key in trustedServerKeys) {
-      try {
-        final verified = ed.VerifyKey(key).verify(
-          signature: ed.Signature(serverSignature),
-          message: signedPortion,
-        );
-        if (verified) return;
-      } catch (_) {
-        // Not this key — try the next one.
-      }
+      if (verifyEd25519Strict(key, signedPortion, serverSignature)) return;
     }
     throw StateError(
       'SenderCertificate server signature verification failed '

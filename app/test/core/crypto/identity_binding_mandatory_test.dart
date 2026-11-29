@@ -6,7 +6,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-11-11
-/// @lastUpdated 2026-11-20 (no build switch to check any more: the refusal is unconditional)
+/// @lastUpdated 2026-11-29 (A-14: decrypt takes the sealed certificate's identity key — certifiedIdentityKey). Earlier 2026-11-20 (no build switch to check any more: the refusal is unconditional)
 ///
 /// @functions
 ///  - main(): send-side and receive-side mandatory tests
@@ -101,6 +101,7 @@ void main() {
           deviceId: _devA,
           ciphertext: enc['ciphertext'] as Uint8List,
           messageType: 2,
+          certifiedIdentityKey: alice.signal.identityPublicKey!,
           envelopeDeviceId: _devA,
           identityDirectoryLookup: () async => RemoteIdentityDirectory(
             accountPublicKey: alice.accountPub,
@@ -132,6 +133,7 @@ void main() {
         deviceId: _devA,
         ciphertext: enc['ciphertext'] as Uint8List,
         messageType: 2,
+        certifiedIdentityKey: alice.signal.identityPublicKey!,
         envelopeDeviceId: _devA,
         identityDirectoryLookup: () async =>
             throw StateError('bound sender must not need a lookup'),

@@ -4,7 +4,10 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-03-30
-/// @lastUpdated 2026-11-22 (markOutgoingDelivered(): the server delivered an outgoing 1:1 message —
+/// @lastUpdated 2026-11-29 (A-15: markOutgoingAsDelivered() replaces markOutgoingDelivered() — the
+///              delivered mark comes from the peer's sealed delivery receipt, batch, with the guard of
+///              markOutgoingAsRead (this user's rows in the receipt sender's room, from 'sent' only)).
+///              Earlier 2026-11-22 (markOutgoingDelivered(): the server delivered an outgoing 1:1 message —
 ///              sent → delivered, never back from read; markOutgoingAsRead() takes the room of the
 ///              receipt's authenticated sender — a peer's receipt flips only this user's messages
 ///              to that peer). Earlier 2026-11-21 (schema v17: hasMessageFromPeer() — the receiver's duplicate guard;
@@ -23,7 +26,7 @@
 ///  - markAllRead(): mark all as read
 ///  - getUnreadCount(): query unread count
 ///  - updateOutgoingStatus(): update outgoing status (sending -> sent -> delivered -> read)
-///  - markOutgoingDelivered(): sent -> delivered for one outgoing message (never back from read)
+///  - markOutgoingAsDelivered(): sent -> delivered for this user's messages named by a peer's delivery receipt (never back from read)
 ///  - markOutgoingAsRead(): a peer's read receipt for this user's messages in its room
 ///  - hasMessageFromPeer(): a sender's message with this own id is stored already (v17)
 ///  - updateMetadata(): replace a message's metadata JSON
@@ -386,8 +389,9 @@ class MessageDao extends DatabaseAccessor<SnowDatabase>
   // Outgoing status management
   // ---------------------------------------------------------------------------
 
-  /// Update outgoing message status. Called when a message_status event is received from the server.
-  /// sending → sent → delivered → read_by_recipient
+  /// Update outgoing message status (the 1:1 outbox: sending → sent on the
+  /// server's ack, failed). 'delivered' and 'read' come from the peer's
+  /// receipts (markOutgoingAsDelivered / markOutgoingAsRead).
   ///
   /// On the sent state, also swaps the local ID for the server messageId.
   Future<void> updateOutgoingStatus(
@@ -442,12 +446,29 @@ class MessageDao extends DatabaseAccessor<SnowDatabase>
     }
   }
 
-  /// The server delivered the outgoing message [messageId] (its server id)
-  /// to the peer's device: 'sent' becomes 'delivered'. Never moves a row
-  /// back from 'read', and touches nothing else. Returns the rows updated.
-  Future<int> markOutgoingDelivered(String messageId) => (update(localMessages)
-        ..where((m) => m.id.equals(messageId) & m.outgoingStatus.equals('sent')))
-      .write(const LocalMessagesCompanion(outgoingStatus: Value('delivered')));
+  /// Sealed delivery receipt (A-15): the peer's device stored these of our
+  /// messages — 'sent' becomes 'delivered' in one batch. The same guard as
+  /// [markOutgoingAsRead]: only rows this user sent ([myId]) in the room of
+  /// the receipt's authenticated sender ([conversationId] — a 1:1 room's id
+  /// is the peer's snowId), and only from 'sent' — a row already 'read'
+  /// never goes back, and an id of a message sent to someone else matches
+  /// nothing. Returns the rows updated (0 is a benign no-op).
+  Future<int> markOutgoingAsDelivered(
+    List<String> messageIds, {
+    required String myId,
+    required String conversationId,
+  }) async {
+    if (messageIds.isEmpty) return 0;
+    return (update(localMessages)
+          ..where((m) =>
+              m.id.isIn(messageIds) &
+              m.conversationId.equals(conversationId) &
+              m.senderSnowchatId.equals(myId) &
+              m.outgoingStatus.equals('sent')))
+        .write(const LocalMessagesCompanion(
+      outgoingStatus: Value('delivered'),
+    ));
+  }
 
   /// Sealed read receipt (2026-07-15): flip our own outgoing rows to 'read'
   /// in one batch (blue double-check). Guarded to rows WE sent ([myId]) whose

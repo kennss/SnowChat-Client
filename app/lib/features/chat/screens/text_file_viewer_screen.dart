@@ -13,7 +13,8 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-05-11
-/// @lastUpdated 2026-05-11
+/// @lastUpdated 2026-11-29 (SC-22: the share copy is a ShareTempFiles copy — own folder, attachment
+///              protection class, deleted when the share returns)
 ///
 /// @functions
 ///  - TextFileViewerScreen: full-screen plaintext viewer StatefulWidget
@@ -25,9 +26,9 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
-import 'package:path_provider/path_provider.dart';
 import 'package:share_plus/share_plus.dart';
 
+import '../../../core/storage/local_file_protection.dart';
 import '../../../shared/constants/colors.dart';
 import '../models/message.dart';
 
@@ -84,12 +85,7 @@ class _TextFileViewerScreenState extends State<TextFileViewerScreen> {
   }
 
   Future<void> _share() async {
-    final cleanName = widget.fileName
-        .split('/')
-        .last
-        .replaceAll(RegExp(r'[^A-Za-z0-9._-]'), '_');
-    final tempDir = await getTemporaryDirectory();
-    final tempPath = '${tempDir.path}/$cleanName';
+    final cleanName = ShareTempFiles.safeName(widget.fileName);
 
     Rect? origin;
     final box = context.findRenderObject() as RenderBox?;
@@ -99,11 +95,15 @@ class _TextFileViewerScreenState extends State<TextFileViewerScreen> {
     }
 
     try {
-      await File(widget.filePath).copy(tempPath);
-      await SharePlus.instance.share(ShareParams(
-        files: [XFile(tempPath, name: cleanName, mimeType: widget.mimeType)],
-        sharePositionOrigin: origin,
-      ));
+      // SC-22: the copy lives only while the share runs (ShareTempFiles).
+      await ShareTempFiles.share(
+        name: cleanName,
+        sourcePath: widget.filePath,
+        share: (path) => SharePlus.instance.share(ShareParams(
+          files: [XFile(path, name: cleanName, mimeType: widget.mimeType)],
+          sharePositionOrigin: origin,
+        )),
+      );
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(

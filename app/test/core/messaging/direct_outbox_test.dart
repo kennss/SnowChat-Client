@@ -12,15 +12,16 @@
 ///              24 hours), in order with the peer's messages; a contact_added carries this account's
 ///              name certificate — it waits for one only noticeCertAttempts attempts, then goes
 ///              without (the lane is not held); a message carries the certificate until the server
-///              took one to that peer. Review fixes: the server's status events, which name a send by
-///              its own wire id, give the row its delivered mark (before or after the ack, never
-///              over a read); a contact_removed takes the place of a contact_added not sent yet;
+///              took one to that peer. A-15: the ack gives `sent` only — `delivered` comes from the
+///              peer's receipt (markOutgoingAsDelivered: this user's rows in the receipt sender's
+///              room, never over a read). Review fixes: a contact_removed takes the place of a contact_added not sent yet;
 ///              dropPeer() (a block) removes a peer's jobs and fails its messages. The server's word on a recipient (it took a send /
 ///              USER_NOT_FOUND) is handed to onRecipientChecked — other refusals are not.
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-11-21
-/// @lastUpdated 2026-11-22 (review fixes: the delivered mark from status events, the bounded wait for a
+/// @lastUpdated 2026-11-29 (A-15: no server status events and no wire id; the delivered case is the
+///              peer receipt's DAO guard). Earlier 2026-11-22 (review fixes: the delivered mark from status events, the bounded wait for a
 ///              certificate, a contact_removed replacing an unsent contact_added, dropPeer). Earlier
 ///              2026-11-22 (onRecipientChecked: a send taken, a USER_NOT_FOUND refusal — for
 ///              messages and control jobs). Earlier 2026-11-22 (control jobs; name certificates on
@@ -55,11 +56,8 @@ import '../contacts/name_cert_support.dart';
 class _Sent {
   _Sent(this.messageId, this.peer, this.type, this.text, this.metadata, this.ttl,
       this.replyToId, this.onAck,
-      {this.nameCert, this.payload, this.control, this.wire});
+      {this.nameCert, this.payload, this.control});
   final String? nameCert;
-
-  /// The wire id the outbox chose for a message (null for a control).
-  final String? wire;
   final Map<String, dynamic>? payload;
   final bool? control;
   final String messageId;
@@ -81,10 +79,6 @@ class _Handler extends Fake implements EncryptedMessageHandler {
   /// Whether Sealed Sender is active (the outbox never sends otherwise).
   bool sealed = true;
 
-  /// Runs before a message's ack — where the server emits its status
-  /// events.
-  void Function(_Sent send)? beforeAck;
-
   @override
   bool get isSealedSenderAvailable => sealed;
 
@@ -94,7 +88,6 @@ class _Handler extends Fake implements EncryptedMessageHandler {
     required String recipientId,
     required String text,
     required String clientMessageId,
-    required String wireMessageId,
     String? attachmentFileKey,
     MessageType type = MessageType.text,
     Map<String, dynamic>? metadata,
@@ -106,9 +99,8 @@ class _Handler extends Fake implements EncryptedMessageHandler {
     Function(dynamic)? onAck,
   }) async {
     final s = _Sent(clientMessageId, recipientId, type, text, metadata, ttlSeconds,
-        replyToId, onAck, nameCert: nameCert, wire: wireMessageId);
+        replyToId, onAck, nameCert: nameCert);
     sent.add(s);
-    beforeAck?.call(s);
     final a = answer(s);
     if (a is Exception) throw a;
     if (a != null) onAck?.call(a);
@@ -144,7 +136,6 @@ void main() {
   late _Clock clock;
   late bool connected;
   late StreamController<bool> connection;
-  late StreamController<Map<String, dynamic>> statuses;
   late List<(Uint8List, String)> uploads;
   late Future<String> Function(Uint8List, String) uploader;
   late Directory docs;
@@ -165,7 +156,6 @@ void main() {
         handler: () => handler,
         isConnected: () => connected,
         connectionChanges: connection.stream,
-        statusEvents: statuses.stream,
         upload: (data, hash) => uploader(data, hash),
         documentsPath: () async => docs.path,
         now: () => clock.now,
@@ -178,9 +168,6 @@ void main() {
     clock = _Clock();
     connected = true;
     connection = StreamController<bool>.broadcast();
-    // Synchronous, like the socket: an event is handled before the ack that
-    // the server emits after it.
-    statuses = StreamController<Map<String, dynamic>>.broadcast(sync: true);
     uploads = [];
     uploader = (data, hash) async {
       uploads.add((data, hash));
@@ -195,7 +182,6 @@ void main() {
   tearDown(() async {
     await outbox.stop();
     await connection.close();
-    await statuses.close();
     await db.close();
     await docs.delete(recursive: true);
   });
@@ -520,48 +506,40 @@ void main() {
     });
   });
 
-  test('delivered before the ack: written with the settle; a read receipt '
-      'then reads; a late delivered never goes back from read', () async {
-    outbox.start(); // follows the status events
-    await stored('m1', _alice);
-    handler.beforeAck = (s) {
-      expect(s.wire, isNot(s.messageId), reason: 'a wire id of its own');
-      statuses.add({'clientMessageId': s.wire, 'messageId': 'srv_m1', 'status': 'sent'});
-      statuses.add(
-          {'clientMessageId': s.wire, 'messageId': 'srv_m1', 'status': 'delivered'});
-    };
-    await outbox.enqueueText(messageId: 'm1', peer: _alice, text: 'hi');
-    await outbox.drain();
-    await pumpEventQueue();
-    expect(await status('srv_m1'), 'delivered');
-    final wire = handler.sent.single.wire;
-    await db.messageDao.markOutgoingAsRead(['srv_m1'],
-        myId: 'snowmeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee', conversationId: _alice);
-    expect(await status('srv_m1'), 'read');
-    statuses.add({'clientMessageId': wire, 'messageId': 'srv_m1', 'status': 'delivered'});
-    await pumpEventQueue();
-    expect(await status('srv_m1'), 'read');
-  });
-
-  test('delivered after the ack: the settled row takes it; another wire id or '
-      'a "sent" event changes nothing', () async {
-    outbox.start();
+  test('delivered comes only from the peer receipt (A-15): this user\'s sent '
+      'rows in the receipt sender\'s room, never back from read', () async {
+    const me = 'snowmeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee';
     await stored('m1', _alice);
     await stored('m2', _alice);
+    await stored('m3', _bob);
     await outbox.enqueueText(messageId: 'm1', peer: _alice, text: 'one');
     await outbox.enqueueText(messageId: 'm2', peer: _alice, text: 'two');
+    await outbox.enqueueText(messageId: 'm3', peer: _bob, text: 'three');
     await outbox.drain();
-    expect(await status('srv_m1'), 'sent');
-    final wire = handler.sent.first.wire;
-    statuses.add({'clientMessageId': 'unknown', 'messageId': 'srv_m2', 'status': 'delivered'});
-    statuses.add({'clientMessageId': wire, 'messageId': 'srv_m1', 'status': 'sent'});
-    await pumpEventQueue();
-    expect(await status('srv_m1'), 'sent');
-    expect(await status('srv_m2'), 'sent');
-    statuses.add({'clientMessageId': wire, 'messageId': 'srv_m1', 'status': 'delivered'});
-    await pumpEventQueue();
+    expect(await status('srv_m1'), 'sent', reason: 'the ack gives sent, nothing more');
+
+    // Alice's receipt names her message and one sent to bob: only hers moves.
+    expect(
+        await db.messageDao.markOutgoingAsDelivered(['srv_m1', 'srv_m3'],
+            myId: me, conversationId: _alice),
+        1);
     expect(await status('srv_m1'), 'delivered');
-    expect(await status('srv_m2'), 'sent');
+    expect(await status('srv_m3'), 'sent');
+
+    // Read first, then a late delivery receipt: stays read.
+    await db.messageDao.markOutgoingAsRead(['srv_m2'], myId: me, conversationId: _alice);
+    expect(
+        await db.messageDao.markOutgoingAsDelivered(['srv_m2'],
+            myId: me, conversationId: _alice),
+        0);
+    expect(await status('srv_m2'), 'read');
+
+    // Rows another account sent are never touched.
+    expect(
+        await db.messageDao.markOutgoingAsDelivered(['srv_m3'],
+            myId: 'snowotherrrrrrrrrrrrrrrrrrrrrrrrrrrr', conversationId: _bob),
+        0);
+    expect(await status('srv_m3'), 'sent');
   });
 
   group('control jobs (contact notices)', () {

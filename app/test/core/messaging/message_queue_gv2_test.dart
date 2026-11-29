@@ -20,7 +20,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-11-13
-/// @lastUpdated 2026-11-22 (the answer mark, wasContactNotice, the read receipt's room). Earlier
+/// @lastUpdated 2026-11-29 (A-14: decrypt takes the sealed certificate's identity key — certifiedIdentityKey). Earlier 2026-11-22 (the answer mark, wasContactNotice, the read receipt's room). Earlier
 ///              2026-11-22 (sealed only; contact notices, unknown types and name certificates). Earlier
 ///              2026-11-21 (X1: what a blocked account sent is acknowledged and dropped, never retried). Earlier 2026-11-21 (a fetch asked for during one is not skipped). Earlier 2026-11-21 (a v2 invite is kept, with its message id, before it is acknowledged). Earlier 2026-11-20 (v1 groups removed: no Sender Key / name key cases; the room of a 1:1
 ///              message and the retry response are checked on a real in-memory database)
@@ -106,6 +106,7 @@ class _Sessions extends Fake implements SignalSessionManager {
     String deviceId,
     Uint8List ciphertext,
     int messageType, {
+    required Uint8List certifiedIdentityKey,
     String? envelopeDeviceId,
   }) async {
     decrypts++;

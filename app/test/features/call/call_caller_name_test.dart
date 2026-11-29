@@ -8,7 +8,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-11-23
-/// @lastUpdated 2026-11-23
+/// @lastUpdated 2026-11-29 (W-14: the fake signaling answers SendResult.accepted). Earlier 2026-11-23
 ///
 /// @functions
 ///  - _Signaling: CallSignaling fake; no events of its own
@@ -39,7 +39,7 @@ class _Signaling extends Fake implements CallSignaling {
     required String eventType,
     required Map<String, dynamic> innerPayload,
   }) async =>
-      const SendResult.relayed();
+      const SendResult.accepted();
 }
 
 class _Turn extends Fake implements TurnCredentialManager {}

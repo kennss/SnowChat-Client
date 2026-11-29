@@ -11,7 +11,10 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-11-21
-/// @lastUpdated 2026-11-22 (review fixes: the outbox owns the sent / delivered marks of its messages —
+/// @lastUpdated 2026-11-29 (A-15: no server status events — the server says nothing about delivery any
+///              more; the delivered mark comes from the peer's sealed delivery receipt (MessageQueue).
+///              Gone with them: statusEvents, the wire id map and the early-delivered set; a send
+///              carries no wire id). Earlier 2026-11-22 (review fixes: the outbox owns the sent / delivered marks of its messages —
 ///              every send has a wire id of its own (newWireMessageId), and the server's status events,
 ///              which echo it, are mapped back to the message: a "delivered" that comes before the ack
 ///              is written with the settle, one after it to the server's row; a contact_added waits
@@ -54,10 +57,8 @@
 ///    notice only leaves a label behind — §5.3).
 ///  - Encryption happens at the moment of sending, never at enqueue: the Double Ratchet must see
 ///    the messages in the order they leave, and a session reset must not leave stale ciphertext.
-///  - Status marks: the server's message_status events name a send by its wire id (the
-///    clientMessageId it echoes — a random UUID per attempt, never the local id). The outbox keeps
-///    wire id → message id in memory while the message waits for its settle; a mark for a message
-///    sent before the app restarted is lost (a read receipt still comes).
+///  - Status marks: the outbox writes `sent` (the ack). `delivered` and `read` come from the
+///    peer's device as sealed receipts (MessageQueue), naming the server's row id.
 ///  - Nothing is logged but message ids and outcome kinds — never text, keys or metadata.
 library;
 
@@ -67,6 +68,7 @@ import 'dart:io';
 
 import 'package:drift/drift.dart' show Value;
 import 'package:flutter/foundation.dart';
+import 'package:uuid/uuid.dart';
 
 import '../../features/chat/models/message.dart' show MessageType;
 import '../../features/chat/providers/expiring_message_manager.dart';
@@ -113,7 +115,6 @@ class DirectOutbox {
     required EncryptedMessageHandler Function() handler,
     required bool Function() isConnected,
     required Stream<bool> connectionChanges,
-    Stream<Map<String, dynamic>>? statusEvents,
     required DirectUpload upload,
     required Future<String> Function() documentsPath,
     ExpiringMessageManager? expiring,
@@ -129,7 +130,6 @@ class DirectOutbox {
         _handler = handler,
         _isConnected = isConnected,
         _connectionChanges = connectionChanges,
-        _statusEvents = statusEvents,
         _upload = upload,
         _documentsPath = documentsPath,
         _expiring = expiring,
@@ -177,7 +177,6 @@ class DirectOutbox {
   final EncryptedMessageHandler Function() _handler;
   final bool Function() _isConnected;
   final Stream<bool> _connectionChanges;
-  final Stream<Map<String, dynamic>>? _statusEvents;
   final DirectUpload _upload;
   final Future<String> Function() _documentsPath;
   final ExpiringMessageManager? _expiring;
@@ -186,16 +185,6 @@ class DirectOutbox {
   final DateTime Function() _now;
 
   StreamSubscription<bool>? _connectionSub;
-  StreamSubscription<Map<String, dynamic>>? _statusSub;
-
-  /// Wire id of a send → the local id of its message (every attempt has its
-  /// own wire id). Kept past the settle — the newest [_wireIdsKept] — so a
-  /// mark that comes after the ack still finds its message.
-  final Map<String, String> _wireToLocal = {};
-  static const int _wireIdsKept = 256;
-
-  /// Messages the server said were delivered before their ack settled them.
-  final Set<String> _deliveredEarly = {};
   Timer? _timer;
   bool _started = false;
   bool _stopped = false;
@@ -226,41 +215,7 @@ class DirectOutbox {
         await drain();
       }());
     });
-    _statusSub = _statusEvents?.listen(_onStatus);
     unawaited(drain());
-  }
-
-  /// A message_status event of the server: a send of this outbox (by its
-  /// wire id) was delivered to the peer's device. Before the ack settled the
-  /// message the mark waits for the settle; after it, it goes to the row
-  /// under the server's id (written either way — it only moves a `sent`
-  /// row). ("sent" is the ack's; "read" comes as a sealed receipt.)
-  void _onStatus(Map<String, dynamic> event) {
-    final wire = event['clientMessageId'];
-    if (wire is! String || event['status'] != 'delivered') return;
-    final local = _wireToLocal[wire];
-    if (local == null) return;
-    _deliveredEarly.add(local);
-    final serverId = event['messageId'];
-    if (serverId is String && serverId.isNotEmpty) {
-      unawaited(_markDelivered(serverId, local));
-    }
-  }
-
-  Future<void> _markDelivered(String serverId, String local) async {
-    try {
-      // Settled already: the mark is on the row now, nothing waits for it.
-      if (await _messages.markOutgoingDelivered(serverId) > 0) {
-        _deliveredEarly.remove(local);
-      }
-    } catch (e) {
-      debugPrint('[DirectOutbox] delivered mark not written: ${e.runtimeType}');
-    }
-  }
-
-  void _forgetWireIds(String messageId) {
-    _wireToLocal.removeWhere((_, local) => local == messageId);
-    _deliveredEarly.remove(messageId);
   }
 
   Future<void> stop() async {
@@ -270,8 +225,6 @@ class DirectOutbox {
     _timer = null;
     await _connectionSub?.cancel();
     _connectionSub = null;
-    await _statusSub?.cancel();
-    _statusSub = null;
     await _drainDone;
   }
 
@@ -355,7 +308,8 @@ class DirectOutbox {
       }
     }
     await _jobs.put(DirectOutboxJobsCompanion.insert(
-      messageId: newWireMessageId(),
+      // A control job has no row: a random UUID is its id.
+      messageId: const Uuid().v4(),
       peer: peer,
       kind: controlKind,
       phase: DirectOutboxPhase.send,
@@ -390,7 +344,6 @@ class DirectOutbox {
         if (job.kind != controlKind) {
           await _messages.updateOutgoingStatus(job.messageId, 'failed');
         }
-        _forgetWireIds(job.messageId);
       }
       await _jobs.removeForPeer(peer);
     } catch (e) {
@@ -656,19 +609,12 @@ class DirectOutbox {
     // This account's name goes with the first message to a peer and with
     // the next one after it changed (NameCertService) — never asked for.
     final cert = await _nameCertFor(job.peer);
-    // The server's status events for this send name its wire id.
-    final wireId = newWireMessageId();
-    _wireToLocal[wireId] = job.messageId;
-    if (_wireToLocal.length > _wireIdsKept) {
-      _wireToLocal.remove(_wireToLocal.keys.first);
-    }
     try {
       await handler.sendSealedMessage(
         conversationId: job.peer,
         recipientId: job.peer,
         text: text,
         clientMessageId: job.messageId,
-        wireMessageId: wireId,
         type: kind,
         metadata: metadata,
         ttlSeconds: ttl,
@@ -825,11 +771,8 @@ class DirectOutbox {
     final serverId = response['messageId'];
     try {
       if (serverId is String && serverId.isNotEmpty) {
-        // A "delivered" that came before this ack is written with it.
-        final status =
-            _deliveredEarly.contains(messageId) ? 'delivered' : 'sent';
         await _attachments.updateMessageId(messageId, serverId);
-        await _messages.updateOutgoingStatus(messageId, status,
+        await _messages.updateOutgoingStatus(messageId, 'sent',
             serverMessageId: serverId);
         _expiring?.rekey(messageId, serverId);
       } else {
@@ -837,7 +780,6 @@ class DirectOutbox {
         await _messages.updateOutgoingStatus(messageId, 'sent');
       }
     } finally {
-      _deliveredEarly.remove(messageId);
       await _jobs.remove(messageId);
     }
   }
@@ -848,7 +790,6 @@ class DirectOutbox {
     if (job.kind != controlKind) {
       await _messages.updateOutgoingStatus(job.messageId, 'failed');
     }
-    _forgetWireIds(job.messageId);
     await _jobs.remove(job.messageId);
   }
 

@@ -5,7 +5,10 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-04-17
-/// @lastUpdated 2026-11-23 (no account, conversation or community id in a log line — logRef). Earlier 2026-11-22 (no account or conversation id in a log line — logRef). Earlier 2026-11-21 (X1: the call signals of an account this user blocked are decrypted and go no further — not dispatched, not parsed for accept / decline, no recovery sent back; isBlocked). Earlier 2026-11-21 (no IdentityKeyChangedException (the legacy identity policy is gone)). Earlier 2026-11-10 (B-2 Identity Binding v1: decrypt() receives the sealed-certificate deviceId for binding.deviceId matching and caches it only after a verified decrypt; a hard identity rejection (IdentityBindingInvalidException) or a pending re-verification (IdentityKeyChangedException) skips the archive-reset + retry_receipt recovery — re-handshaking cannot fix an identity failure and would loop). Earlier 2026-08-03 (F3: dispatch now derives the DR messageType from the unsealed ciphertext via resolveSealedMessageType() instead of the cleartext data['messageType'] (which Sealed Sender never carries → always 1 → a prekey first-contact invite was misrouted as normal → _receiveSession never ran → first call to a brand-new contact rang forever). Also enforces Sealed Sender Step 9 identity cross-check on prekey invites). Earlier 2026-05-06 (Fix D + Fix E enabler — emit signalType='end' for call_end so server can selectively enqueue durable MessageQueue rows + fire sendVoipCancel FCM. Also emits envelope callId metadata for call_end (was invite-only) so server can thread the same Telecom Connection id into the cancel-wake FCM. Same plaintext class as recipientSnowchatId per §2.6.2). Earlier 2026-05-05 (Fix B: hoist envelopeBase64 + senderId out of try so catch never re-unseals — sealed envelope is one-shot and the previous catch died with "Sealed message rejected" before either archive_reset or retry_receipt could fire)
+/// @lastUpdated 2026-11-29 (W-14: the server's ack says nothing about the callee — SendResult is
+///              accepted or error; an old server's relayed / offline both read as accepted). Earlier
+///              2026-11-29 (A-14: both decrypt paths hand the certificate's identity key to decrypt() —
+///              only a session with that identity opens the signal). Earlier 2026-11-23 (no account, conversation or community id in a log line — logRef). Earlier 2026-11-22 (no account or conversation id in a log line — logRef). Earlier 2026-11-21 (X1: the call signals of an account this user blocked are decrypted and go no further — not dispatched, not parsed for accept / decline, no recovery sent back; isBlocked). Earlier 2026-11-21 (no IdentityKeyChangedException (the legacy identity policy is gone)). Earlier 2026-11-10 (B-2 Identity Binding v1: decrypt() receives the sealed-certificate deviceId for binding.deviceId matching and caches it only after a verified decrypt; a hard identity rejection (IdentityBindingInvalidException) or a pending re-verification (IdentityKeyChangedException) skips the archive-reset + retry_receipt recovery — re-handshaking cannot fix an identity failure and would loop). Earlier 2026-08-03 (F3: dispatch now derives the DR messageType from the unsealed ciphertext via resolveSealedMessageType() instead of the cleartext data['messageType'] (which Sealed Sender never carries → always 1 → a prekey first-contact invite was misrouted as normal → _receiveSession never ran → first call to a brand-new contact rang forever). Also enforces Sealed Sender Step 9 identity cross-check on prekey invites). Earlier 2026-05-06 (Fix D + Fix E enabler — emit signalType='end' for call_end so server can selectively enqueue durable MessageQueue rows + fire sendVoipCancel FCM. Also emits envelope callId metadata for call_end (was invite-only) so server can thread the same Telecom Connection id into the cancel-wake FCM. Same plaintext class as recipientSnowchatId per §2.6.2). Earlier 2026-05-05 (Fix B: hoist envelopeBase64 + senderId out of try so catch never re-unseals — sealed envelope is one-shot and the previous catch died with "Sealed message rejected" before either archive_reset or retry_receipt could fire)
 ///
 /// @functions
 ///  - CallSignaling.sendSealedSignaling(): wrap signaling event in Sealed envelope and send
@@ -263,23 +266,16 @@ class CallSignaling {
             diagLog('SealedSig',
                 'ack ERROR eventType=$eventType code=$code message=$msg');
             completer.complete(SendResult.error(code: code, message: msg));
-          } else if (response['offline'] == true) {
-            diagLog('SealedSig',
-                'ack OFFLINE eventType=$eventType pushed=${response['pushed']}');
-            completer.complete(const SendResult.offline());
-          } else if (response['relayed'] == true) {
-            diagLog('SealedSig',
-                'ack RELAYED eventType=$eventType pushed=${response['pushed']}');
-            completer.complete(const SendResult.relayed());
           } else {
-            diagLog('SealedSig',
-                'ack UNKNOWN eventType=$eventType response=$response');
-            completer.complete(const SendResult.relayed());
+            // W-14: the server answers {accepted: true} for every signal it
+            // takes — it says nothing about the callee (online, offline,
+            // blocking). An older server's {relayed} / {offline} is the same.
+            diagLog('SealedSig', 'ack ACCEPTED eventType=$eventType');
+            completer.complete(const SendResult.accepted());
           }
         } else {
-          diagLog('SealedSig',
-              'ack NON-MAP eventType=$eventType response=$response');
-          completer.complete(const SendResult.relayed());
+          diagLog('SealedSig', 'ack NON-MAP eventType=$eventType');
+          completer.complete(const SendResult.accepted());
         }
       },
     );
@@ -392,6 +388,7 @@ class CallSignaling {
         senderDeviceId,
         unsealed.drCiphertext,
         messageType,
+        certifiedIdentityKey: unsealed.senderIdentityKey,
         envelopeDeviceId: senderDeviceId,
       );
       debugPrint('[DIAG:CallSignal] drDecrypt ${sw.elapsedMilliseconds}ms');
@@ -551,6 +548,7 @@ class CallSignaling {
         unsealed.senderDeviceId,
         unsealed.drCiphertext,
         1,
+        certifiedIdentityKey: unsealed.senderIdentityKey,
         envelopeDeviceId: unsealed.senderDeviceId,
       );
       // X1: an account this user blocked — nothing to accept or decline
@@ -657,30 +655,19 @@ class _SentEnvelopeEntry {
   final DateTime sentAt;
 }
 
-/// Result status for sendSealedSignaling.
+/// Result status for sendSealedSignaling: the server took the signal, or refused
+/// it (an error code). Whether the callee is online is not part of it (W-14).
 class SendResult {
-  const SendResult.relayed()
-      : isRelayed = true,
-        isOffline = false,
-        errorCode = null,
-        errorMessage = null;
-
-  const SendResult.offline()
-      : isRelayed = false,
-        isOffline = true,
-        errorCode = null,
+  const SendResult.accepted()
+      : errorCode = null,
         errorMessage = null;
 
   const SendResult.error({
     required String code,
     required String message,
-  })  : isRelayed = false,
-        isOffline = false,
-        errorCode = code,
+  })  : errorCode = code,
         errorMessage = message;
 
-  final bool isRelayed;
-  final bool isOffline;
   final String? errorCode;
   final String? errorMessage;
 

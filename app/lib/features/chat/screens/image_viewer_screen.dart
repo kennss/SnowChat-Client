@@ -3,7 +3,8 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-03-30
-/// @lastUpdated 2026-05-11 (Tier 1 disappearing-message protection: Share/Save
+/// @lastUpdated 2026-11-29 (SC-22: the share copy is a ShareTempFiles copy — own folder, attachment
+///              protection class, deleted when the share returns). Earlier 2026-05-11 (Tier 1 disappearing-message protection: Share/Save
 ///              button hidden when message.expiresAt != null. Disappearing
 ///              promise would be a lie if recipient could Share → Save Image
 ///              and create a permanent copy that outlives the TTL. App-wide
@@ -22,9 +23,9 @@ import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
-import 'package:path_provider/path_provider.dart';
 import 'package:share_plus/share_plus.dart';
 
+import '../../../core/storage/local_file_protection.dart';
 import '../../../shared/constants/colors.dart';
 import '../models/message.dart';
 
@@ -120,27 +121,17 @@ class _ImageViewerScreenState extends State<ImageViewerScreen>
       // not an image name, and the extension comes from the sender's
       // filename which can be missing or wrong, so iOS often refuses to
       // present any image-aware actions and the call throws.
-      final tempDir = await getTemporaryDirectory();
-      // Sanitize fileName: keep last path segment, replace any illegal chars.
-      final cleanName = fileName
-          .split('/')
-          .last
-          .replaceAll(RegExp(r'[^A-Za-z0-9._-]'), '_');
-      final tempPath = '${tempDir.path}/$cleanName';
-
-      if (widget.imagePath != null) {
-        // Copy decrypted attachment into a fresh temp path so iOS sees a
-        // clean filename + extension.
-        await File(widget.imagePath!).copy(tempPath);
-      } else if (widget.imageBytes != null) {
-        await File(tempPath).writeAsBytes(widget.imageBytes!);
-      } else {
-        return;
-      }
-
-      await Share.shareXFiles(
-        [XFile(tempPath, name: cleanName, mimeType: mimeType)],
-        sharePositionOrigin: origin,
+      // SC-22: the copy lives only while the share runs (ShareTempFiles).
+      if (widget.imagePath == null && widget.imageBytes == null) return;
+      final cleanName = ShareTempFiles.safeName(fileName);
+      await ShareTempFiles.share(
+        name: cleanName,
+        sourcePath: widget.imagePath,
+        bytes: widget.imagePath == null ? widget.imageBytes : null,
+        share: (path) => Share.shareXFiles(
+          [XFile(path, name: cleanName, mimeType: mimeType)],
+          sharePositionOrigin: origin,
+        ),
       );
     } catch (e, st) {
       debugPrint('[ImageViewer] Share failed: $e\n$st');

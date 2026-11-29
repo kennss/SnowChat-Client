@@ -7,7 +7,10 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-03-29
-/// @lastUpdated 2026-11-22 (no logout(): its only caller ran when the session had already ended
+/// @lastUpdated 2026-11-29 (A-10: isRegistered() answers false only on 404 — any other failure,
+///              e.g. a spent challenge budget (429) or a server without its challenge store (503), is
+///              rethrown instead of sending an existing account to the new-profile screen). Earlier
+///              2026-11-22 (no logout(): its only caller ran when the session had already ended
 ///              (expiredHard — no bearer left), so its request could never be authorized; the server
 ///              clears the push and VoIP tokens of a device whose refresh token ran out). Earlier
 ///              2026-11-22 (the device id travels in the body: PUT /devices/push-token { deviceId, … } — contract §12.1). Earlier 2026-11-10 (B-2: the login nonce is signed via IdentityManager.signAuthChallenge (strict format — signing-oracle fix); deviceInfo carries identityKeyEd25519 + identityBinding so a freshly registered device row is bound from the start; records accountMaxIdentityBindingEpoch from the verify response (H1); on the 403 "deviceId is registered to another account" regenerates device_id and retries the full challenge once (L5); retries the 503 registration-conflict race with a short backoff without touching device_id). Earlier 2026-05-03 (Phase 11 — refreshToken/restoreToken removed; authenticate returns TokenSnapshot)
@@ -82,7 +85,11 @@ class AuthService {
   }
 
   /// Check if the current identity is already registered on the server.
-  /// Attempts a challenge -- if user not found, returns false.
+  /// Attempts a challenge: false only when the server says the account does
+  /// not exist (404). Any other failure — no network, a spent per-address
+  /// challenge budget (429), a server without its challenge store (503) —
+  /// is rethrown: read as "not registered", it sent an existing account to
+  /// the new-profile screen.
   Future<bool> isRegistered() async {
     final snowId = await identityManager.getSnowChatId();
     if (snowId == null) return false;
@@ -93,8 +100,9 @@ class AuthService {
         data: {'snowchatId': snowId},
       );
       return true;
-    } catch (e) {
-      return false;
+    } on DioException catch (e) {
+      if (e.response?.statusCode == 404) return false;
+      rethrow;
     }
   }
 

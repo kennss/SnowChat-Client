@@ -10,7 +10,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-11-21
-/// @lastUpdated 2026-11-27 (an older build's wallet transfer notices are unknown types). Earlier
+/// @lastUpdated 2026-11-29 (A-14: decrypt takes the sealed certificate's identity key — certifiedIdentityKey). Earlier 2026-11-27 (an older build's wallet transfer notices are unknown types). Earlier
 ///              2026-11-22 (a contact notice also says whether it is an answer). Earlier 2026-11-22
 ///              (no non-sealed 1:1 — Part 3 E; the inner-type rules of §12.4). Earlier
 ///              2026-11-22 (SealedSenderService takes trustedServerKeys). Earlier 2026-11-21
@@ -55,6 +55,7 @@ class _Sessions extends Fake implements SignalSessionManager {
     String deviceId,
     Uint8List ciphertext,
     int messageType, {
+    required Uint8List certifiedIdentityKey,
     String? envelopeDeviceId,
   }) async {
     decrypts++;

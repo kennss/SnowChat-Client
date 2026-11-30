@@ -3,7 +3,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-03-29
-/// @lastUpdated 2026-11-29 (W-14: the call signal ack is {accepted: true} or an error — doc
+/// @lastUpdated 2026-11-30 (minimum-build gate: the handshake carries auth.build; a CLIENT_UPGRADE_REQUIRED connect error is recorded for the update screen and the socket stays down — no refresh, no reconnect). Earlier 2026-11-29 (W-14: the call signal ack is {accepted: true} or an error — doc
 ///              only). Earlier 2026-11-29 (A-15: no message_status listener or onMessageStatus stream — the server
 ///              sends no status events any more ("delivered" is the peer device's sealed receipt);
 ///              sendSealedMessage sends no clientMessageId — nothing echoes it back). Earlier
@@ -64,6 +64,8 @@ import 'package:socket_io_client/socket_io_client.dart' as io;
 import '../crypto/identity_binding.dart' show IdentityBindingV1;
 import '../group_v2/gv2_codec.dart' show gv2IsGroupId;
 import 'api_endpoints.dart';
+import 'client_build.dart';
+import '../../utils/version.dart';
 import '../diagnostics/log_ref.dart';
 
 /// Socket.IO connection manager for real-time messaging.
@@ -328,6 +330,9 @@ class SocketManager with WidgetsBindingObserver {
   ///      handshake instead of racing.
   Future<void> connect() async {
     if (_disposed) return;
+    // The server refused this build: no handshake can succeed until the app
+    // is updated (client_build.dart).
+    if (clientUpgradeRequired.value != null) return;
     if (_connecting) {
       debugPrint('[SocketManager] connect() already in flight — skip');
       return;
@@ -364,6 +369,8 @@ class SocketManager with WidgetsBindingObserver {
       _socket = null;
       _isConnected = false;
 
+      final build = await getAppBuildNumber();
+      if (_disposed) return;
       final socketUrl = ApiEndpoints.getSocketUrl();
       debugPrint('[SocketManager] Connecting to $socketUrl (token prefix=${freshToken.length > 8 ? freshToken.substring(0, 8) : freshToken})');
 
@@ -371,7 +378,8 @@ class SocketManager with WidgetsBindingObserver {
         socketUrl,
         io.OptionBuilder()
             .setTransports(['websocket'])
-            .setAuth({'token': freshToken})
+            // build: the minimum-build gate (server utils/clientBuild.ts).
+            .setAuth({'token': freshToken, 'build': ?build})
             .disableAutoConnect()
             .enableForceNewConnection() // Prevent stale cached socket after reconnect
             // Phase 11 fix: disable library auto-reconnect. We own ALL retry
@@ -438,6 +446,13 @@ class SocketManager with WidgetsBindingObserver {
       // Server (auth.ts:91) sends "jwt expired: INVALID_TOKEN" / "jwt invalid: INVALID_TOKEN" /
       // "jwt missing: AUTH_REQUIRED". Also include 'token' / 'invalid' for backward compat
       // with the old format ("INVALID_TOKEN"/"AUTH_REQUIRED").
+      // The server refused this build — not a token problem. Record it for
+      // the update screen and stay down (connect() refuses from now on).
+      if (isSocketUpgradeRequired(error)) {
+        reportUpgradeRequired(0);
+        try { _socket?.disconnect(); } catch (_) {}
+        return;
+      }
       final msg = error?.toString().toLowerCase() ?? '';
       final looksExpired = msg.contains('jwt') ||
           msg.contains('expired') ||

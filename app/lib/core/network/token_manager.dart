@@ -27,7 +27,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-05-03
-/// @lastUpdated 2026-11-29 (A-10 / SC-21: every refresh makes one random attemptId
+/// @lastUpdated 2026-11-30 (RefreshUpgradeRequired: the server refused this build — ensureFresh rethrows at once, with no retry, no expiredHard and the tokens kept for the updated app). Earlier 2026-11-29 (A-10 / SC-21: every refresh makes one random attemptId
 ///              (16 bytes, hex) and sends it on each of its retries — RefreshFn
 ///              takes it. The server hands the cached rotation result only to a
 ///              retry of the winning attempt; any other reuse of a rotated
@@ -53,6 +53,7 @@
 ///  - TokenManager._decodeExpAt(): JWT payload 의 exp claim → DateTime
 ///  - TokenManager._scheduleProactive(): exp - now - 0.2 × ttl 시점 Timer
 ///  - newRefreshAttemptId(): 16 random bytes as lowercase hex — one per refresh
+///  - RefreshUpgradeRequired: the server refused this build (426) — rethrown at once, tokens kept
 
 library;
 
@@ -293,6 +294,16 @@ String newRefreshAttemptId() {
   return buffer.toString();
 }
 
+/// The server refused this app build (426 CLIENT_UPGRADE_REQUIRED). Not a
+/// token problem: [TokenManager] rethrows it at once — no retry, no
+/// expiredHard, no wipe — and the update screen takes over (client_build.dart).
+class RefreshUpgradeRequired implements Exception {
+  final int minBuild;
+  const RefreshUpgradeRequired(this.minBuild);
+  @override
+  String toString() => 'RefreshUpgradeRequired(minBuild=$minBuild)';
+}
+
 /// Network-side or transient server failure during a refresh attempt. The
 /// manager will retry these without counting toward `_kMaxAttempts`, capping
 /// only on cumulative wall-clock time (`_kTransientWallCap`).
@@ -442,6 +453,11 @@ class TokenManager {
           }
           return next;
         } catch (e, st) {
+          // The build is too old: retrying cannot help and the tokens are
+          // still good for the updated app.
+          if (e is RefreshUpgradeRequired) {
+            Error.throwWithStackTrace(e, st);
+          }
           final isTransient = e is RefreshTransientFailure;
           if (isTransient) {
             transientStartedAt ??= DateTime.now();

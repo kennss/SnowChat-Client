@@ -3,7 +3,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-03-29
-/// @lastUpdated 2026-11-29 (A-15: the message queue gets a DeliveryReceiptBatcher — sealed delivery
+/// @lastUpdated 2026-11-30 (minimum-build gate: the refresh Dio carries ClientBuildInterceptor; a 426 CLIENT_UPGRADE_REQUIRED on refresh throws RefreshUpgradeRequired — no retry, tokens kept). Earlier 2026-11-29 (A-15: the message queue gets a DeliveryReceiptBatcher — sealed delivery
 ///              receipts to accounts this user chose; the 1:1 outbox reads no server status events).
 ///              Earlier 2026-11-29 (A-10: the refresh call sends the TokenManager's attemptId with the refresh token).
 ///              Earlier 2026-11-29 (startup deletes the pre-1006 passcode records (SC-24) and the share copies a
@@ -125,6 +125,7 @@ import '../core/crypto/session_store.dart';
 import '../core/crypto/signal_protocol_service.dart';
 import '../core/crypto/signal_session_manager.dart';
 import '../core/network/api_client.dart';
+import '../core/network/client_build.dart';
 import '../core/network/api_endpoints.dart';
 import '../core/network/file_service.dart';
 import '../core/network/contact_backup_client.dart';
@@ -459,6 +460,8 @@ final tokenManagerProvider = Provider<TokenManager>((ref) {
     receiveTimeout: const Duration(seconds: 15),
     headers: {'Content-Type': 'application/json', 'Accept': 'application/json'},
   ));
+  // The minimum-build gate covers /auth/refresh too (client_build.dart).
+  refreshDio.interceptors.add(ClientBuildInterceptor());
 
   // Late binding lets the closure read `mgr.snapshot` without having to look
   // the provider up via `ref.read(tokenManagerProvider)` (which would form a
@@ -485,6 +488,12 @@ final tokenManagerProvider = Provider<TokenManager>((ref) {
         );
       } on DioException catch (e, st) {
         final code = e.response?.statusCode;
+        // This build is below the server's minimum: no retry, no logout —
+        // the update screen takes over and the tokens stay for the new build.
+        final minBuild = upgradeRequiredMinBuild(e.response);
+        if (minBuild != null) {
+          throw RefreshUpgradeRequired(minBuild);
+        }
         if (e.response == null) {
           // No HTTP response landed at all — pure network-side failure.
           throw RefreshTransientFailure(e, st);

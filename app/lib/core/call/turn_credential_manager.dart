@@ -3,11 +3,14 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-04-17
-/// @lastUpdated 2026-04-26 (header + inline English translation)
+/// @lastUpdated 2026-11-30 (invalidate() is called before every ICE-restart SDP (CallService) and
+///              keeps the previous list as the fallback for a failed fetch — a rotated or
+///              revoked TURN secret no longer stays cached for up to a day, and a server that
+///              is briefly unreachable still does not block a call). Earlier 2026-04-26
 ///
 /// @functions
 ///  - TurnCredentialManager.getIceServers(): return cached ICE servers (auto-refresh on expiry)
-///  - TurnCredentialManager.invalidate(): invalidate cache (forces re-issuance after call failure)
+///  - TurnCredentialManager.invalidate(): the next getIceServers fetches anew (before an ICE restart)
 
 import 'package:flutter/foundation.dart';
 
@@ -62,9 +65,12 @@ class TurnCredentialManager {
     }
   }
 
-  /// Invalidate cache. Used to force re-issuance after a call/ICE failure.
+  /// The next [getIceServers] fetches new credentials whatever the expiry —
+  /// called before every ICE-restart SDP (CallService._refreshIceServers),
+  /// since the cached ones may come from a TURN secret rotated or revoked
+  /// since. The previous list stays only as the fallback when that fetch
+  /// fails (the same rule as an expired cache).
   void invalidate() {
-    _cached = null;
     _expiresAt = null;
   }
 }

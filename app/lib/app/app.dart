@@ -3,7 +3,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-03-29
-/// @lastUpdated 2026-11-27 (wallet removed: the security alert no longer speaks of assets; comments
+/// @lastUpdated 2026-11-30 (UpdateRequiredGate above AppLockGate: the update screen once the server refuses this build). Earlier 2026-11-27 (wallet removed: the security alert no longer speaks of assets; comments
 ///              no longer name wallet routes or the wallet's toasts). Earlier 2026-11-22 (no account or conversation id in a log line — logRef; a tap on a push
 ///              whose row is no message opens the Friends tab when it was a contact notice the queue
 ///              just handled, else the chat list). Earlier 2026-11-22 (watches contactSyncProvider — the contact backup's restore, block-tag
@@ -58,6 +58,7 @@ import 'package:flutter/services.dart' show MethodChannel, SystemNavigator;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../core/diagnostics/diag_log.dart';
 import 'app_lock_gate.dart';
+import 'update_required_gate.dart';
 import 'keyboard_behavior.dart';
 import '../core/network/token_manager.dart';
 import '../features/chat/providers/conversation_list_provider.dart';
@@ -663,7 +664,9 @@ class SnowChatApp extends ConsumerWidget {
           // iOS too (keyboard_behavior.dart); the app locks again after the
           // auto-lock delay in the background (app_lock_gate.dart).
           builder: (context, child) => DismissKeyboardOnTapOutside(
-            child: AppLockGate(child: child ?? const SizedBox()),
+            child: UpdateRequiredGate(
+              child: AppLockGate(child: child ?? const SizedBox()),
+            ),
           ),
         );
       },
@@ -690,7 +693,9 @@ class SnowChatApp extends ConsumerWidget {
           // iOS too (keyboard_behavior.dart); the app locks again after the
           // auto-lock delay in the background (app_lock_gate.dart).
           builder: (context, child) => DismissKeyboardOnTapOutside(
-            child: AppLockGate(child: child ?? const SizedBox()),
+            child: UpdateRequiredGate(
+              child: AppLockGate(child: child ?? const SizedBox()),
+            ),
           ),
         );
       },

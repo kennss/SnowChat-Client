@@ -6,7 +6,15 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-04-17
-/// @lastUpdated 2026-11-23 (startCall takes systemCallName — the name the iOS CallKit
+/// @lastUpdated 2026-11-30 (ICE restart that can reconnect: only the offerer restarts (both sides
+///              used to, and the two offers collided); a restart SDP is sent after its candidates
+///              are gathered (trickle is off — the restart offer used to carry none, and the
+///              answer returned before gathering); each restart SDP is made with freshly issued
+///              TURN credentials (TurnCredentialManager.invalidate + setConfiguration), so a
+///              rotated or revoked TURN secret does not keep a call down; the answerer waits
+///              iceRecoveryAnswererDeadline for the offerer's restart; running out ends the call
+///              with call_end reason failed to the peer — it used to end silently. Design:
+///              Documentation/TO-DO/2026-11-30-turn-refresh-ice-restart-design.md). Earlier 2026-11-23 (startCall takes systemCallName — the name the iOS CallKit
 ///              outgoing window shows, decided by CallNotifier from "Show caller name on
 ///              calls" (the callee's name or "SnowChat Call"); the window's handle is empty, no
 ///              snowId). Earlier 2026-11-22 (an SDP is never sent unsigned: when this device cannot sign its DTLS
@@ -129,6 +137,12 @@
 ///  - CallService._endOnLocalSigningFailed(callId): end the call when this device cannot sign
 ///  - CallService._remoteFingerprintAccepted(event, sdp): check a received SDP's fpSig against the peer's bound Ed25519 key (SC-10)
 ///  - CallService._endOnFingerprintRejected(callId): end the call when a signature is refused (fail closed)
+///  - CallService._onIceTrouble() / _endIceRecovery(): ICE recovery — offerer restarts, answerer waits
+///  - CallService._attemptIceRestart() / _restartIce(): the offerer's restart attempts, each a gathered, signed offer
+///  - CallService._refreshIceServers(callId): new TURN credentials into the live connection (setConfiguration)
+///  - CallService._endOnIceRecoveryExhausted(): end the call and tell the peer (call_end failed)
+///  - CallService._armIceGather() / _waitForIceGatherAndGetLocalSdp(): one gathering round per SDP sent
+///  - CallService.attachCallForTest(): test seam — a call on a peer connection from peerConnectionFactory
 ///  - CallService._cleanup(): memory wipe (§23.4.5) + assert verification
 ///  - CallService._startRingback() / _stopRingback() / _playBusyTone() (Phase J §26)
 ///  - CallService._startRingtone() / _stopRingtone() (v212, iOS FG fallback)
@@ -151,6 +165,12 @@ import 'call_signaling.dart';
 import 'call_verification.dart';
 import 'callkit_manager.dart';
 import 'turn_credential_manager.dart';
+
+/// Makes a peer connection (flutter_webrtc's createPeerConnection signature).
+typedef PeerConnectionFactory = Future<RTCPeerConnection> Function(
+  Map<String, dynamic> configuration,
+  Map<String, dynamic> constraints,
+);
 
 /// CallService internal state transitions.
 enum CallServiceStatus { idle, outgoing, incoming, connecting, active, ended }
@@ -199,7 +219,9 @@ class CallService {
     Uint8List? Function()? fingerprintSigningSeed,
     Future<Uint8List?> Function(String snowId)? peerFingerprintKey,
     String? Function(String snowId)? peerName,
+    PeerConnectionFactory? peerConnectionFactory,
   })  : _peerName = peerName,
+        _peerConnectionFactory = peerConnectionFactory ?? createPeerConnection,
         _signaling = signaling,
         _turnManager = turnManager,
         _callKit = callKit,
@@ -216,6 +238,10 @@ class CallService {
 
   final CallSignaling _signaling;
   final TurnCredentialManager _turnManager;
+
+  /// Makes the peer connection: flutter_webrtc's createPeerConnection, or a
+  /// fake in tests.
+  final PeerConnectionFactory _peerConnectionFactory;
 
   /// SC-10 (2026-11-10 report): this device's Signal-layer Ed25519 seed
   /// (SignalProtocolService.signingKeySeed), read at each use — it signs the
@@ -299,12 +325,53 @@ class CallService {
   // Nulled in _cleanup(). Concurrent calls are blocked by policy (§9.3), so no race.
   Completer<void>? _iceGatheringCompleter;
 
-  // [ICE restart retry — 2026-04-21]
+  // [ICE restart retry — 2026-04-21, reworked 2026-11-30]
   // International call testing observed disconnects from NAT rebinding (A7 ~3 min) /
   // TURN allocation expiry (S23 ~20 min). With no retry on a single restart failure, recovery failed.
-  // Up to 3 attempts with 3/6/9-second backoff. Counter resets when Connected resumes.
+  // Only the offerer (the side that made the first offer, [_isOfferer]) restarts — up to
+  // [iceRestartWaits].length attempts; the answerer waits [iceRecoveryAnswererDeadline] for
+  // those restart offers. Counter and flags reset when Connected resumes.
   int _iceRestartAttempts = 0;
   Timer? _disconnectedTimer;
+
+  /// Whether this device made the call's first offer (startCall). Only the
+  /// offerer sends ICE-restart offers: with both sides restarting, each got
+  /// the other's offer in have-local-offer and both restarts failed.
+  bool _isOfferer = false;
+
+  /// An ICE recovery is running: the offerer's restart attempts, or the
+  /// answerer's wait for them. Cleared when ICE connects again.
+  bool _iceRecovering = false;
+
+  /// Offerer: when the next restart attempt is due. Answerer: the deadline.
+  Timer? _iceRecoveryTimer;
+
+  /// Whether the peer connection was made relay-only — kept so a
+  /// setConfiguration before an ICE restart keeps the same policy.
+  bool _pcRelay = false;
+
+  /// How long the offerer waits after sending each ICE-restart offer before
+  /// the next attempt. Long enough for the answerer's TURN refresh
+  /// ([turnRefreshTimeout]), candidate gathering ([iceGatherTimeout]) and the
+  /// signaling round trip, so attempts do not overlap.
+  static const List<Duration> iceRestartWaits = [
+    Duration(seconds: 10),
+    Duration(seconds: 12),
+    Duration(seconds: 15),
+  ];
+
+  /// How long the answerer waits, from the first sign of a broken
+  /// connection, for the offerer's restart to reconnect it. Above the
+  /// offerer's whole sequence (3 × (refresh + gather) + the waits ≈ 61 s), so
+  /// the offerer normally ends first and says so (call_end failed).
+  static const Duration iceRecoveryAnswererDeadline = Duration(seconds: 75);
+
+  /// Limit on fetching new TURN credentials before an ICE restart; past it
+  /// the restart goes on with the servers the connection already has.
+  static const Duration turnRefreshTimeout = Duration(seconds: 3);
+
+  /// Limit on waiting for ICE candidate gathering before an SDP is sent.
+  static const Duration iceGatherTimeout = Duration(seconds: 5);
 
   /// 2026-05-04 fix: caller outgoing answer timeout (RFC 3261 Timer B = 32s).
   /// startCall 시 30s 타이머. 진짜 recipient answer (call_answer / rtc_answer)
@@ -447,6 +514,7 @@ class CallService {
     _remoteSnowchatId = recipientSnowchatId;
     _remoteDisplayName = remoteDisplayName;
     _alwaysRelay = alwaysRelay;
+    _isOfferer = true;
     _emit(CallServiceStatus.outgoing);
 
     // 2026-05-04 — Pre-warm Signal Double Ratchet for long-idle peers.
@@ -574,6 +642,7 @@ class CallService {
       'offerToReceiveAudio': true,
       'offerToReceiveVideo': false,
     });
+    _armIceGather();
     await _pc!.setLocalDescription(offer);
 
     // Phase G: Extract local DTLS fingerprint for SAS computation.
@@ -612,19 +681,27 @@ class CallService {
     unawaited(_startRingback());
   }
 
-  /// [Trickle ICE off] Wait for ICE gathering complete (up to 5s), then return the SDP from
-  /// _pc.localDescription. On timeout, use [fallback] (the original SDP without inlined candidates) —
-  /// relay-only calls gather ICE quickly so connectivity impact is minimal.
+  /// [Trickle ICE off] Start waiting for a new round of candidate gathering —
+  /// called right before every setLocalDescription that starts one (the first
+  /// offer, every answer, every ICE-restart offer). The completer, not the
+  /// connection's cached gathering state, says when the round is done: after
+  /// a restart the cached state still reads Complete from the round before.
+  void _armIceGather() {
+    final previous = _iceGatheringCompleter;
+    if (previous != null && !previous.isCompleted) previous.complete();
+    _iceGatheringCompleter = Completer<void>();
+  }
+
+  /// [Trickle ICE off] Wait for the gathering round started by [_armIceGather]
+  /// (up to [iceGatherTimeout]), then return the SDP from _pc.localDescription.
+  /// On timeout, the current local SDP (or [fallback]) — relay-only calls
+  /// gather ICE quickly so connectivity impact is minimal.
   Future<String?> _waitForIceGatherAndGetLocalSdp({String? fallback}) async {
     if (_pc == null) return fallback;
-    if (_pc!.iceGatheringState ==
-        RTCIceGatheringState.RTCIceGatheringStateComplete) {
-      return (await _pc!.getLocalDescription())?.sdp ?? fallback;
-    }
     final c = _iceGatheringCompleter;
     if (c != null && !c.isCompleted) {
       try {
-        await c.future.timeout(const Duration(seconds: 5));
+        await c.future.timeout(iceGatherTimeout);
       } on TimeoutException {
         debugPrint('[CallService] ICE gather timeout — sending current SDP');
       }
@@ -974,12 +1051,20 @@ class CallService {
     // same guard as above).
     if (_pc == null || (_callId != null && eventCallId != _callId)) return;
 
+    // The offerer's ICE restart: answer with freshly issued TURN credentials
+    // too — this side's relay candidates come from them.
+    if (event.data['restart'] == true && eventCallId != null) {
+      await _refreshIceServers(eventCallId);
+      if (_pc == null || _callId != eventCallId) return;
+    }
+
     await _pc!.setRemoteDescription(RTCSessionDescription(sdp, 'offer'));
 
     final answer = await _pc!.createAnswer({
       'offerToReceiveAudio': true,
       'offerToReceiveVideo': false,
     });
+    _armIceGather();
     await _pc!.setLocalDescription(answer);
 
     _localFingerprint = _safeParseFingerprint(answer.sdp);
@@ -1209,18 +1294,27 @@ class CallService {
   // WebRTC setup
   // ---------------------------------------------------------------------------
 
+  /// The peer connection's configuration. A setConfiguration before an ICE
+  /// restart passes the same map with new [iceServers]: bundle, rtcp-mux and
+  /// SDP semantics cannot change on a live connection.
+  static Map<String, dynamic> _peerConnectionConfig(
+    List<Map<String, dynamic>> iceServers, {
+    required bool relay,
+  }) =>
+      <String, dynamic>{
+        'iceServers': iceServers,
+        if (relay) 'iceTransportPolicy': 'relay',
+        'bundlePolicy': 'max-bundle',
+        'rtcpMuxPolicy': 'require',
+        'sdpSemantics': 'unified-plan',
+      };
+
   Future<void> _createPeerConnection({
     required List<Map<String, dynamic>> iceServers,
     required bool relay,
   }) async {
-    final config = <String, dynamic>{
-      'iceServers': iceServers,
-      if (relay) 'iceTransportPolicy': 'relay',
-      'bundlePolicy': 'max-bundle',
-      'rtcpMuxPolicy': 'require',
-      'sdpSemantics': 'unified-plan',
-    };
-    final pc = await createPeerConnection(config, {
+    final config = _peerConnectionConfig(iceServers, relay: relay);
+    final pc = await _peerConnectionFactory(config, {
       'mandatory': {},
       'optional': [
         {'DtlsSrtpKeyAgreement': true},
@@ -1240,6 +1334,7 @@ class CallService {
       throw const _CallCancelledException('peer connection created after cleanup');
     }
     _pc = pc;
+    _pcRelay = relay;
 
     // [Trickle ICE disabled — 2026-04-19]
     // Default trickle emits each discovered candidate as a separate sealed_call_signaling,
@@ -1256,9 +1351,8 @@ class CallService {
     // Trade-off: call setup gets ~1-2s slower (waiting for ICE gather complete).
     _pc!.onIceCandidate = (_) {};
 
-    // [Trickle ICE off] Completer for waiting on ICE gathering complete.
-    // Awaited by sendOfferAfterGathering() / sendAnswerAfterGathering().
-    _iceGatheringCompleter = Completer<void>();
+    // [Trickle ICE off] Completes the gathering round armed by _armIceGather
+    // (awaited by _waitForIceGatherAndGetLocalSdp).
     _pc!.onIceGatheringState = (state) {
       if (state == RTCIceGatheringState.RTCIceGatheringStateComplete) {
         if (_iceGatheringCompleter != null &&
@@ -1285,15 +1379,15 @@ class CallService {
           _speakerOn = false;
         }());
         // ICE reconnection succeeded — reset restart counter / preemptive timer.
-        _iceRestartAttempts = 0;
         _disconnectedTimer?.cancel();
         _disconnectedTimer = null;
+        _endIceRecovery();
         _emit(CallServiceStatus.active);
       } else if (state == RTCIceConnectionState.RTCIceConnectionStateFailed) {
-        // Immediate restart attempt (with retry logic).
+        // Recover now (offerer: restart; answerer: wait for it).
         _disconnectedTimer?.cancel();
         _disconnectedTimer = null;
-        unawaited(_attemptIceRestart());
+        _onIceTrouble();
       } else if (state ==
           RTCIceConnectionState.RTCIceConnectionStateDisconnected) {
         // WebRTC native transitions to Failed after ~15s. Preemptively wait only 10s and,
@@ -1306,7 +1400,7 @@ class CallService {
           if (now ==
                   RTCIceConnectionState.RTCIceConnectionStateDisconnected ||
               now == RTCIceConnectionState.RTCIceConnectionStateFailed) {
-            unawaited(_attemptIceRestart());
+            _onIceTrouble();
           }
         });
       }
@@ -1458,23 +1552,83 @@ class CallService {
     }
   }
 
-  /// ICE Restart (handles network switching, §18.3).
+  /// The connection broke (ICE Failed, or Disconnected for 10 s). The offerer
+  /// starts its restart attempts; the answerer waits for them until
+  /// [iceRecoveryAnswererDeadline]. Once per broken spell: Failed and the
+  /// Disconnected timer both lead here, and a restart passes through those
+  /// states again.
+  void _onIceTrouble() {
+    final callId = _callId;
+    if (_pc == null || callId == null || _iceRecovering) return;
+    _iceRecovering = true;
+    if (_isOfferer) {
+      unawaited(_attemptIceRestart());
+      return;
+    }
+    debugPrint('[CallService] ICE broken — waiting for the offerer\'s restart');
+    _iceRecoveryTimer = Timer(iceRecoveryAnswererDeadline, () {
+      if (_pc == null || _callId != callId || !_iceRecovering) return;
+      unawaited(_endOnIceRecoveryExhausted());
+    });
+  }
+
+  /// ICE connected again: the recovery (if any) is over.
+  void _endIceRecovery() {
+    _iceRecoveryTimer?.cancel();
+    _iceRecoveryTimer = null;
+    _iceRecovering = false;
+    _iceRestartAttempts = 0;
+  }
+
+  /// The offerer's restart attempts (2026-04-21 international call disconnect
+  /// fix): send an ICE-restart offer, wait [iceRestartWaits] for the
+  /// connection to come back, try again; after the last one the call ends.
+  Future<void> _attemptIceRestart() async {
+    final callId = _callId;
+    if (_pc == null || callId == null || !_iceRecovering) return;
+    if (_iceRestartAttempts >= iceRestartWaits.length) {
+      await _endOnIceRecoveryExhausted();
+      return;
+    }
+    final wait = iceRestartWaits[_iceRestartAttempts];
+    _iceRestartAttempts++;
+    debugPrint('[CallService] ICE restart attempt '
+        '$_iceRestartAttempts/${iceRestartWaits.length}');
+    await _restartIce();
+    if (_pc == null || _callId != callId || !_iceRecovering) return;
+    _iceRecoveryTimer = Timer(wait, () {
+      if (_pc == null || _callId != callId || !_iceRecovering) return;
+      unawaited(_attemptIceRestart());
+    });
+  }
+
+  /// One ICE-restart offer (handles network switching, §18.3): new TURN
+  /// credentials, a new gathering round, and the offer sent once its
+  /// candidates are in it (trickle is off — an offer sent before gathering
+  /// carries none, and the restart cannot connect).
   Future<void> _restartIce() async {
-    if (_pc == null || _remoteSnowchatId == null || _callId == null) return;
+    final callId = _callId;
+    final remote = _remoteSnowchatId;
+    if (_pc == null || remote == null || callId == null) return;
     try {
+      await _refreshIceServers(callId);
+      if (_pc == null || _callId != callId) return;
       final offer = await _pc!.createOffer({'iceRestart': true});
+      _armIceGather();
       await _pc!.setLocalDescription(offer);
-      final fpSig = _fingerprintSignatureField(offer.sdp);
+      final finalSdp = await _waitForIceGatherAndGetLocalSdp(fallback: offer.sdp);
+      if (_pc == null || _callId != callId) return;
+      final fpSig = _fingerprintSignatureField(finalSdp);
       if (fpSig == null) {
-        await _endOnLocalSigningFailed(_callId);
+        await _endOnLocalSigningFailed(callId);
         return;
       }
       await _signaling.sendSealedSignaling(
-        recipientSnowchatId: _remoteSnowchatId!,
+        recipientSnowchatId: remote,
         eventType: 'rtc_offer',
         innerPayload: {
-          'callId': _callId,
-          'sdp': offer.sdp,
+          'callId': callId,
+          'sdp': finalSdp,
           'restart': true,
           ...fpSig,
         },
@@ -1484,36 +1638,50 @@ class CallService {
     }
   }
 
-  /// ICE Restart retry with backoff (2026-04-21 international call disconnect fix).
-  ///
-  /// In an ICE FAILED state caused by NAT rebinding (3~5 min) or TURN allocation expiry
-  /// (~10 min), don't give up after a single restart failure — retry up to 3 times.
-  /// Backoff 3/6/9s: wait that long after each attempt, retry next if still failed.
-  /// [_iceRestartAttempts] resets to 0 when Connected resumes.
-  Future<void> _attemptIceRestart() async {
-    const maxAttempts = 3;
-    if (_iceRestartAttempts >= maxAttempts) {
-      debugPrint('[CallService] ICE restart exhausted ($maxAttempts) — ending call');
-      await _cleanup(endedReason: 'failed');
-      return;
+  /// Fresh TURN credentials into the live connection before a restart SDP is
+  /// made (either side): the cached ones may be from a TURN secret that was
+  /// rotated or revoked since. When they cannot be fetched in
+  /// [turnRefreshTimeout], the restart goes on with the current servers
+  /// (TurnCredentialManager keeps the previous list as its fallback).
+  Future<void> _refreshIceServers(String callId) async {
+    _turnManager.invalidate();
+    try {
+      final servers =
+          await _turnManager.getIceServers().timeout(turnRefreshTimeout);
+      if (_pc == null || _callId != callId) return;
+      await _pc!.setConfiguration(_peerConnectionConfig(servers, relay: _pcRelay));
+    } catch (e) {
+      debugPrint('[CallService] TURN refresh before ICE restart failed '
+          '(${e.runtimeType}) — restarting with the current servers');
     }
-    _iceRestartAttempts++;
-    debugPrint('[CallService] ICE restart attempt $_iceRestartAttempts/$maxAttempts');
-    await _restartIce();
+  }
 
-    // Backoff — re-check status after 3/6/9s based on current attempt count.
-    final delay = Duration(seconds: 3 * _iceRestartAttempts);
-    Timer(delay, () {
-      if (_pc == null) return; // call already ended
-      final now = _pc!.iceConnectionState;
-      if (now == RTCIceConnectionState.RTCIceConnectionStateConnected ||
-          now == RTCIceConnectionState.RTCIceConnectionStateCompleted) {
-        // Recovery succeeded — onIceConnectionState's Connected branch resets the counter.
-        return;
-      }
-      // Still failing — next attempt.
-      unawaited(_attemptIceRestart());
-    });
+  /// The connection did not come back: end the call here and tell the peer
+  /// (it used to end silently, and the peer stayed until its own limit).
+  Future<void> _endOnIceRecoveryExhausted() async {
+    if (_callId == null) return;
+    debugPrint('[CallService] ICE recovery exhausted — ending call');
+    _sendCallEndUnawaited('failed');
+    await _cleanup(endedReason: 'failed');
+  }
+
+  /// Test seam: a call in progress on a peer connection from
+  /// [peerConnectionFactory], without audio, CallKit or the first signaling —
+  /// for the ICE recovery tests.
+  @visibleForTesting
+  Future<void> attachCallForTest({
+    required String callId,
+    required String remoteSnowchatId,
+    required bool offerer,
+    bool relay = false,
+  }) async {
+    _callId = callId;
+    _remoteSnowchatId = remoteSnowchatId;
+    _isOfferer = offerer;
+    _alwaysRelay = relay;
+    final servers = await _turnManager.getIceServers();
+    await _createPeerConnection(iceServers: servers, relay: relay);
+    _emit(CallServiceStatus.connecting);
   }
 
   // ---------------------------------------------------------------------------
@@ -1550,7 +1718,9 @@ class CallService {
     // Cleanup ICE restart retry timer + reset counter (2026-04-21).
     _disconnectedTimer?.cancel();
     _disconnectedTimer = null;
-    _iceRestartAttempts = 0;
+    _endIceRecovery();
+    _isOfferer = false;
+    _pcRelay = false;
     // 2026-05-04 fix: cancel outgoing timeout (manual end before timeout).
     _cancelOutgoingTimeout();
     _cancelIncomingTimeout();

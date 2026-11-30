@@ -645,30 +645,29 @@ Future<void> handleIncomingCall(CallInvitePayload payload) async {
 - 권한 창은 `record` 패키지(`AudioRecorder.hasPermission`)로 띄운다 — 음성 메시지와 같은 권한. **통화 코드(core/call, features/call)는 `record`를 import하지 않는다**(§2.3): 헬퍼는 core/permissions에 있고 통화 코드는 `microphoneGranted()`만 부른다. 녹음은 하지 않는다.
 - `permission_handler`는 쓰지 않는다: iOS에서 권한마다 Podfile 매크로(`PERMISSION_MICROPHONE=1`)로 켜야 하고, 없으면 묻지도 않고 거부를 돌려준다.
 
-### 9.5 ICE Restart (네트워크 전환)
+### 9.5 ICE Restart (네트워크 전환) — 2026-11-30 개정
+
+- **거는 쪽(처음 offer를 만든 쪽, `_isOfferer`)만 재시작 offer를 보낸다.** 받는 쪽은 끊겨도 offer를 보내지 않고 `iceRecoveryAnswererDeadline`(75초) 동안 거는 쪽의 재시작을 기다린다 — 양쪽이 동시에 offer를 보내면 서로 have-local-offer에서 상대 offer를 받아 둘 다 실패한다(libwebrtc는 암묵적 rollback 없음).
+- 끊김 = ICE Failed, 또는 Disconnected 10초. 한 번 끊긴 동안 회복은 하나만(`_iceRecovering`).
+- **재시작 SDP(거는 쪽 offer, 받는 쪽 answer)는 매번 새 TURN 자격 증명으로**: `_turnManager.invalidate()` → `getIceServers()`(3초 제한) → `_pc.setConfiguration(_peerConnectionConfig(servers, relay: _pcRelay))`. 받기 실패면 지금 설정 그대로.
+- **trickle이 꺼져 있으니 재시작 SDP도 후보를 다 모은 뒤 보낸다**: `setLocalDescription` 직전 `_armIceGather()`, 보내기 전 `_waitForIceGatherAndGetLocalSdp()`(최대 5초). 캐시된 gathering 상태를 보지 않는다(재시작 직후엔 이전 라운드의 Complete가 남아 있다).
+- 시도: 최대 3번, 보낸 뒤 10·12·15초 기다림. 다 쓰면(또는 받는 쪽 마감) `call_end` reason `failed`를 상대에게 보내고 끝.
 
 ```dart
-_peerConnection!.onIceConnectionState = (state) {
-  if (state == RTCIceConnectionState.RTCIceConnectionStateFailed) {
-    _restartIce();
-  }
-};
-
-Future<void> _restartIce() async {
-  final offer = await _peerConnection!.createOffer({'iceRestart': true});
-  await _peerConnection!.setLocalDescription(offer);
-  // E2EE 봉투로 전송
-  await _callSignaling.sendEncryptedSignaling(
-    recipientId: _remoteSnowchatId!,
-    eventType: 'rtc_offer',
-    innerPayload: {
-      'callId': _callId,
-      'sdp': offer.sdp,
-      'restart': true,
-    },
-  );
-}
+// ✓ 거는 쪽만, 새 자격 증명 + 모은 SDP + fpSig
+await _refreshIceServers(callId);
+final offer = await _pc!.createOffer({'iceRestart': true});
+_armIceGather();
+await _pc!.setLocalDescription(offer);
+final finalSdp = await _waitForIceGatherAndGetLocalSdp(fallback: offer.sdp);
+await _signaling.sendSealedSignaling(
+  recipientSnowchatId: remote,
+  eventType: 'rtc_offer',
+  innerPayload: {'callId': callId, 'sdp': finalSdp, 'restart': true, ..._fingerprintSignatureField(finalSdp)!},
+);
 ```
+
+설계: `Documentation/TO-DO/2026-11-30-turn-refresh-ice-restart-design.md`. 시험: `test/core/call/call_ice_restart_test.dart`.
 
 ---
 
@@ -856,4 +855,5 @@ Phase E (PushKit/CallKit/ConnectionService)
 | 2026-11-22 | SC-10 (2026-11-10 보안 보고서 A-5) — DTLS 지문 서명 구현: 보내는 모든 SDP(offer·answer·ICE 재시작)에 `fpSig` = 통화 id에 묶인 지문의 Ed25519 서명(Signal 계층 키), 받은 `fpSig`는 상대의 계정에 묶인 키로 검증 — 틀리거나 검증할 수 없으면 통화 종료(`failed`). `fpSig` 없는 SDP는 빌드 1000 상대로 받아들임(최소 지원 빌드 이후 필수). §3.2·§4.1 갱신. 설계: `Documentation/TO-DO/2026-11-22-audit-remainder-design.md` §4. |
 | 2026-11-29 | W-14 — `sealed_call_signaling` ack가 받는 사람 상태를 말하지 않는다: 받아들인 신호는 모두 `{accepted: true}`(접속·오프라인·백그라운드·차단 같은 모양), 오류는 입력·한도(A-13)·없는 snowId만. ack는 입력 검사·한도·받는 사람 조회 직후, 차단 확인·푸시·큐·중계 전에 보낸다 — ack 시점이 푸시 여부를 말하지 않는다. 소켓마다 두 줄(받아들이기·보내기)로 거는 쪽 신호 순서를 지킨다. 앱 `SendResult`는 accepted / error(옛 서버의 relayed·offline도 accepted). 설계: `Documentation/TO-DO/2026-11-29-w14-call-signal-ack-design.md`. |
 | 2026-11-29 | A-8 — 통화 중계를 고를 수 있다: `TURN_PROVIDER` = `cloudflare`(기본, 지금 운영) 또는 `self`(coturn `use-auth-secret`, `TURN_URLS`·`TURN_SHARED_SECRET` — 서버가 TURN REST API 자격증명을 만든다, 사용자 이름 = 만료 시각:무작위 값). 설정 오류·운영에서 미설정이면 서버가 시작하지 않는다. 앱 변경 없음(응답 모양 `{iceServers, ttl}` 그대로). 서버 `services/TurnService.ts`, 설계 `Documentation/TO-DO/2026-11-29-a8-front-service-web-logs-turn-design.md`. |
+| 2026-11-30 | §9.5 ICE 재시작 개정 — 재시작 offer에 후보가 없었고(trickle off인데 모으기를 안 기다림, answer도 이전 라운드 Complete를 보고 바로 보냄), 양쪽이 다 재시작해 glare로 실패했다. 거는 쪽만 재시작, 재시작 SDP는 새 TURN 자격 증명(`TurnCredentialManager.invalidate` — 아무도 안 부르던 것) + 모은 뒤 전송, 다 쓰면 `call_end failed`. 설계: `Documentation/TO-DO/2026-11-30-turn-refresh-ice-restart-design.md`. |
 | 2026-11-23 | **`includesCallsInRecents` 위반 수정**(§7.1·§7.3·§10) — iOS의 어느 경로도 값을 넘기지 않았고 포크 기본값이 `true`여서 통화가 Phone 앱 최근 기록에 남았다. PushKit dict·모든 `IOSParams`에 `false` 명시, 포크 `Call.swift` 기본값 `false`, 포크 Dart `IOSParams`에 필드 추가. **시스템 통화 화면의 이름 설정**(§2.6.1, 오너 결정, 기본 켜짐) — 모든 창은 익명으로 띄우고, 메인 isolate가 복호한 뒤 켜져 있으면 기기의 이름으로 `updateCallerName`(포크 새 메서드: iOS `CXCallUpdate.localizedCallerName`, Android Telecom 표시 이름·알림·전체 화면, 이름은 메모리에만). 꺼지면 "SnowChat Call"만(Android 메인 isolate 경로 포함). iOS 발신 창도 설정을 따르고 handle은 비운다(snowId 없음). 포크의 Telecom 로그에서 이름 제거. |

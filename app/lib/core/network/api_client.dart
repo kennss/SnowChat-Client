@@ -11,7 +11,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-03-29
-/// @lastUpdated 2026-11-22 (/auth/server-key left the auth-exempt set — the app pins the Sealed key and never calls it). Earlier 2026-11-12 (the logging interceptor printed every request and response body and header in ALL build modes — tokens included; replaced by a debug-only method/path/status trace). Earlier 2026-05-03 (Phase 11 — onTokenRefresh callback removed; pre-flight + 401 retry both go through TokenManager.ensureFresh)
+/// @lastUpdated 2026-11-30 (ClientBuildInterceptor first: every request carries X-SnowChat-Build, a 426 CLIENT_UPGRADE_REQUIRED shows the update screen — client_build.dart; once refused, requests fail at once instead of refreshing and asking again). Earlier 2026-11-22 (/auth/server-key left the auth-exempt set — the app pins the Sealed key and never calls it). Earlier 2026-11-12 (the logging interceptor printed every request and response body and header in ALL build modes — tokens included; replaced by a debug-only method/path/status trace). Earlier 2026-05-03 (Phase 11 — onTokenRefresh callback removed; pre-flight + 401 retry both go through TokenManager.ensureFresh)
 ///
 /// @functions
 ///  - ApiClient: Dio-based HTTP client class with TokenManager integration
@@ -28,11 +28,16 @@ import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
 
 import 'api_endpoints.dart';
+import 'client_build.dart';
 import 'token_manager.dart';
 
 /// Dio-based HTTP client for SnowChat API.
 class ApiClient {
   late final Dio _dio;
+
+  /// The underlying Dio, for tests that swap its adapter.
+  @visibleForTesting
+  Dio get dioForTest => _dio;
 
   /// Phase 11: callback that returns the current TokenManager. Wired by
   /// `apiClientProvider` in `providers.dart`. Must be set before the first
@@ -63,6 +68,10 @@ class ApiClient {
       ),
     );
 
+    // The minimum-build gate: this build's number on every request, and a
+    // 426 CLIENT_UPGRADE_REQUIRED recorded for the update screen.
+    _dio.interceptors.add(ClientBuildInterceptor());
+
     // Request trace for debug builds only: method, path and status. Headers
     // and bodies are never written anywhere — they carry bearer / refresh
     // tokens, prekey bundles, sender certificates and queue envelopes, and a
@@ -88,6 +97,16 @@ class ApiClient {
     // attempt — TokenManager owns the 3× backoff inside ensureFresh.
     _dio.interceptors.add(InterceptorsWrapper(
       onRequest: (options, handler) async {
+        // The server refused this build: every request would be refused the
+        // same way (after a refresh attempt each) — fail here instead.
+        final minBuild = clientUpgradeRequired.value;
+        if (minBuild != null) {
+          return handler.reject(DioException(
+            requestOptions: options,
+            type: DioExceptionType.cancel,
+            error: RefreshUpgradeRequired(minBuild),
+          ));
+        }
         if (_authExemptPaths.contains(options.path)) {
           return handler.next(options);
         }

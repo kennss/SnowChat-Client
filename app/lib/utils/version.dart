@@ -1,60 +1,75 @@
 /// @file        version.dart
-/// @description App buildNumber 헬퍼. server 의 PATHB_MIN_CLIENT_VERSION
-///              gate 와 매칭 가능하도록 pubspec.yaml 의 +NNN 만 추출.
+/// @description The app's build number (pubspec `+N`) for the server and for display. Release
+///              scripts pass it as `--dart-define=APP_BUILD=N`; without it (a development
+///              `flutter run`) the platform build number is used as is.
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-05-02
-/// @lastUpdated 2026-05-03 (appDisplayVersionProvider 추가 — settings 화면에서
-///              "1.0.0+2211" 형식으로 표시. PackageInfo 는 platform channel
-///              async 라 FutureProvider 로 cache.)
+/// @lastUpdated 2026-11-30 (the build number comes from APP_BUILD; the split-per-abi prefix stripping
+///              (`n >= 1000 ? n % 1000 : n`) is gone — since build 1000 it cut the build itself,
+///              so 1008 was reported and shown as 8; header translated to English). Earlier
+///              2026-05-03 (appDisplayVersionProvider for the settings screen)
 ///
 /// @functions
-///  - getAppBuildNumber(): pubspec buildNumber 정수 (e.g. 211). 실패 시 null
-///  - getAppVersionForServer(): server payload 용 string ("211"). null 이면 field omit
-///  - appDisplayVersionProvider: UI 표시용 "1.0.0+2211" 형식 FutureProvider
+///  - resolveAppBuild(definedBuild, rawBuildNumber): the build number from the define or the platform value
+///  - getAppBuildNumber(): this build's number (e.g. 1009), cached; null when unknown
+///  - getAppVersionForServer(): the build number as a string for request bodies; null = omit the field
+///  - appDisplayVersionProvider: "1.0.0+1009" for the settings screen
+///
+/// Notes:
+///  - Android release APKs are split per ABI and their versionCode carries an ABI prefix
+///    (arm64 = 2 × 1000 + build: 1008 → 3008), which cannot be undone once the build itself
+///    passes 1000. The release scripts (scripts/build_release.sh, scripts/build_release_ios.sh)
+///    therefore pass the pubspec build number as APP_BUILD. A development run is not split, so its
+///    platform build number is already the pubspec one.
 library;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 
-/// split-per-abi 가 적용된 Android build 의 buildNumber 는 ABI prefix 가
-/// 자동으로 붙는다 (arm64 = 2*1000+base, armeabi = 1*1000+base, x86_64 =
-/// 4*1000+base). 사용자/서버 표시용으로는 base 만 필요하므로 prefix 제거.
-/// 1000 미만이면 base 그대로 (iOS / fat APK 케이스).
-int _stripSplitAbiPrefix(int n) => n >= 1000 ? n % 1000 : n;
+/// The pubspec build number baked in by the release scripts; 0 when absent.
+const int _kDefinedBuild = int.fromEnvironment('APP_BUILD');
 
-Future<int?> getAppBuildNumber() async {
+/// [definedBuild] wins when positive; otherwise [rawBuildNumber] (the
+/// platform's build number) when it is a positive integer; else null.
+@visibleForTesting
+int? resolveAppBuild({required int definedBuild, required String rawBuildNumber}) {
+  if (definedBuild > 0) return definedBuild;
+  final raw = int.tryParse(rawBuildNumber.trim());
+  return (raw != null && raw > 0) ? raw : null;
+}
+
+Future<int?>? _buildFuture;
+
+/// This build's number, read once per process.
+Future<int?> getAppBuildNumber() => _buildFuture ??= _loadBuildNumber();
+
+Future<int?> _loadBuildNumber() async {
+  if (_kDefinedBuild > 0) return _kDefinedBuild;
   try {
     final info = await PackageInfo.fromPlatform();
-    final raw = int.tryParse(info.buildNumber);
-    if (raw == null) return null;
-    return _stripSplitAbiPrefix(raw);
+    return resolveAppBuild(definedBuild: 0, rawBuildNumber: info.buildNumber);
   } catch (e) {
-    debugPrint('[version] getAppBuildNumber failed: $e');
+    debugPrint('[version] build number unavailable: ${e.runtimeType}');
     return null;
   }
 }
 
-/// Phase 8.2 Path B v4 (C2) — server 의 PATHB_MIN_CLIENT_VERSION gate
-/// (Plan §2.5) 와 비교하기 위한 string 형식. server 가 `parseInt(d.appVersion ?? '0', 10)`
-/// 로 parse 하므로 buildNumber 만 넘긴다 ("1.0.0+203" 전체 보내면 parseInt → 1).
+/// The build number for request bodies (login, push token): "1009".
 Future<String?> getAppVersionForServer() async {
   final bn = await getAppBuildNumber();
   return bn?.toString();
 }
 
-/// UI 표시용 version string ("1.0.0+2211"). settings 화면 등에서 watch.
-/// PackageInfo.fromPlatform 은 platform channel async 호출이라 FutureProvider
-/// 로 app lifetime cache. 실패 시 "unknown".
+/// "1.0.0+1009" for the settings screen; "unknown" when it cannot be read.
 final appDisplayVersionProvider = FutureProvider<String>((ref) async {
   try {
     final info = await PackageInfo.fromPlatform();
-    final raw = int.tryParse(info.buildNumber);
-    final base = raw != null ? _stripSplitAbiPrefix(raw) : info.buildNumber;
-    return '${info.version}+$base';
+    final build = await getAppBuildNumber();
+    return '${info.version}+${build ?? info.buildNumber}';
   } catch (e) {
-    debugPrint('[version] appDisplayVersionProvider failed: $e');
+    debugPrint('[version] display version unavailable: ${e.runtimeType}');
     return 'unknown';
   }
 });

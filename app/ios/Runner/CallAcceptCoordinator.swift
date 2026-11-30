@@ -33,7 +33,7 @@
 // @author      Kennt Kim
 // @company     Calida Lab
 // @created     2026-04-30
-// @lastUpdated 2026-05-11 (three changes:
+// @lastUpdated 2026-11-30 (the pending-envelope fetch carries X-SnowChat-Build from the bundle's CFBundleVersion — the minimum-build gate, server utils/clientBuild.ts). Earlier 2026-05-11 (three changes:
 //              1. active-call guard in expirePending_locked — skip endAllCalls
 //                 when an active call is detected. v195 carved out 410 via
 //                 softCleanup; this is the symmetric fix for
@@ -320,6 +320,13 @@ import os.log
         req.httpMethod = "GET"
         req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         req.setValue("application/json", forHTTPHeaderField: "Accept")
+        // Minimum-build gate (server utils/clientBuild.ts). On iOS the bundle
+        // version is the pubspec build number itself (no ABI prefix), and
+        // it is readable before Dart starts (PushKit cold start, BFU).
+        if let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String,
+           !build.isEmpty {
+            req.setValue(build, forHTTPHeaderField: "X-SnowChat-Build")
+        }
         // No User-Agent override — let URLSession default.
 
         let cfg = URLSessionConfiguration.ephemeral

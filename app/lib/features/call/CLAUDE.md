@@ -324,4 +324,5 @@ VoIP UI 관련 PR 시 다음을 모두 확인:
 | 2026-11-21 | V3 — iOS 앱 안 수신 화면 예외(§3.2): CallKit 창이 안 뜬 통화만. 설계 `Documentation/TO-DO/2026-11-21-voip-ring-end-design.md`. |
 | 2026-11-22 | 수신 화면·통화 화면의 상대 이름은 거는 쪽이 보낸 값을 쓰지 않는다 — 기기의 이름(연락처 → 이름 증명서 캐시 → 짧은 snowId, `CallService`의 `peerName`). `startCall`은 `senderDisplayName`을 받지 않는다. |
 | 2026-11-22 | SC-19 — 통화 중에도 앱 잠금 유지, 통화 화면만 잠금 위에(§5). 상태 → 화면 매핑을 `call_screen_for.dart`로 분리. |
+| 2026-12-06 | iOS CallKit 화면 이름 줄에 안전번호(오너 결정 A): `"4781 · 이름"`, 이름 설정 꺼짐이면 `"SnowChat Call · 4781"`. `_nameSystemCallWindow` → `_labelSystemCallWindow`(창마다 마지막 줄을 기억하고 바뀔 때만 보냄), `CallNotifier.systemCallLabel`. 정책: `core/call/CLAUDE.md` §2.6.1. |
 | 2026-11-23 | 설정 "Show caller name on calls"(Privacy, 기본 켜짐, `call_show_caller_name`) — 시스템 통화 화면(CallKit/Telecom/알림)에 이 기기가 아는 이름을 붙일지. `CallNotifier`가 결정한다: 모든 창은 익명으로 뜨고, 초대 복호 뒤 켜져 있으면 그 통화의 창(PushKit nonce, FCM/소켓 callId)마다 `CallKitManager.updateCallerName` 한 번(`_nameSystemCallWindow`); 꺼지면 아무것도 보내지 않는다. 설정은 `SettingsNotifier.callShowCallerNameForCall`로 통화마다 읽는다(저장값을 기다림, 못 읽으면 꺼짐). iOS 발신 창 이름도 같은 결정(`CallService.startCall(systemCallName:)`). 앱 안 화면은 늘 이름을 보인다. 정책: `core/call/CLAUDE.md` §2.6.1. |

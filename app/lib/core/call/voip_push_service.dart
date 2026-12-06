@@ -8,13 +8,15 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-04-29
-/// @lastUpdated 2026-11-22 (the device id travels in the body: PUT /devices/voip-token { deviceId, voipPushToken } — contract §12.1). Earlier 2026-04-29 (Phase E-2 #2 fix: poll loop retries on upload
+/// @lastUpdated 2026-12-06 (the token comes from CallKitManager.voipTokenUpdates — this service no longer listens to
+///              FlutterCallkitIncoming.onEvent: the plugin keeps one native event sink, and this listener took it
+///              from CallKitManager, so no CallKit accept reached Dart on iOS in 1010/1011). Earlier 2026-11-22 (the device id travels in the body: PUT /devices/voip-token { deviceId, voipPushToken } — contract §12.1). Earlier 2026-04-29 (Phase E-2 #2 fix: poll loop retries on upload
 ///              failure instead of exiting; window extended 30s → 60s + slow
 ///              retry 30min. Release-build race fix where the first PUT lost
 ///              the token forever.)
 ///
 /// @functions
-///  - VoipPushService.start(): subscribe to plugin event stream
+///  - VoipPushService.start(): listen to CallKitManager.voipTokenUpdates and poll the plugin's stored token
 ///  - VoipPushService.dispose(): cancel subscription
 ///  - VoipPushService._upload(): returns bool — caller retries on failure
 
@@ -25,7 +27,6 @@ import 'dart:io' show Platform;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter_callkit_incoming/flutter_callkit_incoming.dart';
-import 'package:flutter_callkit_incoming/entities/entities.dart';
 
 import '../network/api_client.dart';
 import '../network/api_endpoints.dart';
@@ -35,12 +36,19 @@ class VoipPushService {
   VoipPushService({
     required ApiClient apiClient,
     required SecureStorageService secureStorage,
+    required Stream<String> voipTokenUpdates,
   })  : _apiClient = apiClient,
-        _secureStorage = secureStorage;
+        _secureStorage = secureStorage,
+        _voipTokenUpdates = voipTokenUpdates;
 
   final ApiClient _apiClient;
   final SecureStorageService _secureStorage;
-  StreamSubscription<dynamic>? _sub;
+
+  /// CallKitManager.voipTokenUpdates — never FlutterCallkitIncoming.onEvent:
+  /// the plugin keeps one native event sink, and a listener here took it from
+  /// CallKitManager (no iOS accept reached Dart in 1010/1011).
+  final Stream<String> _voipTokenUpdates;
+  StreamSubscription<String>? _sub;
   String? _lastUploadedToken;
 
   /// Start listening + polling. Idempotent — calling twice returns immediately.
@@ -49,25 +57,15 @@ class VoipPushService {
     if (!Platform.isIOS) return;
     if (_sub != null) return;
 
-    // Path 1: subscribe to plugin event stream (CallKitManager also listens
-    // — broadcast stream so both should fire). 2026-04-29 field log shows
-    // CallKitManager listener fires for actionDidUpdateDevicePushTokenVoip
-    // but ours stays silent. Suspected race: stream cached lazily, second
-    // listener may miss the first emission. Path 2 below covers the gap.
-    _sub = FlutterCallkitIncoming.onEvent.listen((event) async {
-      debugPrint('[VoipPush] onEvent fired: ${event?.event}');
-      if (event == null) return;
-      if (event.event != Event.actionDidUpdateDevicePushTokenVoip) return;
-
-      final token = (event.body['deviceTokenVoIP'] as String?)?.trim() ?? '';
-      if (token.isEmpty) {
-        debugPrint('[VoipPush] empty token from event — skip');
-        return;
-      }
+    // Path 1: the token as the plugin reports it, through CallKitManager —
+    // the app's only listener on the plugin's events (the plugin keeps one
+    // native sink; a second listener takes it). A report before this
+    // subscription is not replayed — path 2 below covers it.
+    _sub = _voipTokenUpdates.listen((token) async {
       if (token == _lastUploadedToken) return;
       await _upload(token);
     });
-    debugPrint('[VoipPush] subscribed to plugin token events');
+    debugPrint('[VoipPush] subscribed to VoIP token updates');
 
     // Path 2 (fallback): poll plugin storage every 3s for the first 30s.
     // Plugin's setDevicePushTokenVoIP also writes UserDefaults, so

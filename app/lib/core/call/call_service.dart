@@ -6,7 +6,8 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-04-17
-/// @lastUpdated 2026-12-01 (comments translated to English). Earlier 2026-12-01 (SC-36 / SC-51 / SC-43: a call signal counts only from the call's peer —
+/// @lastUpdated 2026-12-06 (emitSasForTest — the safety number as _maybeEmitSas sends it, for the system call UI
+///              label tests). Earlier 2026-12-01 (comments translated to English). Earlier 2026-12-01 (SC-36 / SC-51 / SC-43: a call signal counts only from the call's peer —
 ///              once bound (_remoteSnowchatId), any other sender's signal is dropped (an invite
 ///              gets the busy path); the offerer applies no offer; before an invite binds the
 ///              call, rtc_offers wait in a per-sender buffer (4 senders, the latest each, 60 s;
@@ -1258,6 +1259,10 @@ class CallService {
   /// Test seam: the offer buffered for [sender], if any (not taken out).
   @visibleForTesting
   CallSignalingEvent? bufferedOfferOf(String sender) => _offerBuffer[sender]?.event;
+
+  /// A safety number for the current call, as [_maybeEmitSas] sends it (tests).
+  @visibleForTesting
+  void emitSasForTest(String sas) => _sasController.add(CallSasEvent(sas: sas));
 
   /// The call is bound to [sender]: every other sender's slot goes.
   void _keepOfferSlotOnly(String sender) {

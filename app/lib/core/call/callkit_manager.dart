@@ -14,7 +14,10 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-04-19
-/// @lastUpdated 2026-12-01 (SC-36: systemCallWindows() — the system call windows on screen, read
+/// @lastUpdated 2026-12-06 (the only subscriber of FlutterCallkitIncoming.onEvent — the plugin keeps one native sink,
+///              and VoipPushService's own listener took it after this one, so no CallKit event (accept, window
+///              shown, ...) reached Dart on iOS in 1010/1011; the VoIP token now reaches VoipPushService through
+///              voipTokenUpdates). The build-1012 diagnostic lines are gone again. Earlier 2026-12-01 (SC-36: systemCallWindows() — the system call windows on screen, read
 ///              from the plugin each time (activeCalls) with each window's call id: on Android the
 ///              window id is the call id (Z-fix); on iOS a PushKit window's id is the server nonce
 ///              and its call id comes from VoipPushBridge's in-memory nonce → call id map
@@ -50,6 +53,7 @@
 ///  - CallKitManager.parseSystemCallWindows(raw, pushCallIds): pure parser of the plugin list
 ///  - SystemCallWindow: one system call window (window id, call id, accepted)
 ///  - CallKitManager.startOutgoing(...): register system active call on outgoing (optional)
+///  - CallKitManager.voipTokenUpdates: the PushKit VoIP token as the plugin reports it (iOS)
 ///  - CallKitManager.events: user action stream (accept/decline/ended/timeout)
 ///  - CallKitEvent / CallKitAction: event models
 library;
@@ -140,7 +144,19 @@ class CallKitManager {
   // removed because EventChannel.receiveBroadcastStream() is single-subscriber
   // at the native onListen layer; the second listener overwrites the first sink.
   final _audioActivatedController = StreamController<void>.broadcast();
+
+  // The ONLY subscription to FlutterCallkitIncoming.onEvent in the app. The
+  // plugin's EventChannel keeps one native sink (onListen replaces it, onCancel
+  // clears it): a second listener anywhere takes every event away from this
+  // one. 1010/1011 lost every iOS accept that way — VoipPushService listened
+  // for its VoIP token after this manager and took the sink (2026-12-06).
+  // Consumers get what they need from the streams below; the guard test
+  // test/core/call/plugin_event_single_subscriber_test.dart keeps it that way.
   StreamSubscription<CallEvent?>? _packageSub;
+
+  // The PushKit VoIP token the plugin reports (actionDidUpdateDevicePushTokenVoip),
+  // for VoipPushService — which must not subscribe to the plugin itself.
+  final _voipTokenController = StreamController<String>.broadcast();
 
   // VoipNativeBridge channel — used to invoke replay methods that recover
   // events lost during BG→FG transitions when the FlutterEngine isolate was
@@ -159,6 +175,11 @@ class CallKitManager {
   /// signal that the session has reached PhoneCall priority and WebRTC is
   /// safe to start.
   Stream<void> get audioSessionActivated => _audioActivatedController.stream;
+
+  /// The PushKit VoIP token, each time the plugin reports it (iOS). No replay:
+  /// a listener that starts late reads the plugin's stored token instead
+  /// (FlutterCallkitIncoming.getDevicePushTokenVoIP — VoipPushService polls it).
+  Stream<String> get voipTokenUpdates => _voipTokenController.stream;
 
   // Phase 8.2 v2.4 — Broadcast every actionCallIncoming nonce so consumers
   // (CallNotifier) can wire the alias map even when actionCallIncoming arrives
@@ -445,6 +466,13 @@ class CallKitManager {
       debugPrint('[CallKit] event=${rawEvent?.event}');
       if (rawEvent == null) return;
 
+      if (rawEvent.event == Event.actionDidUpdateDevicePushTokenVoip) {
+        final body = rawEvent.body;
+        final token = body is Map ? (body['deviceTokenVoIP'] as String?)?.trim() ?? '' : '';
+        if (token.isNotEmpty) _voipTokenController.add(token);
+        return;
+      }
+
       // Phase 8.2 v2.2 — handle audio session toggle separately. The plugin
       // emits ACTION_CALL_TOGGLE_AUDIO_SESSION from provider:didActivate and
       // didDeactivate (body: {isActivate: bool}). _mapAction returns null for
@@ -539,5 +567,6 @@ class CallKitManager {
     await _eventController.close();
     await _audioActivatedController.close();
     await _incomingShownController.close();
+    await _voipTokenController.close();
   }
 }

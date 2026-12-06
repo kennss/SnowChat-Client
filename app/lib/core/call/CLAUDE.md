@@ -259,10 +259,11 @@ await FlutterCallkitIncoming.showCallkitIncoming(CallKitParams(
 **시스템 통화 화면의 이름 — 설정 "Show caller name on calls" (2026-11-23 오너 결정, 기본 켜짐)**:
 
 - **처음 띄울 때는 모든 경로가 익명**이다: iOS PushKit 보고(`VoipPushBridge.swift`), Android FCM 백그라운드 isolate(`voip_push_handler.dart`), 메인 isolate의 `CallKitManager.showIncoming(callId)`(이름 인자가 아예 없다). 플러그인은 띄울 때의 파라미터를 Android `SharedPreferences`(ACTIVE_CALLS)에 저장하므로 이름은 여기에 절대 넣지 않는다.
-- **켜짐**: 메인 isolate가 call_invite를 복호하면 `CallNotifier._nameSystemCallWindow`가 그 통화의 모든 창(PushKit nonce, FCM/소켓 callId)에 `CallKitManager.updateCallerName(callId, name)`으로 이름을 붙인다. 이름은 이 기기가 아는 이름(`CallNotifier.deviceCallerName` — 연락처 → 이름 증명서 캐시, 없으면 앱 안 화면과 같은 짧은 snowId)이며 거는 쪽이나 서버가 보낸 값이 아니다. 울리는 중에도, 받은 뒤 통화 중에도 바뀐다.
+- **켜짐**: 메인 isolate가 call_invite를 복호하면 `CallNotifier._labelSystemCallWindow`가 그 통화의 모든 창(PushKit nonce, FCM/소켓 callId)에 `CallKitManager.updateCallerName(callId, name)`으로 이름을 붙인다. 이름은 이 기기가 아는 이름(`CallNotifier.deviceCallerName` — 연락처 → 이름 증명서 캐시, 없으면 앱 안 화면과 같은 짧은 snowId)이며 거는 쪽이나 서버가 보낸 값이 아니다. 울리는 중에도, 받은 뒤 통화 중에도 바뀐다.
   - iOS: `CXCallUpdate`에 `localizedCallerName`만 — `remoteHandle`은 건드리지 않아 보고 때의 generic/빈 값이 남는다. UUID 모양이 아닌 id, 이 provider가 갖고 있지 않은 통화는 무시.
   - Android: self-managed Telecom `Connection.setCallerDisplayName`, 수신·통화 중 알림, 전체 화면 수신 화면. 이름은 플러그인 **메모리에만**(`CallerDisplayNames`) — 저장된 통화 목록에도 Telecom extras에도 들어가지 않고, 통화가 끝나면(end/decline/timeout, `endCall`/`endAllCalls`) 지운다.
 - **꺼짐**: 어떤 시스템 통화 화면도 "SnowChat Call"만 보인다(전엔 Android 메인 isolate 경로가 이름을 보였다). iOS 발신 창도 마찬가지. 앱 안 화면(Incoming/ActiveCallScreen)은 설정과 무관하게 이름을 보인다.
+- **안전번호 (2026-12-06, 오너 결정 A, iOS만)**: 잠긴 아이폰은 CallKit 화면만 보이므로, 안전번호가 계산되면(`CallService.sasEvents`) 그 통화의 CallKit 창 이름 줄을 `"4781 · 이름"`(이름 설정 꺼짐: `"SnowChat Call · 4781"`)으로 바꾼다(`CallNotifier.systemCallLabel`). 안전번호는 사람을 특정하지 않는 값(소리 내어 맞춰 보는 값)이라 이름 설정과 무관하다. 줄은 바뀔 때만 보낸다(창마다 마지막 줄을 기억). Android는 통화 중 앱 화면이 잠금 위에 올라와 안전번호를 보이므로 시스템 UI는 이름만.
 - 설정 값을 읽을 수 없으면(부팅 후 첫 잠금 해제 전) 꺼짐으로 다룬다(`SettingsNotifier.callShowCallerNameForCall`). 콜드 스타트에서 저장값을 읽기 전의 기본값(켜짐)이 저장된 "꺼짐"을 대신하지 않도록 저장값을 기다린다.
 - 이름·id는 로그에 남기지 않는다(네이티브 포함).
 
@@ -741,6 +742,8 @@ grep -n "FirebaseAppDelegateProxyEnabled" app/ios/Runner/Info.plist  # ⚠ <fals
 grep -n "APNS_PRODUCTION" server/.env.example                         # ⚠ deploy 환경 매트릭스에 명시
 # 6. DIAG 진단 로그 일괄 제거 후 재발 방지 (§28.4)
 grep -rnE "\[DIAG-VOIP-2026\]|\[DIAG:CallService\]|\[DIAG:CallSignal\]|\[DIAG:CallNotifier\]|\[FCM\] voip|\[APNs\] " server/src app/lib app/ios | head -20  # ❌ production diff 시 0건이어야 함
+# 8. 플러그인 이벤트 구독은 CallKitManager 한 곳만 (2026-12-06) — 플러그인은 네이티브 싱크를 하나만 둔다(listen이 갈아 끼우고 cancel이 지운다)
+grep -rn "FlutterCallkitIncoming.onEvent" app/lib/ | grep -v core/call/callkit_manager.dart  # ❌ (시험 test/core/call/plugin_event_single_subscriber_test.dart가 막는다)
 # 7. _processedEnvelopes lifecycle (§28.5(a))
 grep -n "_processedEnvelopes" app/lib/core/call/call_signaling.dart  # ⚠ _cleanup 시 clear 호출 필수 — 누락 시 다음 통화 차단 가능
 ```
@@ -868,4 +871,6 @@ Phase E (PushKit/CallKit/ConnectionService)
 | 2026-11-30 | §9.5 ICE 재시작 개정 — 재시작 offer에 후보가 없었고(trickle off인데 모으기를 안 기다림, answer도 이전 라운드 Complete를 보고 바로 보냄), 양쪽이 다 재시작해 glare로 실패했다. 거는 쪽만 재시작, 재시작 SDP는 새 TURN 자격 증명(`TurnCredentialManager.invalidate` — 아무도 안 부르던 것) + 모은 뒤 전송, 다 쓰면 `call_end failed`. 설계: `Documentation/TO-DO/2026-11-30-turn-refresh-ice-restart-design.md`. |
 | 2026-11-30 | 옛 경로 삭제(`Documentation/TO-DO/2026-11-30-legacy-paths-removal-design.md` L4) — VoIP nonce는 UUID만: 서버 `routes/calls.ts`와 앱 `_noncePattern`·`_voipNoncePattern`에서 43자 base64url(2026-04-29 전 생성기)을 뺐다. §2.6.1·§10 갱신. |
 | 2026-12-01 | SC-36·SC-51·SC-43·SC-48·SC-08 — §3.3.1 신설(신호를 통화 상대에 묶기, 좁힌 Fix B, 앱이 닫은 창, 아는 상대에게만 자동 응답). §3.3 이벤트 목록에서 `ice_candidate`·`call_busy`·`call_ringing` 삭제. iOS 네이티브 수락 fetch 삭제(`CallAcceptCoordinator`는 fulfil·백그라운드 태스크·watchdog만, 410은 Dart가 창을 닫음). `diagLog`·`snowchat/diag_log` 삭제(릴리즈 logcat에 nonce가 남던 길). 설계 `Documentation/TO-DO/2026-11-30-audit-1130-fixes-design.md`. |
+| 2026-12-06 | 안전번호를 iOS CallKit 화면에(오너 결정 A) — 잠긴 아이폰은 CallKit 화면만 보여 안전번호를 맞춰 볼 수 없었다. §2.6.1. |
+| 2026-12-06 | **iOS 수신 받기가 통하지 않던 회귀(1010·1011)** — `FlutterCallkitIncoming.onEvent`는 들을 때마다 네이티브 싱크를 갈아 끼우는데(마지막 구독자만 받는다), `VoipPushService`가 토큰을 듣느라 CallKitManager 뒤에 구독해 수락·창 표시 이벤트를 모두 가져갔다. 앱 수신 화면에서 한 번 더 받아야 했고, 잠금에선 계속 울렸다(1012 진단 빌드의 식별자 없는 trace로 확정). 구독은 CallKitManager 한 곳, 토큰은 `CallKitManager.voipTokenUpdates`로. §10 8번 + 가드 시험. |
 | 2026-11-23 | **`includesCallsInRecents` 위반 수정**(§7.1·§7.3·§10) — iOS의 어느 경로도 값을 넘기지 않았고 포크 기본값이 `true`여서 통화가 Phone 앱 최근 기록에 남았다. PushKit dict·모든 `IOSParams`에 `false` 명시, 포크 `Call.swift` 기본값 `false`, 포크 Dart `IOSParams`에 필드 추가. **시스템 통화 화면의 이름 설정**(§2.6.1, 오너 결정, 기본 켜짐) — 모든 창은 익명으로 띄우고, 메인 isolate가 복호한 뒤 켜져 있으면 기기의 이름으로 `updateCallerName`(포크 새 메서드: iOS `CXCallUpdate.localizedCallerName`, Android Telecom 표시 이름·알림·전체 화면, 이름은 메모리에만). 꺼지면 "SnowChat Call"만(Android 메인 isolate 경로 포함). iOS 발신 창도 설정을 따르고 handle은 비운다(snowId 없음). 포크의 Telecom 로그에서 이름 제거. |

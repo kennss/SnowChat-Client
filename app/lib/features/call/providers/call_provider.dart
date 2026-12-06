@@ -5,7 +5,10 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-04-17
-/// @lastUpdated 2026-12-01 (comments translated to English). Earlier 2026-12-01 (SC-36 / SC-43 / SC-48: system call windows are read from the plugin
+/// @lastUpdated 2026-12-06 (the build-1012 diagnostic callTrace lines are gone again; owner decision A: the iOS CallKit line carries the safety number once it is known —
+///              "4781 · Alice", or "SnowChat Call · 4781" with the name setting off; _labelSystemCallWindow sends a
+///              label whenever it changes (was: a name once per window)).
+///              Earlier 2026-12-01 (comments translated to English). Earlier 2026-12-01 (SC-36 / SC-43 / SC-48: system call windows are read from the plugin
 ///              (CallKitManager.systemCallWindows) — a window is aliased to the ringing call, renamed
 ///              or taken over only when its call id is that call's; an accept on another call's
 ///              window goes to that window's own invite path, never to the bound call; the narrowed
@@ -135,7 +138,8 @@
 ///  - CallNotifier._onCallKitEvent(): Phase E-1 system UI action routing
 ///  - CallNotifier._maybeInsertMissedCallMessage(): V1.0.1 missed-call system message
 ///  - CallNotifier.acceptPendingVoipCall(): Phase I FCM Voice Push — nonce path accept
-///  - CallNotifier._nameSystemCallWindow(windowId): name the caller on a system call UI (setting on)
+///  - CallNotifier._labelSystemCallWindow(windowId): the system call UI line — name (setting on), safety number in front (iOS)
+///  - CallNotifier.systemCallLabel(name, sas): that line, "4781 · Alice" / "SnowChat Call · 4781"
 ///  - CallNotifier.deviceCallerName(displayName, snowId): the name in-app call screens show
 ///  - CallNotifier._syncCallOverKeyguard(): tell MainActivity whether a call is under way (D15)
 ///  - CallNotifier._onUnboundEnd(end): narrowed Fix B — close that call id's windows (SC-36)
@@ -668,10 +672,12 @@ class CallNotifier extends StateNotifier<CallState> with WidgetsBindingObserver 
   /// read per call. Null (the idle placeholder notifier): never a name.
   final Future<bool> Function()? _showCallerNameOnSystemUi;
 
-  /// System call UI ids (PushKit nonce, FCM / socket call id) already handled
-  /// by [_nameSystemCallWindow] for the current call — each is named once.
-  /// Cleared when a call starts ringing and when it ends.
-  final Set<String> _namedSystemWindows = {};
+  /// System call UI ids (PushKit nonce, FCM / socket call id, the iOS outgoing
+  /// window) of the current call → the label [_labelSystemCallWindow] last sent
+  /// to each. A window not in the map shows what it was raised with
+  /// ([kAnonymousCallName]); a label is sent only when it changes. Cleared when
+  /// a call starts ringing and when it ends.
+  final Map<String, String> _systemWindowLabels = {};
   /// V1.0.1: Riverpod ref for dao access (missed call system message insert).
   /// nullable — for _IdleCallNotifier compatibility (idle dummy is created
   /// without a ref).
@@ -746,20 +752,33 @@ class CallNotifier extends StateNotifier<CallState> with WidgetsBindingObserver 
     return snowId.length > 12 ? snowId.substring(0, 12) : snowId;
   }
 
-  /// Name the caller on the system call UI [windowId] of the current call —
-  /// iOS CallKit (PushKit nonce) or Android Telecom / notification (FCM or
-  /// socket call id). Every such window is raised anonymous; this runs once
-  /// the invite is decrypted on this isolate, so the name is the device's
-  /// ([deviceCallerName]). Setting off: nothing is sent, the window stays
-  /// [kAnonymousCallName]. Each window id is handled once per call; a call
-  /// that ended while the setting was read is left alone. Nothing is logged.
-  Future<void> _nameSystemCallWindow(String windowId) async {
+  /// The line a system call UI shows (owner decision A, 2026-12-06): the
+  /// name when the setting lets it ([name], else [kAnonymousCallName]), and the
+  /// safety number in front once it is known — "4781 · Alice", or
+  /// "SnowChat Call · 4781" without a name. The safety number names nobody (it
+  /// is read aloud to compare), so it does not depend on the name setting.
+  static String systemCallLabel({String? name, String? sas}) {
+    final hasName = name != null && name.isNotEmpty;
+    if (sas == null || sas.isEmpty) return hasName ? name : kAnonymousCallName;
+    return hasName ? '$sas · $name' : '$kAnonymousCallName · $sas';
+  }
+
+  /// Label the system call UI [windowId] of the current call — iOS CallKit
+  /// (PushKit nonce, the outgoing window) or Android Telecom / notification
+  /// (FCM or socket call id) — with [systemCallLabel]. Every window is raised
+  /// anonymous; this runs once the invite is decrypted on this isolate (the
+  /// name is the device's, [deviceCallerName], and only with the setting on)
+  /// and again when the safety number arrives. The safety number goes on iOS
+  /// windows only: a locked iPhone shows nothing but CallKit's screen, while
+  /// Android shows the app's call screen (with the number) over the keyguard.
+  /// Sent only when the label changes; a call that ended meanwhile is left
+  /// alone. Nothing is logged.
+  Future<void> _labelSystemCallWindow(String windowId) async {
     final ckm = _callKitManager;
     final callId = state.callId;
     if (ckm == null || callId == null || windowId.isEmpty) return;
     if (_strayCallKitIds.contains(windowId)) return;
-    if (!_namedSystemWindows.add(windowId)) return;
-    if (!await _systemUiShowsName()) return;
+    final showName = await _systemUiShowsName();
     if (!mounted || state.callId != callId) return;
     final status = state.status;
     if (status != CallStatus.incoming &&
@@ -767,10 +786,14 @@ class CallNotifier extends StateNotifier<CallState> with WidgetsBindingObserver 
         status != CallStatus.active) {
       return;
     }
-    final name = deviceCallerName(state.remoteDisplayName, state.remoteSnowchatId);
-    if (name == null) return;
+    final label = systemCallLabel(
+      name: showName ? deviceCallerName(state.remoteDisplayName, state.remoteSnowchatId) : null,
+      sas: _isIOS ? state.sas : null,
+    );
+    if ((_systemWindowLabels[windowId] ?? kAnonymousCallName) == label) return;
+    _systemWindowLabels[windowId] = label;
     try {
-      await ckm.updateCallerName(callId: windowId, callerName: name);
+      await ckm.updateCallerName(callId: windowId, callerName: label);
     } catch (e) {
       debugPrint('[CallNotifier] caller name update failed (${e.runtimeType})');
     }
@@ -873,7 +896,7 @@ class CallNotifier extends StateNotifier<CallState> with WidgetsBindingObserver 
           !_aliasMap.isAliasMatch(w.windowId, callId)) {
         _aliasMap.register(w.windowId, callId);
       }
-      unawaited(_nameSystemCallWindow(w.windowId));
+      unawaited(_labelSystemCallWindow(w.windowId));
     }
   }
 
@@ -902,7 +925,7 @@ class CallNotifier extends StateNotifier<CallState> with WidgetsBindingObserver 
       _aliasMap.register(windowId, cid);
     }
     // The window came up after the invite was decrypted: name it now.
-    unawaited(_nameSystemCallWindow(windowId));
+    unawaited(_labelSystemCallWindow(windowId));
     // V3: a late CallKit window for a call still ringing on the in-app
     // screen takes over — the in-app screen closes (_CallRouteHost).
     _inAppIncomingTimer?.cancel();
@@ -974,7 +997,7 @@ class CallNotifier extends StateNotifier<CallState> with WidgetsBindingObserver 
         state.callId == ringing &&
         state.status == CallStatus.incoming) {
       _aliasMap.register(windowId, ringing);
-      unawaited(_nameSystemCallWindow(windowId));
+      unawaited(_labelSystemCallWindow(windowId));
       unawaited(acceptCall(localAlwaysRelay: state.alwaysRelay));
       return;
     }
@@ -1008,6 +1031,21 @@ class CallNotifier extends StateNotifier<CallState> with WidgetsBindingObserver 
 
   void _onSasEvent(CallSasEvent event) {
     state = state.copyWith(sas: event.sas);
+    // Owner decision A (2026-12-06): the safety number on the iOS CallKit
+    // screen too — a locked iPhone shows only that screen. Every window of
+    // this call: the ones labelled already, the call id (the outgoing window),
+    // the PushKit nonce aliased to it.
+    if (!_isIOS) return;
+    final callId = state.callId;
+    if (callId == null) return;
+    final ids = <String>{
+      ..._systemWindowLabels.keys,
+      callId,
+      if (_aliasMap.nonceForCallId(callId) case final nonce?) nonce,
+    };
+    for (final id in ids) {
+      unawaited(_labelSystemCallWindow(id));
+    }
   }
 
   /// Start a new call. Only allowed in `idle` state.
@@ -1142,7 +1180,7 @@ class CallNotifier extends StateNotifier<CallState> with WidgetsBindingObserver 
         _incomingStartedAt = DateTime.now();
         _inAppCallId = null;
         _strayCallKitIds.clear();
-        _namedSystemWindows.clear();
+        _systemWindowLabels.clear();
         final ringingId = event.callId;
         if (ringingId != null) _armInAppIncoming(ringingId);
         // Phase 8.2 v2.3, SC-36 — alias the windows the native PushKit path
@@ -1181,7 +1219,7 @@ class CallNotifier extends StateNotifier<CallState> with WidgetsBindingObserver 
             event.remoteSnowchatId != null &&
             _isAndroid) {
           unawaited(cm.showIncoming(callId: cid));
-          unawaited(_nameSystemCallWindow(cid));
+          unawaited(_labelSystemCallWindow(cid));
         }
         break;
 
@@ -1223,7 +1261,7 @@ class CallNotifier extends StateNotifier<CallState> with WidgetsBindingObserver 
         // Wipe the alias map before the dismiss so a late CallKit event after
         // this point sees the stale guard correctly.
         _aliasMap.clear();
-        _namedSystemWindows.clear();
+        _systemWindowLabels.clear();
         // v214 (2026-05-03): the cached last-shown window goes too — else the
         // next call within its 60 s TTL reads a CallKit window as up (V3).
         _callKitManager?.clearLastShownIncomingId();
@@ -1518,7 +1556,7 @@ class CallNotifier extends StateNotifier<CallState> with WidgetsBindingObserver 
       if (bound.toLowerCase() != key) _aliasMap.register(nonce, bound);
       // The push-raised window (id = nonce) is anonymous; name it now that
       // the invite is decrypted.
-      unawaited(_nameSystemCallWindow(nonce));
+      unawaited(_labelSystemCallWindow(nonce));
       await acceptCall(localAlwaysRelay: localAlwaysRelay);
     } on DioException catch (e) {
       if (e.response?.statusCode == 410) {

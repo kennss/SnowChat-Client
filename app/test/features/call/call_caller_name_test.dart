@@ -8,7 +8,9 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-11-23
-/// @lastUpdated 2026-12-01 (SC-36: a PushKit window is named only once the plugin's window list
+/// @lastUpdated 2026-12-06 (owner decision A: on iOS the safety number joins the system call UI line once known —
+///              "4781 · Alice", "SnowChat Call · 4781" with the name off, nothing new for the same number,
+///              Android unchanged). Earlier 2026-12-01 (SC-36: a PushKit window is named only once the plugin's window list
 ///              says it is this call's — the fake lists its windows with their call ids).
 ///              Earlier 2026-11-29 (W-14: the fake signaling answers SendResult.accepted). Earlier 2026-11-23
 ///
@@ -255,6 +257,92 @@ void main() {
         expect(callKit.named, [(_nonce, 'Alice')]);
       });
     });
+  });
+
+  group('safety number on the system call UI (owner decision A, 2026-12-06)', () {
+    /// A ringing call like [ring], with the CallService to emit the safety number.
+    (CallNotifier, _CallKit, CallService) ringWithService(
+      FakeAsync async, {
+      required TargetPlatform platform,
+      required bool showName,
+    }) {
+      debugDefaultTargetPlatformOverride = platform;
+      final callKit = _CallKit();
+      final service = CallService(signaling: _Signaling(), turnManager: _Turn());
+      final notifier = CallNotifier(
+        callService: service,
+        callKitManager: callKit,
+        showCallerNameOnSystemUi: () async => showName,
+      );
+      callKit.show(_nonce);
+      service.handleIncomingInvite(
+        callId: _callId,
+        callerSnowchatId: _caller,
+        remoteWantsRelay: false,
+        callerDisplayName: 'Alice',
+      );
+      async.flushMicrotasks();
+      return (notifier, callKit, service);
+    }
+
+    test('iOS, name on: the PushKit window becomes "4781 · Alice"', () {
+      fakeAsync((async) {
+        final (notifier, callKit, service) =
+            ringWithService(async, platform: TargetPlatform.iOS, showName: true);
+        expect(callKit.named, [(_nonce, 'Alice')]);
+        service.emitSasForTest('4781');
+        async.flushMicrotasks();
+        expect(notifier.state.sas, '4781');
+        expect(callKit.named, contains((_nonce, '4781 · Alice')));
+        expect(callKit.named.where((n) => n.$1 == _nonce), hasLength(2),
+            reason: 'one name, one label with the number');
+      });
+    });
+
+    test('iOS, name off: "SnowChat Call · 4781" — the number does not wait for the name setting', () {
+      fakeAsync((async) {
+        final (_, callKit, service) =
+            ringWithService(async, platform: TargetPlatform.iOS, showName: false);
+        expect(callKit.named, isEmpty, reason: 'no name before the number');
+        service.emitSasForTest('4781');
+        async.flushMicrotasks();
+        expect(callKit.named, contains((_nonce, 'SnowChat Call · 4781')));
+        expect(callKit.named.every((n) => !n.$2.contains('Alice')), isTrue);
+      });
+    });
+
+    test('the same number twice sends nothing new', () {
+      fakeAsync((async) {
+        final (_, callKit, service) =
+            ringWithService(async, platform: TargetPlatform.iOS, showName: true);
+        service.emitSasForTest('4781');
+        async.flushMicrotasks();
+        final sent = callKit.named.length;
+        service.emitSasForTest('4781');
+        async.flushMicrotasks();
+        expect(callKit.named, hasLength(sent));
+      });
+    });
+
+    test('Android: the number stays on the app screen, the system UI keeps the name', () {
+      fakeAsync((async) {
+        final (notifier, callKit, service) =
+            ringWithService(async, platform: TargetPlatform.android, showName: true);
+        final before = List.of(callKit.named);
+        service.emitSasForTest('4781');
+        async.flushMicrotasks();
+        expect(notifier.state.sas, '4781');
+        expect(callKit.named, before);
+      });
+    });
+  });
+
+  test('systemCallLabel', () {
+    expect(CallNotifier.systemCallLabel(name: 'Alice'), 'Alice');
+    expect(CallNotifier.systemCallLabel(), 'SnowChat Call');
+    expect(CallNotifier.systemCallLabel(name: 'Alice', sas: '0042'), '0042 · Alice');
+    expect(CallNotifier.systemCallLabel(sas: '0042'), 'SnowChat Call · 0042');
+    expect(CallNotifier.systemCallLabel(name: '', sas: '0042'), 'SnowChat Call · 0042');
   });
 
   test('deviceCallerName: name first, else the 12-character snowId', () {

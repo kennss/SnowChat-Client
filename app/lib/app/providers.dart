@@ -3,7 +3,9 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-03-29
-/// @lastUpdated 2026-12-01 (comments translated to English). Earlier 2026-12-01 (SC-36 / SC-43 / SC-48: CallService gets isVouched; CallSignaling's
+/// @lastUpdated 2026-12-06 (voipPushServiceProvider takes the VoIP token from CallKitManager.voipTokenUpdates —
+///              the plugin keeps one native event sink, and VoipPushService's own listener took it from
+///              CallKitManager). Earlier 2026-12-01 (comments translated to English). Earlier 2026-12-01 (SC-36 / SC-43 / SC-48: CallService gets isVouched; CallSignaling's
 ///              knownCallPeer is CallService.isCallPeer; the native accept fetch is gone — no
 ///              voipNativeBaseUrlPushProvider; the idle placeholder service has an empty unboundEnds).
 ///              Earlier 2026-12-01 (the socket's refused handshake token goes to ensureFresh — SC-45 §3.2). Earlier 2026-12-01 (SC-37: no isLockedProvider — the app lock is AppLockController alone;
@@ -1414,6 +1416,9 @@ final voipPushServiceProvider = Provider<VoipPushService>((ref) {
   final svc = VoipPushService(
     apiClient: ref.read(apiClientProvider),
     secureStorage: ref.read(secureStorageProvider),
+    // The token through CallKitManager — the app's only listener on the
+    // plugin's events (the plugin keeps one native sink).
+    voipTokenUpdates: ref.read(callKitManagerProvider).voipTokenUpdates,
   );
   unawaited(svc.start());
   ref.onDispose(svc.dispose);

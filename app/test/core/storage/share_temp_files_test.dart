@@ -7,7 +7,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-11-29
-/// @lastUpdated 2026-11-29
+/// @lastUpdated 2026-12-01 (SC-22: picker / camera / recorder leftovers purged per platform; deleteIfTemporary touches only temporary folders). Earlier 2026-11-29
 ///
 /// @functions
 ///  - main(): the cases above
@@ -126,5 +126,57 @@ void main() {
     expect(await ShareTempFiles.purge(), 1);
     expect(left(), isEmpty);
     expect(await ShareTempFiles.purge(), 0);
+  });
+
+  group('SC-22: picker, camera and recorder leftovers', () {
+    late Directory pickerTmp;
+    late bool ios;
+
+    setUp(() {
+      pickerTmp = Directory.systemTemp.createTempSync('picker_tmp_test');
+      ios = false;
+      ShareTempFiles.pickerTemporaryDirectory = () => pickerTmp;
+      ShareTempFiles.isIOS = () => ios;
+    });
+
+    tearDown(() {
+      if (pickerTmp.existsSync()) pickerTmp.deleteSync(recursive: true);
+    });
+
+    File put(Directory dir, String name) =>
+        File(p.join(dir.path, name))..createSync(recursive: true)..writeAsBytesSync([1]);
+
+    test('Android: file_picker/, scaled_*, image_picker leftovers, UUID folders and voice_*.wav go; the rest stays', () async {
+      put(tmp, 'file_picker/doc.pdf');
+      put(tmp, 'scaled_photo.jpg');
+      put(tmp, 'image_picker123.jpg');
+      put(tmp, '6f1c2b8e-1d2a-4c3b-9e8f-0a1b2c3d4e5f/IMG_1.jpg');
+      put(tmp, 'voice_1764547200000.wav');
+      final keep = put(tmp, 'other.db');
+      await ShareTempFiles.purge();
+      expect(tmp.listSync().map((e) => p.basename(e.path)), [p.basename(keep.path)]);
+    });
+
+    test('iOS: everything in tmp/ and voice_*.wav in Caches go', () async {
+      ios = true;
+      put(pickerTmp, 'IMG_0001.HEIC');
+      put(pickerTmp, 'Document.pdf');
+      put(tmp, 'voice_1764547200000.wav');
+      final keep = put(tmp, 'scaled_kept_on_ios.jpg');
+      await ShareTempFiles.purge();
+      expect(pickerTmp.listSync(), isEmpty);
+      expect(tmp.listSync().map((e) => p.basename(e.path)), [p.basename(keep.path)]);
+    });
+
+    test('deleteIfTemporary deletes only inside the temporary folders', () async {
+      final inside = put(tmp, 'voice_1.wav');
+      final outsideDir = Directory.systemTemp.createTempSync('not_ours');
+      final outside = put(outsideDir, 'mine.pdf');
+      await ShareTempFiles.deleteIfTemporary(inside.path);
+      await ShareTempFiles.deleteIfTemporary(outside.path);
+      expect(inside.existsSync(), isFalse);
+      expect(outside.existsSync(), isTrue);
+      outsideDir.deleteSync(recursive: true);
+    });
   });
 }

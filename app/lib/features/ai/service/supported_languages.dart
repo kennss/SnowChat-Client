@@ -5,7 +5,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-04-19
-/// @lastUpdated 2026-04-26 (header + inline English translation; supported translation languages)
+/// @lastUpdated 2026-12-01 (Hangul labels written as escapes). Earlier 2026-04-26 (header + inline English translation; supported translation languages)
 ///
 /// @functions
 ///  - SupportedLanguages.all(): full list of supported languages
@@ -55,10 +55,10 @@ class SupportedLanguages {
     ),
     SupportedLanguage(
       name: 'Korean',
-      nativeLabel: '한국어',
+      nativeLabel: '\u{D55C}\u{AD6D}\u{C5B4}', // "Korean" in Hangul
       localeCode: 'ko',
       iso639: 'ko',
-      badgeChar: '한',
+      badgeChar: '\u{D55C}', // Hangul "han" (first syllable of "Korean")
     ),
     SupportedLanguage(
       name: 'Japanese',

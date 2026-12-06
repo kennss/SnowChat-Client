@@ -10,25 +10,27 @@
 ///              assetlinks.json hosting + web fallback for not-yet-installed
 ///              users). Both phases route to the same internal GoRoutes.
 ///
-///              Why a singleton: app_links cold-start delivery can fire BEFORE
-///              the router is wired (race during app startup). We capture and
-///              hold the pending internal path, and consume it once the router is
-///              available. Same applies to the not-yet-onboarded case (deeplink
-///              arrives, user is on /welcome — store and replay after onboard).
+///              Why a singleton: app_links is process-wide and its launch link
+///              can arrive before any ProviderScope exists; the navigation
+///              queue holds it until the current scope binds and the app is
+///              set up and unlocked (pending_navigation.dart).
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-04-26
-/// @lastUpdated 2026-11-10 (B-2: user deeplinks forward the inviter account key ?k=). Earlier 2026-08-05 (route snowchat://user/<id> first-contact deeplinks in
+/// @lastUpdated 2026-12-01 (SC-37: started once per process from main(), never from a build — it
+///              re-read the launch link on every rebuild, so each token refresh opened /add-friend
+///              again; links arrive from the app_links stream only (it carries the launch link
+///              once); a link already delivered in this process is not taken again; every link
+///              goes to the navigation queue (PendingNavigation), which opens it only once the app
+///              is set up and unlocked). Earlier 2026-11-10 (B-2: user deeplinks forward the inviter account key ?k=). Earlier 2026-08-05 (route snowchat://user/<id> first-contact deeplinks in
 ///              addition to community invites; pending model generalised to an
 ///              internal path)
 ///
 /// @functions
 ///  - addFriendDeeplinkPath(): /add-friend route incl. optional inviter account key (B-2)
-///  - DeeplinkHandler.start(): wires app_links cold + warm streams, maps a
-///    SnowChat deeplink URI to its internal path, navigates via GoRouter.
-///  - DeeplinkHandler.consumePending(): returns the queued internal path (if the
-///    deeplink fired before the router was ready) and clears it. Called on /chat
-///    mount to drain after onboarding.
+///  - DeeplinkHandler.start(): once per process (main.dart) — listens to the app_links stream
+///    (the launch link included) and hands each SnowChat link's internal path to the
+///    navigation queue (PendingNavigation.submitExternal, push).
 
 library;
 
@@ -36,7 +38,8 @@ import 'dart:async';
 
 import 'package:app_links/app_links.dart';
 import 'package:flutter/foundation.dart';
-import 'package:go_router/go_router.dart';
+
+import 'pending_navigation.dart';
 
 /// Internal /add-friend route for a first-contact deeplink. B-2: forwards the
 /// inviter's optional account public key ([accountKeyHex], `?k=`), which
@@ -54,45 +57,37 @@ class DeeplinkHandler {
 
   final AppLinks _appLinks = AppLinks();
   StreamSubscription<Uri>? _sub;
-  String? _pendingPath;
-  GoRouter? _router;
-  bool Function()? _canNavigateNow;
 
-  /// Wired once from app.dart after the router is built. [canNavigateNow]
-  /// returns true when the app is past onboarding + PIN unlock so we can
-  /// safely push /invite — otherwise the code is held until consumePending().
-  Future<void> start(
-    GoRouter router, {
-    required bool Function() canNavigateNow,
-  }) async {
-    _router = router;
-    _canNavigateNow = canNavigateNow;
+  /// Links already handed on in this process. app_links can deliver the
+  /// launch link again (Android re-reads the Activity's intent when the
+  /// Activity is attached again); the queue must not open it twice.
+  final Set<String> _delivered = {};
 
-    // Warm start: app already running, deeplink arrives mid-session.
+  /// Start listening, once per process. The stream carries the launch link
+  /// once on the first listen and every later link; getInitialLink is not
+  /// read as well, so the launch link arrives once.
+  void start() {
     _sub ??= _appLinks.uriLinkStream.listen(
       _handleUri,
-      onError: (e) => debugPrint('[Deeplink] stream error: $e'),
+      onError: (Object e) =>
+          debugPrint('[Deeplink] stream error: ${e.runtimeType}'),
     );
-
-    // Cold start: app launched FROM a deeplink. getInitialLink fires once.
-    try {
-      final initial = await _appLinks.getInitialLink();
-      if (initial != null) {
-        _handleUri(initial);
-      }
-    } catch (e) {
-      debugPrint('[Deeplink] initial link fetch failed: $e');
-    }
   }
 
   void _handleUri(Uri uri) {
-    debugPrint('[Deeplink] received: $uri');
     final path = _extractInternalPath(uri);
     if (path == null) {
       debugPrint('[Deeplink] not a SnowChat deeplink — ignored');
       return;
     }
-    _routeOrQueue(path);
+    if (!_delivered.add(uri.toString())) {
+      debugPrint('[Deeplink] link delivered again — ignored');
+      return;
+    }
+    // No link content in the log: it names an account or an invite.
+    debugPrint('[Deeplink] queued for navigation');
+    PendingNavigation.submitExternal(
+        PendingNavItem(path: path, mode: PendingNavMode.push));
   }
 
   /// Maps a SnowChat deeplink URI to its internal GoRouter path, or null if it
@@ -102,6 +97,9 @@ class DeeplinkHandler {
   ///  - https://snowchat.calidalab.ai/invite/<code>    → /invite/<code>
   ///  - snowchat://user/<id>                           → /add-friend?id=<id>
   ///  - https://snowchat.calidalab.ai/u/<id>           → /add-friend?id=<id>
+  @visibleForTesting
+  String? internalPathFor(Uri uri) => _extractInternalPath(uri);
+
   String? _extractInternalPath(Uri uri) {
     final code = _extractSegment(uri, snowchatHost: 'invite', httpsSeg: 'invite');
     if (code != null) return '/invite/$code';
@@ -134,26 +132,7 @@ class DeeplinkHandler {
     return null;
   }
 
-  void _routeOrQueue(String path) {
-    if (_router != null && (_canNavigateNow?.call() ?? false)) {
-      debugPrint('[Deeplink] navigating to $path');
-      _router!.push(path);
-    } else {
-      debugPrint('[Deeplink] queued (not ready) — path=$path');
-      _pendingPath = path;
-    }
-  }
-
-  /// Called from /chat tab mount after onboarding + PIN unlock complete.
-  /// Returns the pending internal path (if any) and clears it.
-  String? consumePending() {
-    final path = _pendingPath;
-    _pendingPath = null;
-    return path;
-  }
-
-  void dispose() {
-    _sub?.cancel();
-    _sub = null;
-  }
+  /// Feed a link as if app_links delivered it (widget tests).
+  @visibleForTesting
+  void handleForTest(Uri uri) => _handleUri(uri);
 }

@@ -14,7 +14,11 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-04-19
-/// @lastUpdated 2026-11-23 (every IOSParams passes includesCallsInRecents=false — the plugin
+/// @lastUpdated 2026-12-01 (SC-36: systemCallWindows() — the system call windows on screen, read
+///              from the plugin each time (activeCalls) with each window's call id: on Android the
+///              window id is the call id (Z-fix); on iOS a PushKit window's id is the server nonce
+///              and its call id comes from VoipPushBridge's in-memory nonce → call id map
+///              (snowchat/voip_native pushCallIds). No full id in a log line). Earlier 2026-11-23 (every IOSParams passes includesCallsInRecents=false — the plugin
 ///              defaulted it to true and calls went to the Phone app's Recents, §7.1;
 ///              showIncoming is always anonymous ("SnowChat Call", empty handle) and
 ///              updateCallerName names a call already on screen — the name stays in plugin
@@ -42,6 +46,9 @@
 ///  - CallKitManager.showIncoming(callId): show the system incoming call UI, anonymous
 ///  - CallKitManager.updateCallerName(callId, callerName): name the caller of a call on screen
 ///  - CallKitManager.endCall(callId): dismiss system UI (when ended/declined in-app)
+///  - CallKitManager.systemCallWindows(): the windows on screen, each with its call id
+///  - CallKitManager.parseSystemCallWindows(raw, pushCallIds): pure parser of the plugin list
+///  - SystemCallWindow: one system call window (window id, call id, accepted)
 ///  - CallKitManager.startOutgoing(...): register system active call on outgoing (optional)
 ///  - CallKitManager.events: user action stream (accept/decline/ended/timeout)
 ///  - CallKitEvent / CallKitAction: event models
@@ -76,6 +83,30 @@ enum CallKitAction {
   callback,
 }
 
+/// One system call window on screen (iOS CallKit call / Android Telecom call
+/// of the plugin), read from the plugin when needed — never remembered from
+/// the events Dart happened to receive (an iOS cold start drops the
+/// incoming event; an Android window raised by the FCM background isolate
+/// never reaches the main isolate's listeners).
+@immutable
+class SystemCallWindow {
+  const SystemCallWindow({
+    required this.windowId,
+    required this.callId,
+    required this.accepted,
+  });
+
+  /// The id the window was raised with — what endCall / updateCallerName take.
+  final String windowId;
+
+  /// The call id (the invite's) the window belongs to; null when unknown
+  /// (an iOS PushKit window whose push carried none).
+  final String? callId;
+
+  /// The user accepted the window (its invite may not be read yet).
+  final bool accepted;
+}
+
 /// User action event emitted by CallKit.
 @immutable
 class CallKitEvent {
@@ -85,7 +116,7 @@ class CallKitEvent {
   const CallKitEvent({required this.action, required this.callId});
 
   @override
-  String toString() => 'CallKitEvent($action, $callId)';
+  String toString() => 'CallKitEvent($action)';
 }
 
 /// System call UI manager (iOS CallKit + Android ConnectionService Self-Managed).
@@ -346,6 +377,64 @@ class CallKitManager {
     r'^[a-fA-F0-9]{8}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{12}$',
   );
 
+  /// SC-36: the system call windows on screen now, each with its call id.
+  ///
+  /// Android: the plugin's stored list — windows the FCM background isolate
+  /// raised included; the window id is the call id (Z-fix, §2.6.2).
+  /// iOS: CallKit's calls; a PushKit window's id is the server nonce and its
+  /// call id is the one the push carried, held by VoipPushBridge in process
+  /// memory (never in CallKit's `extra` — the plugin folds it into the
+  /// handle) and read over `snowchat/voip_native`. A window not raised by
+  /// PushKit (the outgoing call) was raised with the call id itself.
+  Future<List<SystemCallWindow>> systemCallWindows() async {
+    final raw = await FlutterCallkitIncoming.activeCalls();
+    Map<String, String>? pushCallIds;
+    if (Platform.isIOS) {
+      try {
+        pushCallIds = await _voipNativeChannel
+            .invokeMapMethod<String, String>('pushCallIds');
+      } catch (e) {
+        debugPrint('[CallKitManager] pushCallIds unreadable: ${e.runtimeType}');
+      }
+      pushCallIds ??= const {};
+    }
+    return parseSystemCallWindows(raw, pushCallIds: pushCallIds);
+  }
+
+  /// Parse the plugin's activeCalls() list. [pushCallIds] (iOS): lower-case
+  /// PushKit nonce → call id, '' when the push carried none; null on Android,
+  /// where the window id is the call id.
+  @visibleForTesting
+  static List<SystemCallWindow> parseSystemCallWindows(
+    Object? raw, {
+    Map<String, String>? pushCallIds,
+  }) {
+    if (raw is! List) return const [];
+    final windows = <SystemCallWindow>[];
+    for (final entry in raw) {
+      if (entry is! Map) continue;
+      final id = entry['id'];
+      if (id is! String || id.isEmpty) continue;
+      String? callId;
+      if (pushCallIds == null) {
+        callId = id.toLowerCase();
+      } else {
+        final pushed = pushCallIds[id.toLowerCase()];
+        if (pushed == null) {
+          callId = id.toLowerCase();
+        } else {
+          callId = pushed.isEmpty ? null : pushed.toLowerCase();
+        }
+      }
+      windows.add(SystemCallWindow(
+        windowId: id,
+        callId: callId,
+        accepted: entry['accepted'] == true || entry['isAccepted'] == true,
+      ));
+    }
+    return windows;
+  }
+
   /// Immediately end all active system calls (cleanup on restart after force-quit).
   Future<void> endAllCalls() async {
     await FlutterCallkitIncoming.endAllCalls();
@@ -353,8 +442,7 @@ class CallKitManager {
 
   void _bindPackageEvents() {
     _packageSub = FlutterCallkitIncoming.onEvent.listen((rawEvent) {
-      // [DIAG-VOIP-2026-04-19] For tracing CallKit raw events. Remove after diagnosis.
-      debugPrint('[DIAG:CallKit] raw event=${rawEvent?.event}');
+      debugPrint('[CallKit] event=${rawEvent?.event}');
       if (rawEvent == null) return;
 
       // Phase 8.2 v2.2 — handle audio session toggle separately. The plugin
@@ -364,7 +452,7 @@ class CallKitManager {
       if (rawEvent.event == Event.actionCallToggleAudioSession) {
         final body = rawEvent.body;
         if (body is Map && body['isActivate'] == true) {
-          debugPrint('[DIAG:CallKit] audio session activated → broadcast');
+          debugPrint('[CallKit] audio session activated → broadcast');
           _audioActivatedController.add(null);
         }
         return;
@@ -383,7 +471,7 @@ class CallKitManager {
           if (id != null && id.isNotEmpty) {
             _lastShownIncomingId = id;
             _lastShownIncomingAt = DateTime.now();
-            debugPrint('[DIAG:CallKit] captured lastShownIncomingId=$id');
+            debugPrint('[CallKit] incoming window shown');
             _incomingShownController.add(id);
           }
         }
@@ -395,7 +483,7 @@ class CallKitManager {
       final body = rawEvent.body;
       final id = body is Map ? (body['id']?.toString() ?? '') : '';
       if (id.isEmpty) return;
-      debugPrint('[DIAG:CallKit] dispatched action=$action callId=$id');
+      debugPrint('[CallKit] dispatched action=$action');
       _eventController.add(CallKitEvent(action: action, callId: id));
     });
   }

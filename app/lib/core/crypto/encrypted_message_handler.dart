@@ -3,7 +3,13 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-03-29
-/// @lastUpdated 2026-11-29 (A-15: sendSealedDeliveryReceipt() — the silent sealed control telling a
+/// @lastUpdated 2026-12-01 (SC-39 §2.1: a text message may carry the sender-built link preview — top-level
+///              `linkPreview`, the fixed-size wire object (LinkPreview.toWire); sealedMessageFits() counts it; the
+///              decrypt keeps it only when it passes LinkPreview.accept against the message body, stores it in the
+///              message metadata without `pad`, and drops any `linkPreview` key of the peer's own metadata).
+///              Earlier 2026-12-01 (SC-40 §2.2: encodeSealedPlaintext refuses a padded plaintext over 64 KiB with
+///              SealedPlaintextTooLargeException before the ratchet moves; sealedMessageFits() is the check before a
+///              message is queued; read receipts go 500 ids per envelope, and none when the switch is off — SC-44). Earlier 2026-11-29 (A-15: sendSealedDeliveryReceipt() — the silent sealed control telling a
 ///              sender its messages are stored on this device (inner type 'delivery_receipt'), surfaced
 ///              on decrypt as metadata `_isDeliveryReceipt`; a peer's read / delivery receipt is read
 ///              with at most maxReceiptIds ids; _sendSealedControl checks the live socket
@@ -63,7 +69,9 @@ import '../contacts/contact_notice.dart';
 import '../../features/chat/models/message.dart';
 import '../network/file_service.dart';
 import '../group_v2/gv2_invite.dart' show gv2InviteInnerType;
+import '../link_preview/link_preview.dart';
 import '../network/socket_manager.dart';
+import '../privacy/privacy_switches.dart';
 import 'file_encryptor.dart';
 import 'identity_binding_exception.dart';
 import 'sealed_sender.dart';
@@ -108,17 +116,79 @@ const int sealedPlaintextBlock = 512;
 /// delivery receipts name at most 100.
 const int maxReceiptIds = 1000;
 
+/// Ids per read receipt this device sends (SC-40 §2.2) — below [maxReceiptIds].
+const int readReceiptBatch = 500;
+
 /// [payload] as the plaintext of a sealed 1:1 envelope: its UTF-8 JSON
 /// followed by spaces (0x20) up to the next multiple of
 /// [sealedPlaintextBlock]. A JSON reader skips the spaces (they are JSON
 /// whitespace), so a receiver decodes it like an unpadded one.
+///
+/// SC-40 (design 2026-11-30-audit-1130-fixes §2.2): the last line of defence of
+/// every 1:1 send — messages, controls, receipts, unsends, session resets,
+/// group invites all pass here. Over [maxSealedPlaintextBytes] after padding it
+/// throws [SealedPlaintextTooLargeException], before the ratchet moves.
 Uint8List encodeSealedPlaintext(Map<String, dynamic> payload) {
   final json = utf8.encode(jsonEncode(payload));
   final blocks = (json.length + sealedPlaintextBlock - 1) ~/ sealedPlaintextBlock;
-  final out = Uint8List((blocks == 0 ? 1 : blocks) * sealedPlaintextBlock)
-    ..setAll(0, json);
+  final padded = (blocks == 0 ? 1 : blocks) * sealedPlaintextBlock;
+  if (padded > maxSealedPlaintextBytes) {
+    throw SealedPlaintextTooLargeException(json.length);
+  }
+  final out = Uint8List(padded)..setAll(0, json);
   out.fillRange(json.length, out.length, 0x20);
   return out;
+}
+
+/// Largest padded sealed 1:1 plaintext (SC-40): its sealedContent (≈ 2.667 × P
+/// + ~0.8 KB, +0.6 KB for a prekey message) stays under the server's 176 KiB.
+/// Equal to the largest group body, rounded to the padding block.
+const int maxSealedPlaintextBytes = 65536;
+
+/// The longest name certificate in base64: version 1 + time 8 + snowId length
+/// 1 + snowId 36 + name length 2 + name 80 + signature 64 = 192 bytes.
+const int maxNameCertBase64Length = 256;
+
+/// A sealed 1:1 plaintext over [maxSealedPlaintextBytes]. Final for the
+/// message (the 1:1 outbox reads it as refused): sending it again cannot help.
+class SealedPlaintextTooLargeException implements Exception {
+  /// The unpadded JSON size.
+  final int bytes;
+  const SealedPlaintextTooLargeException(this.bytes);
+
+  @override
+  String toString() => 'SealedPlaintextTooLargeException($bytes bytes)';
+}
+
+/// SC-40 §2.2: whether a message with these fields fits once the send adds
+/// its own (cid, timestamp, the largest name certificate). A [linkPreview]
+/// counts at its wire size (SC-39 §2.1-4: the caller drops the preview, not
+/// the message, when only the preview does not fit). The check before a
+/// message is queued, so the user is told at once; [encodeSealedPlaintext]
+/// stays the hard check.
+bool sealedMessageFits({
+  required String text,
+  required MessageType type,
+  Map<String, dynamic>? metadata,
+  int? ttlSeconds,
+  String? replyToId,
+  String? replyToPreview,
+  String? replyToSenderId,
+  LinkPreview? linkPreview,
+}) {
+  final payload = EncryptedMessageHandler._buildPayload(
+    clientMessageId: '00000000-0000-4000-8000-000000000000',
+    text: text,
+    type: type,
+    metadata: metadata,
+    ttlSeconds: ttlSeconds,
+    replyToId: replyToId,
+    replyToPreview: replyToPreview,
+    replyToSenderId: replyToSenderId,
+    nameCert: 'A' * maxNameCertBase64Length,
+    linkPreview: linkPreview,
+  );
+  return utf8.encode(jsonEncode(payload)).length <= maxSealedPlaintextBytes;
 }
 
 /// Integrates E2EE with the chat flow — sealed 1:1 only (Part 3 E: the
@@ -234,6 +304,7 @@ class EncryptedMessageHandler {
     String? replyToPreview,
     String? replyToSenderId,
     String? nameCert,
+    LinkPreview? linkPreview,
     Function(dynamic)? onAck,
   }) async {
     if (_sealedSenderService == null || _senderCertificateManager == null) {
@@ -279,6 +350,7 @@ class EncryptedMessageHandler {
       replyToPreview: replyToPreview,
       replyToSenderId: replyToSenderId,
       nameCert: nameCert,
+      linkPreview: linkPreview,
     );
     final plaintextBytes = encodeSealedPlaintext(payload);
 
@@ -385,14 +457,22 @@ class EncryptedMessageHandler {
     required List<String> readIds,
   }) async {
     if (readIds.isEmpty) return;
-    await _sendSealedControl(
-      recipientId: recipientId,
-      payload: {
-        'type': 'read_receipt',
-        'readIds': readIds,
-        'readAt': DateTime.now().millisecondsSinceEpoch,
-      },
-    );
+    // SC-44 §3.1 / D8: read receipts off — none is sent (every send site goes
+    // through here).
+    if (!await PrivacySwitches.readReceipts()) return;
+    // SC-40 §2.2: at most readReceiptBatch ids per envelope (the receiver reads
+    // [maxReceiptIds] at most; a long list would also outgrow the sealed size).
+    final readAt = DateTime.now().millisecondsSinceEpoch;
+    for (var i = 0; i < readIds.length; i += readReceiptBatch) {
+      await _sendSealedControl(
+        recipientId: recipientId,
+        payload: {
+          'type': 'read_receipt',
+          'readIds': readIds.sublist(i, i + readReceiptBatch > readIds.length ? readIds.length : i + readReceiptBatch),
+          'readAt': readAt,
+        },
+      );
+    }
   }
 
   /// Send a sealed E2EE delivery receipt to [recipientId] (1:1 only): the
@@ -939,7 +1019,15 @@ class EncryptedMessageHandler {
         );
       }
       final text = payload['text'] as String? ?? '';
-      final msgMetadata = _peerMetadata(payload['metadata']);
+      // SC-39 §2.1-3: the link preview the sender built, kept only when it
+      // passes the receiver's rules (a text message, an https url written in
+      // the body, the field limits, a JPEG of at most 16 KiB) — otherwise only
+      // the preview goes. Stored in the metadata without `pad`; a key of that
+      // name in the peer's own metadata never survives.
+      final msgMetadata = withLinkPreview(
+        _peerMetadata(payload['metadata']),
+        msgType == MessageType.text ? LinkPreview.accept(payload[linkPreviewWireKey], text) : null,
+      );
       final ttlSeconds = payload['ttl'] as int?;
       final replyToId = payload['replyToId'] as String?;
       final replyToPreview = payload['replyToPreview'] as String?;
@@ -1045,7 +1133,9 @@ class EncryptedMessageHandler {
   /// not come back; the receiver stores it once per (sender, cid). Inside the
   /// E2EE payload only — the server never sees it. [nameCert] (base64) is
   /// this account's name certificate, at the top level (§12.4).
-  Map<String, dynamic> _buildPayload({
+  /// [linkPreview] goes at the top level as its fixed-size wire object
+  /// (SC-39 §2.1-2): every preview adds the same number of bytes.
+  static Map<String, dynamic> _buildPayload({
     required String clientMessageId,
     required String text,
     required MessageType type,
@@ -1056,6 +1146,7 @@ class EncryptedMessageHandler {
     String? replyToPreview,
     String? replyToSenderId,
     String? nameCert,
+    LinkPreview? linkPreview,
   }) {
     return {
       'cid': clientMessageId,
@@ -1069,6 +1160,7 @@ class EncryptedMessageHandler {
       if (replyToPreview != null) 'replyToPreview': replyToPreview,
       if (replyToSenderId != null) 'replyToSenderId': replyToSenderId,
       if (nameCert != null) 'nameCert': nameCert,
+      if (linkPreview != null) linkPreviewWireKey: linkPreview.toWire(),
     };
   }
 

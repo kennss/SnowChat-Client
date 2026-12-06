@@ -12,7 +12,8 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-11-20
-/// @lastUpdated 2026-11-22 (friend graph off the server: an invitee is added to this device's list with a request (ContactNotifier.request); the identity directory is POST /keys/identity/fetch). Earlier 2026-11-21 (accounts are picked with ScreenDriver.pickAccount — through the warning when not vouched for). Earlier 2026-11-20 (asserts the build pins the group server keys — ENABLE_GROUPS_V2 is gone)
+/// @lastUpdated 2026-12-01 (SC-37: the app lock is opened through AppLockController.unlock() — no
+///              isLockedProvider). Earlier 2026-11-22 (friend graph off the server: an invitee is added to this device's list with a request (ContactNotifier.request); the identity directory is POST /keys/identity/fetch). Earlier 2026-11-21 (accounts are picked with ScreenDriver.pickAccount — through the warning when not vouched for). Earlier 2026-11-20 (asserts the build pins the group server keys — ENABLE_GROUPS_V2 is gone)
 ///
 /// @functions
 ///  - main(): one test; what it does is chosen by GV4_ROLE
@@ -62,6 +63,7 @@ import 'package:drift/drift.dart' hide isNull, isNotNull;
 import 'package:snowchat/core/crypto/sender_key.dart' show SenderKeyRecord;
 import 'package:snowchat/core/group_v2/gv2_pairwise.dart' show Gv2SenderKeyBody;
 import 'package:snowchat/core/network/api_endpoints.dart';
+import 'package:snowchat/core/security/app_lock.dart';
 import 'package:snowchat/core/storage/database.dart' show SnowDatabase;
 import 'package:snowchat/core/storage/tables/gv2_tables.dart';
 import 'package:snowchat/features/contacts/contact_provider.dart';
@@ -476,7 +478,7 @@ Future<void> _after(WidgetTester tester, ScreenDriver d, String title) async {
   _say('said while away: ${texts.contains(_whileAway) ? 'shown' : 'not shown'}');
 
   // ---- Delete the account (it leaves the group first) ----
-  container().read(isLockedProvider.notifier).state = false;
+  container().read(appLockProvider.notifier).unlock();
   container().read(routerProvider).go('/settings');
   await d.see('the settings screen', find.text('Read Receipts'));
   await d.scrollTo('Delete Account', find.text('Delete Account'));

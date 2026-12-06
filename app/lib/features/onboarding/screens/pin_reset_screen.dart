@@ -1,5 +1,6 @@
 /// @file        pin_reset_screen.dart
-/// @description Forgotten-PIN screen, reached from the PIN lock screen. The
+/// @description Forgotten-PIN screen, pushed inside the app lock (AppLockGate's
+///              own Navigator) from its lock screen — the lock stays up. The
 ///              user proves the account with its recovery phrase — checked on
 ///              the device against the stored account key — and then sets a
 ///              new PIN. Nothing on the device is deleted: chats, keys and
@@ -7,14 +8,17 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-11-20
-/// @lastUpdated 2026-11-22 (the new passcode takes a kind (Passcode options) and is stored by
+/// @lastUpdated 2026-12-01 (SC-37: runs inside the app lock with callbacks — onDone once the new
+///              passcode is stored (the lock opens), onCancel back to the lock screen; no GoRouter, no
+///              isLockedProvider; the lock's cached "a passcode is set" is updated).
+///              Earlier 2026-11-22 (the new passcode takes a kind (Passcode options) and is stored by
 ///              PasscodeStore — salted Argon2id; the wrong-entry count is cleared). Earlier 2026-11-20
 ///
 /// @functions
 ///  - PinResetScreen: two steps — recovery phrase, then the new PIN
 ///  - _parseWords(text): split the typed or pasted phrase into words
 ///  - _checkPhrase(): IdentityManager.matchesRecoveryPhrase(), then step two
-///  - _setPin(): store the new PIN, unlock and open the chats
+///  - _setPin(): store the new PIN, then onDone (the lock opens)
 ///
 /// Notes:
 ///  - The phrase is only held in memory while it is checked; the text field
@@ -26,10 +30,10 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:go_router/go_router.dart';
 
 import '../../../app/providers.dart';
 import '../../../core/crypto/key_derivation.dart';
+import '../../../core/security/app_lock.dart';
 import '../../../core/security/passcode.dart';
 import '../../../shared/constants/colors.dart';
 import '../../../shared/constants/sizes.dart';
@@ -37,7 +41,17 @@ import '../../../shared/widgets/toast.dart';
 import '../widgets/passcode_input.dart';
 
 class PinResetScreen extends ConsumerStatefulWidget {
-  const PinResetScreen({super.key});
+  const PinResetScreen({
+    super.key,
+    required this.onDone,
+    required this.onCancel,
+  });
+
+  /// The new passcode is stored: the app lock opens.
+  final VoidCallback onDone;
+
+  /// Abandoned: back to the lock screen, nothing changed.
+  final VoidCallback onCancel;
 
   @override
   ConsumerState<PinResetScreen> createState() => _PinResetScreenState();
@@ -137,8 +151,8 @@ class _PinResetScreenState extends ConsumerState<PinResetScreen> {
     await store.clearForReset();
     await store.set(_kind, _pinController.text);
     if (!mounted) return;
-    ref.read(isLockedProvider.notifier).state = false;
-    context.go('/chat');
+    ref.read(appLockProvider.notifier).passcodeChanged(hasPasscode: true);
+    widget.onDone();
   }
 
   @override
@@ -148,7 +162,7 @@ class _PinResetScreenState extends ConsumerState<PinResetScreen> {
       appBar: AppBar(
         leading: IconButton(
           icon: const Icon(Icons.arrow_back_rounded),
-          onPressed: () => context.go('/pin-login'),
+          onPressed: widget.onCancel,
         ),
         title: const Text('Reset passcode'),
       ),

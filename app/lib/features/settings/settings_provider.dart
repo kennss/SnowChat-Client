@@ -3,7 +3,11 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-03-29
-/// @lastUpdated 2026-11-29 (A-16: notificationContent — how much a local notification shows, persisted;
+/// @lastUpdated 2026-12-01 (SC-44 §3.1: read receipts, typing indicators and link previews are persisted and read with
+///              *ForUse() — off while unreadable; the "Push Notifications" switch is gone (D2: the OS setting)).
+///              Earlier 2026-12-01 (callRequirePinForCall(): the stored "Require PIN for calls", waited for —
+///              a call can cold-start the app before the startup load; unreadable = PIN required,
+///              SC-37). Earlier 2026-11-29 (A-16: notificationContent — how much a local notification shows, persisted;
 ///              never chosen = name only with an app passcode, name and message without;
 ///              notificationContentForDisplay() is what NotificationService reads, fresh each time).
 ///              Earlier 2026-11-23 (callShowCallerName — system call screens show the caller's name,
@@ -17,15 +21,14 @@
 ///  - SettingsState: settings-state data class
 ///  - SettingsNotifier: StateNotifier managing settings state
 ///  - settingsProvider: StateNotifierProvider exposing settings state
-///  - setNotifications(): notifications setting
 ///  - setBiometricLock(): biometric-lock setting
-///  - setReadReceipts(): read-receipts setting
-///  - setTypingIndicators(): typing-indicator setting
-///  - setLinkPreviews(): link-preview setting
+///  - setReadReceipts() / setTypingIndicators() / setLinkPreviews(): the privacy switches (persisted)
+///  - readReceiptsForUse() / typingIndicatorsForUse() / linkPreviewsForUse(): the stored value, off while unreadable
 ///  - setDisappearingMessages(): disappearing-messages TTL setting
 ///  - setPreferredLanguage(): translation target-language setting (persisted to secure_storage)
 ///  - setCallAlwaysRelay(): VoIP call IP anonymization — force TURN relay (persisted)
 ///  - setCallRequirePin(): require PIN on call accept — default false (Signal UX)
+///  - callRequirePinForCall(): the stored value for a call — true while it cannot be read
 ///  - setAutoLockSeconds(): auto-lock delay after the app goes to the background (default 60 s)
 ///  - setBiometricLock(): biometric unlock (now persisted)
 ///  - setCallShowCallerName(): caller name on system call screens (persisted, default on)
@@ -44,7 +47,6 @@ import '../../core/storage/secure_storage.dart';
 import '../ai/service/supported_languages.dart';
 
 class SettingsState {
-  final bool notificationsEnabled;
   final bool biometricLockEnabled;
   final bool readReceipts;
   final bool typingIndicators;
@@ -74,7 +76,6 @@ class SettingsState {
   final NotificationContent notificationContent;
 
   const SettingsState({
-    this.notificationsEnabled = true,
     this.biometricLockEnabled = false,
     this.readReceipts = true,
     this.typingIndicators = true,
@@ -89,7 +90,6 @@ class SettingsState {
   });
 
   SettingsState copyWith({
-    bool? notificationsEnabled,
     bool? biometricLockEnabled,
     bool? readReceipts,
     bool? typingIndicators,
@@ -103,7 +103,6 @@ class SettingsState {
     NotificationContent? notificationContent,
   }) {
     return SettingsState(
-      notificationsEnabled: notificationsEnabled ?? this.notificationsEnabled,
       biometricLockEnabled: biometricLockEnabled ?? this.biometricLockEnabled,
       readReceipts: readReceipts ?? this.readReceipts,
       typingIndicators: typingIndicators ?? this.typingIndicators,
@@ -138,6 +137,7 @@ class SettingsNotifier extends StateNotifier<SettingsState> {
     _loadLock();
     _loadCallShowCallerName();
     _loadNotificationContent();
+    _loadPrivacySwitches();
   }
 
   /// Initial language from device locale. Falls back to English for unsupported locales.
@@ -155,10 +155,6 @@ class SettingsNotifier extends StateNotifier<SettingsState> {
     if (!supported.any((l) => l.name == stored)) return;
     if (!mounted) return;
     state = state.copyWith(preferredLanguage: stored);
-  }
-
-  void setNotifications(bool value) {
-    state = state.copyWith(notificationsEnabled: value);
   }
 
   /// Face ID / Touch ID / fingerprint first on the lock screen. Persisted
@@ -184,16 +180,49 @@ class SettingsNotifier extends StateNotifier<SettingsState> {
     );
   }
 
-  void setReadReceipts(bool value) {
+  // SC-44 §3.1: the three privacy switches are persisted. Code that acts on
+  // one reads it with the *ForUse() getters: they wait for the stored value
+  // and answer "off" while it cannot be read — the in-memory default must
+  // never stand in for a stored choice.
+
+  Future<void> setReadReceipts(bool value) async {
     state = state.copyWith(readReceipts: value);
+    await _storage.storeReadReceipts(value);
   }
 
-  void setTypingIndicators(bool value) {
+  Future<void> setTypingIndicators(bool value) async {
     state = state.copyWith(typingIndicators: value);
+    await _storage.storeTypingIndicators(value);
   }
 
-  void setLinkPreviews(bool value) {
+  Future<void> setLinkPreviews(bool value) async {
     state = state.copyWith(linkPreviews: value);
+    await _storage.storeLinkPreviews(value);
+  }
+
+  /// Send read receipts, and show the peer's (D8: off = neither, as Signal).
+  Future<bool> readReceiptsForUse() => _readSwitch(_storage.getReadReceipts, (v) => state.copyWith(readReceipts: v));
+
+  /// Send typing indicators, and show the peer's.
+  Future<bool> typingIndicatorsForUse() => _readSwitch(_storage.getTypingIndicators, (v) => state.copyWith(typingIndicators: v));
+
+  /// Build link previews when sending.
+  Future<bool> linkPreviewsForUse() => _readSwitch(_storage.getLinkPreviews, (v) => state.copyWith(linkPreviews: v));
+
+  Future<bool> _readSwitch(Future<bool> Function() read, SettingsState Function(bool) apply) async {
+    try {
+      final value = await read();
+      if (mounted) state = apply(value);
+      return value;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<void> _loadPrivacySwitches() async {
+    await readReceiptsForUse();
+    await typingIndicatorsForUse();
+    await linkPreviewsForUse();
   }
 
   void setDisappearingMessages(int? ttlSeconds) {
@@ -226,14 +255,35 @@ class SettingsNotifier extends StateNotifier<SettingsState> {
   /// Phase I (§25): require-PIN-on-call-accept toggle. Persisted immediately.
   /// default false — Signal/WhatsApp style (CallKit Accept → straight to call).
   Future<void> setCallRequirePin(bool enabled) async {
+    _callRequirePinKnown = true;
     state = state.copyWith(callRequirePin: enabled);
     await _storage.storeCallRequirePin(enabled);
   }
 
-  /// Load persisted callRequirePin at app startup. Keeps default false if none saved.
+  /// True once [SettingsState.callRequirePin] holds the stored value (or one
+  /// the user set) rather than the default.
+  bool _callRequirePinKnown = false;
+
+  /// Whether accepting this call needs the passcode first. Waits for the
+  /// stored value — a call can cold-start the app before the startup load
+  /// finished, and the default (off) must not stand in for a stored "on".
+  /// While the store cannot be read the answer is true (SC-37).
+  Future<bool> callRequirePinForCall() async {
+    if (!_callRequirePinKnown) await _loadCallRequirePin();
+    return !_callRequirePinKnown || state.callRequirePin;
+  }
+
+  /// Load persisted callRequirePin. Absent = off. A read error leaves the
+  /// value unknown (see [callRequirePinForCall]).
   Future<void> _loadCallRequirePin() async {
-    final stored = await _storage.getCallRequirePin();
-    if (!mounted) return;
+    final bool stored;
+    try {
+      stored = await _storage.getCallRequirePin();
+    } catch (_) {
+      return;
+    }
+    if (!mounted || _callRequirePinKnown) return;
+    _callRequirePinKnown = true;
     if (stored != state.callRequirePin) {
       state = state.copyWith(callRequirePin: stored);
     }

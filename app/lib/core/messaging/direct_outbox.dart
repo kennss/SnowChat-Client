@@ -11,7 +11,12 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-11-21
-/// @lastUpdated 2026-11-29 (A-15: no server status events — the server says nothing about delivery any
+/// @lastUpdated 2026-12-01 (SC-39 §2.1: a text message may carry the link preview its sender built while writing —
+///              enqueueText drops the preview (never the message) when the message would not fit with it, keeps it
+///              in the row's metadata and the job, and every send of the job (retries, retry()) uses that stored
+///              preview — nothing is fetched again). Earlier 2026-12-01 (SC-40 §2.2: a message too large to seal fails at once instead of being queued; a reply
+///              preview is cut to 200 code units; SealedPlaintextTooLargeException is refused, not later).
+///              Earlier 2026-11-29 (A-15: no server status events — the server says nothing about delivery any
 ///              more; the delivered mark comes from the peer's sealed delivery receipt (MessageQueue).
 ///              Gone with them: statusEvents, the wire id map and the early-delivered set; a send
 ///              carries no wire id). Earlier 2026-11-22 (review fixes: the outbox owns the sent / delivered marks of its messages —
@@ -76,6 +81,8 @@ import '../contacts/contact_notice.dart';
 import '../contacts/name_cert_service.dart';
 import '../contacts/name_certificate.dart';
 import '../crypto/encrypted_message_handler.dart';
+import '../link_preview/link_preview.dart';
+import '../text/text_limits.dart';
 import '../crypto/file_encryptor.dart';
 import '../crypto/identity_binding.dart';
 import '../crypto/identity_binding_exception.dart';
@@ -192,6 +199,26 @@ class DirectOutbox {
   bool _drainAgain = false;
   Future<void>? _drainDone;
 
+  /// The E2EE metadata an attachment send carries (see _uploadAttachment),
+  /// with its server-made parts at their fixed sizes: fileId 36, fileKey 44
+  /// (base64 of 32 bytes), contentHash 64.
+  static Map<String, dynamic> _attachmentMetadataEstimate(
+      String fileName, String mimeType, int size, int? duration) {
+    const fileId = '00000000-0000-4000-8000-000000000000';
+    return {
+      'fileId': fileId,
+      'fileName': fileName,
+      'mimeType': mimeType,
+      'size': size,
+      'duration': ?duration,
+      'fileKey': 'A' * 44,
+      'contentHash': '0' * 64,
+      'attachments': [
+        {'fileId': fileId, 'fileName': fileName, 'mimeType': mimeType, 'size': size},
+      ],
+    };
+  }
+
   /// The wait after [attempts] failed attempts.
   static Duration backoff(int attempts) {
     if (attempts <= 0) return Duration.zero;
@@ -229,7 +256,9 @@ class DirectOutbox {
   }
 
   /// Queue the text message [messageId] (already stored and shown as
-  /// `sending`) for [peer].
+  /// `sending`) for [peer]. [linkPreview]: the preview built while it was
+  /// written (SC-39) — dropped when the message would not fit with it, else
+  /// kept in the row's metadata (the bubble shows it) and in the job.
   Future<void> enqueueText({
     required String messageId,
     required String peer,
@@ -238,7 +267,43 @@ class DirectOutbox {
     String? replyToId,
     String? replyToPreview,
     String? replyToSenderId,
+    LinkPreview? linkPreview,
   }) async {
+    // SC-40 §2.2: a quoted preview is cut to 200 UTF-16 code units (at a
+    // grapheme boundary), and a message too large to seal is failed at once
+    // instead of being queued.
+    final preview = replyToPreview == null ? null : truncateAtGrapheme(replyToPreview, replyPreviewMaxCodeUnits);
+    // SC-39 §2.1-4: a link preview that would make the message too large is
+    // left out — the message goes without it. (Its wire object has one fixed
+    // size: leaving out only its image would not make it smaller.)
+    var link = linkPreview;
+    if (link != null &&
+        !sealedMessageFits(
+          text: text,
+          type: MessageType.text,
+          ttlSeconds: ttlSeconds,
+          replyToId: replyToId,
+          replyToPreview: preview,
+          replyToSenderId: replyToSenderId,
+          linkPreview: link,
+        )) {
+      link = null;
+    }
+    if (!sealedMessageFits(
+      text: text,
+      type: MessageType.text,
+      ttlSeconds: ttlSeconds,
+      replyToId: replyToId,
+      replyToPreview: preview,
+      replyToSenderId: replyToSenderId,
+    )) {
+      debugPrint('[DirectOutbox] $messageId too large to send — failed');
+      await _messages.updateOutgoingStatus(messageId, 'failed');
+      return;
+    }
+    if (link != null) {
+      await _messages.updateMetadata(messageId, jsonEncode(withLinkPreview(null, link)));
+    }
     await _put(
       messageId: messageId,
       peer: peer,
@@ -248,8 +313,9 @@ class DirectOutbox {
         'text': text,
         'ttl': ?ttlSeconds,
         'replyToId': ?replyToId,
-        'replyToPreview': ?replyToPreview,
+        'replyToPreview': ?preview,
         'replyToSenderId': ?replyToSenderId,
+        linkPreviewMetadataKey: ?link?.toStored(),
       },
     );
   }
@@ -270,6 +336,18 @@ class DirectOutbox {
     int? ttlSeconds,
   }) async {
     assert(kind == MessageType.file || kind == MessageType.voice);
+    // SC-40 §2.2: measured with the metadata the send will carry (ids, key and
+    // hash at their fixed sizes).
+    if (!sealedMessageFits(
+      text: text,
+      type: kind,
+      ttlSeconds: ttlSeconds,
+      metadata: _attachmentMetadataEstimate(fileName, mimeType, size, durationSeconds),
+    )) {
+      debugPrint('[DirectOutbox] $messageId too large to send — failed');
+      await _messages.updateOutgoingStatus(messageId, 'failed');
+      return;
+    }
     await _put(
       messageId: messageId,
       peer: peer,
@@ -375,6 +453,8 @@ class DirectOutbox {
         'replyToId': ?row.replyToId,
         'replyToPreview': ?row.replyToPreview,
         'replyToSenderId': ?row.replyToSenderId,
+        // The preview the row keeps (SC-39): never fetched again.
+        linkPreviewMetadataKey: ?_storedLinkPreview(row.metadata, row.plaintext)?.toStored(),
       };
     } else {
       Map<String, dynamic>? meta;
@@ -412,6 +492,17 @@ class DirectOutbox {
       payload: payload,
     );
     return true;
+  }
+
+  /// The link preview a message row keeps in its metadata, or null.
+  static LinkPreview? _storedLinkPreview(String? metadata, String text) {
+    if (metadata == null) return null;
+    try {
+      final json = jsonDecode(metadata);
+      return json is Map<String, dynamic> ? LinkPreview.fromMetadata(json, text) : null;
+    } catch (_) {
+      return null;
+    }
   }
 
   Future<void> _put({
@@ -622,11 +713,17 @@ class DirectOutbox {
         replyToPreview: payload['replyToPreview'] as String?,
         replyToSenderId: payload['replyToSenderId'] as String?,
         nameCert: cert?.base64,
+        linkPreview: kind == MessageType.text ? LinkPreview.accept(payload[linkPreviewMetadataKey], text) : null,
         onAck: onAck,
       );
     } on IdentityBindingInvalidException {
       // B-2: the peer's identity binding is forged / downgraded / replayed —
       // terminal for this message (the security notice was emitted).
+      waiting = false;
+      return DirectSendOutcome.refused;
+    } on SealedPlaintextTooLargeException {
+      // SC-40: too large to seal — final (as later it would block this peer's
+      // lane for a day). Nothing left the device; the ratchet did not move.
       waiting = false;
       return DirectSendOutcome.refused;
     } catch (e) {
@@ -720,6 +817,9 @@ class DirectOutbox {
         onAck: onAck,
       );
     } on IdentityBindingInvalidException {
+      waiting = false;
+      return DirectSendOutcome.refused;
+    } on SealedPlaintextTooLargeException {
       waiting = false;
       return DirectSendOutcome.refused;
     } on SignalProtocolException {

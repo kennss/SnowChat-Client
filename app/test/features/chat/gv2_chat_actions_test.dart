@@ -9,7 +9,8 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-11-20
-/// @lastUpdated 2026-11-21 (P5.6: leaving with one's messages unsends nothing when the leave cannot be made). Earlier 2026-11-21 (no autoAccept). Earlier 2026-11-20 (the runtime takes the server keys this build trusts)
+/// @lastUpdated 2026-12-01 (SC-39: a text's link preview goes in the payload and stays in the own row; one that
+///              would make the payload too long is left out — the message goes). Earlier 2026-11-21 (P5.6: leaving with one's messages unsends nothing when the leave cannot be made). Earlier 2026-11-21 (no autoAccept). Earlier 2026-11-20 (the runtime takes the server keys this build trusts)
 ///
 /// @functions
 ///  - main(): the test groups
@@ -36,6 +37,7 @@ import 'package:snowchat/core/group_v2/gv2_outbox.dart';
 import 'package:snowchat/core/group_v2/gv2_pairwise_crypto.dart';
 import 'package:snowchat/core/group_v2/gv2_runtime.dart';
 import 'package:snowchat/core/group_v2/gv2_trusted_keys.dart';
+import 'package:snowchat/core/link_preview/link_preview.dart';
 import 'package:snowchat/core/messaging/gv2_message_sink.dart';
 import 'package:snowchat/core/storage/database.dart';
 import 'package:snowchat/core/storage/tables/gv2_tables.dart';
@@ -226,6 +228,28 @@ void main() {
       final conversation = (await db.conversationDao.getConversation(g.id))!;
       expect(conversation.lastMessageText, 'hello');
       expect(conversation.unreadCount, 0);
+    });
+
+    test('SC-39: a link preview goes in the payload and stays in the own row; '
+        'one that would make the payload too long is left out, the message goes', () async {
+      const url = 'https://example.com/a';
+      final preview = LinkPreview(url: url, title: 'A page');
+      final id = await actions.send(text: 'look $url', snippet: 'look', linkPreview: preview);
+      final sent = Gv2Content.decode((await queued()).single.plaintext) as Gv2MessageContent;
+      final wire = jsonDecode(utf8.decode(sent.payload))[linkPreviewWireKey];
+      expect(utf8.encode(jsonEncode(wire)).length, linkPreviewWireBytes);
+      final row = (await db.messageDao.getMessageById(id))!;
+      expect((jsonDecode(row.metadata!) as Map)[linkPreviewMetadataKey], {'url': url, 'title': 'A page'});
+
+      // A body that fits only without the preview's 24,576 bytes.
+      final long = 'look $url ${'a' * (gv2MaxMessagePayload - 20000)}';
+      final id2 = await actions.send(text: long, snippet: 'long', linkPreview: preview);
+      final second = Gv2Content.decode((await queued()).last.plaintext) as Gv2MessageContent;
+      final payload = jsonDecode(utf8.decode(second.payload)) as Map;
+      expect(payload['text'], long);
+      expect(payload.containsKey(linkPreviewWireKey), isFalse);
+      final row2 = (await db.messageDao.getMessageById(id2))!;
+      expect((jsonDecode(row2.metadata!) as Map).containsKey(linkPreviewMetadataKey), isFalse);
     });
 
     test('a file message keeps its metadata and gets its attachment row in '

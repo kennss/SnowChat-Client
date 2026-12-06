@@ -3,7 +3,10 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-03-29
-/// @lastUpdated 2026-11-21 (QA_DISABLE_SCREEN_PROTECT now also calls preventScreenshotOff on iOS — at start, after the first frame and on every resume — the plugin wraps the Flutter view in a secure text field when it registers, which blanked screenshots and hid the UI from XCUITest even with the flag set, and it can unwrap only once the scene is foreground-active). Earlier 2026-08-04 (wrap root ProviderScope in RestartWidget so "Reset App" / "Delete Account" can rebuild the whole app + provider tree in-session — clears identity-scoped in-memory state that survived storage/drift wipes). Earlier 2026-08-02 (QA_DISABLE_SCREEN_PROTECT dart-define guard around ScreenProtector — lets a headless-emulator QA build screencap the UI; prod/release keep FLAG_SECURE, default off). Earlier 2026-05-11 (App-wide screen capture protection — moved
+/// @lastUpdated 2026-12-01 (SC-08 / D4: debugPrint is silent in release builds at both entry points; the FCM
+///              background isolate's diagnostic _bgLog and its listener are gone, and a push's data is never logged;
+///              SC-49: a release build without its release page does not start). Earlier 2026-12-01 (SC-37: DeeplinkHandler starts here, once per process — it was started from
+///              every build of SnowChatApp and re-read the launch link each time). Earlier 2026-11-21 (QA_DISABLE_SCREEN_PROTECT now also calls preventScreenshotOff on iOS — at start, after the first frame and on every resume — the plugin wraps the Flutter view in a secure text field when it registers, which blanked screenshots and hid the UI from XCUITest even with the flag set, and it can unwrap only once the scene is foreground-active). Earlier 2026-08-04 (wrap root ProviderScope in RestartWidget so "Reset App" / "Delete Account" can rebuild the whole app + provider tree in-session — clears identity-scoped in-memory state that survived storage/drift wipes). Earlier 2026-08-02 (QA_DISABLE_SCREEN_PROTECT dart-define guard around ScreenProtector — lets a headless-emulator QA build screencap the UI; prod/release keep FLAG_SECURE, default off). Earlier 2026-05-11 (App-wide screen capture protection — moved
 ///              ScreenProtector.protectDataLeakageOn() + preventScreenshotOn()
 ///              from per-screen wiring (5 screens) to single one-shot init in
 ///              main() before runApp. Never toggled off — every SnowChat
@@ -35,15 +38,18 @@ import 'dart:io';
 
 import 'package:firebase_core/firebase_core.dart';
 import 'package:firebase_messaging/firebase_messaging.dart';
+import 'package:flutter/foundation.dart' show kReleaseMode;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_callkit_incoming/flutter_callkit_incoming.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:screen_protector/screen_protector.dart';
 import 'app/app.dart';
+import 'app/deeplink_handler.dart';
 import 'app/restart_widget.dart';
 import 'core/call/voip_push_handler.dart';
 import 'core/network/api_endpoints.dart';
+import 'core/network/client_build.dart' show assertReleaseDownloadInfo;
 import 'core/network/token_manager.dart';
 
 /// Workaround for Dart VM DNS resolver failing on some Android devices
@@ -81,32 +87,15 @@ class _CachedDnsHttpOverrides extends HttpOverrides {
 /// FCM background message handler — must be top-level function.
 @pragma('vm:entry-point')
 Future<void> _firebaseBackgroundHandler(RemoteMessage message) async {
+  // SC-08 / D4: this isolate does not pass through main() — silence
+  // debugPrint here too in release builds.
+  _silenceDebugPrintInRelease();
   await Firebase.initializeApp();
   final type = message.data['type'];
   // Phase I (Phase 8.2 §25): FCM Voice Push — show CallKit incoming UI even
   // when the app is killed/backgrounded. Zero plaintext metadata leak, anonymous display.
   if (type == 'incoming_call') {
     await VoipPushHandler.handleIncomingCall(message.data);
-
-    // [D-1 verification 2026-05-05]
-    //
-    // FlutterCallkitIncomingPlugin.sendEvent broadcasts to every
-    // EventCallbackHandler registered via onAttachedToEngine — one per
-    // FlutterEngine. If the BG FlutterEngine attaches the plugin, a
-    // listener registered here in the BG isolate should receive decline
-    // events even though the main isolate has not booted.
-    //
-    // If this listener fires on decline (verified via Process.run('log')
-    // → logcat 'BG_LISTENER_TEST'), option D is feasible: we can move
-    // the entire cold-launch decline pipeline into the BG isolate and
-    // skip the Activity-launch dance entirely. If it never fires, option
-    // D is architecturally dead and we escalate to option C (dedicated
-    // Dart entry point).
-    await _bgLog('listener registering after CallKit raised');
-    FlutterCallkitIncoming.onEvent.listen((event) async {
-      if (event == null) return;
-      await _bgLog('event received action=${event.event.name}');
-    });
     return;
   }
   // Fix E (2026-05-06) — caller-cancel cold-start path.
@@ -124,34 +113,30 @@ Future<void> _firebaseBackgroundHandler(RemoteMessage message) async {
   // 'incoming_call' type pushes; we never send 'call_cancel' to iOS).
   if (type == 'call_cancel') {
     final callId = message.data['callId'] as String?;
-    await _bgLog('call_cancel received callId=$callId');
     if (callId != null && callId.isNotEmpty) {
       try {
         await FlutterCallkitIncoming.endCall(callId);
-        await _bgLog('call_cancel endCall dispatched callId=$callId');
       } catch (e) {
-        await _bgLog('call_cancel endCall error: ${e.runtimeType}');
+        debugPrint('[FCM] call_cancel endCall failed: ${e.runtimeType}');
       }
     }
     return;
   }
-  debugPrint('[FCM] Background message: ${message.data}');
+  // SC-08: the data of a push is never logged.
+  debugPrint('[FCM] Background message of another type');
 }
 
-/// Emit a logcat line from the BG isolate via the Android `log` system
-/// utility. Works in release builds where Dart `print` / `debugPrint` are
-/// stripped. No permissions required (`/system/bin/log` is universally
-/// callable).
-Future<void> _bgLog(String msg) async {
-  try {
-    await Process.run('log', ['-t', 'BG_LISTENER_TEST', msg]);
-  } catch (_) {
-    // Best-effort diagnostic — never propagate.
-  }
+/// SC-08 / D4: release builds print nothing through debugPrint — set at every
+/// Dart entry point (main(), the FCM background isolate).
+void _silenceDebugPrintInRelease() {
+  if (kReleaseMode) debugPrint = (String? message, {int? wrapWidth}) {};
 }
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  _silenceDebugPrintInRelease();
+  // SC-49 §3.6: a release build without its release page does not start.
+  assertReleaseDownloadInfo(isAndroid: Platform.isAndroid);
 
   // Pre-resolve production DNS at startup (workaround for Dart VM DNS bug).
   // Some Android devices fail InternetAddress.lookup() while OS DNS works.
@@ -228,6 +213,11 @@ void main() async {
     DeviceOrientation.portraitUp,
     DeviceOrientation.portraitDown,
   ]);
+
+  // Deeplinks: once per process, outside any build. Links go to the
+  // navigation queue, which opens them only once the app is set up and
+  // unlocked (SC-37).
+  DeeplinkHandler.instance.start();
 
   runApp(
     const RestartWidget(

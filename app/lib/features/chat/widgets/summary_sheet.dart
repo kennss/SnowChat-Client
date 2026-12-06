@@ -5,7 +5,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-04-18
-/// @lastUpdated 2026-04-26 (header + inline English translation; previous: 2026-04-20)
+/// @lastUpdated 2026-12-01 (Korean error string replaced with English). Earlier 2026-04-26 (header + inline English translation; previous: 2026-04-20)
 ///
 /// @functions
 ///  - showSummarySheet(): open the summary BottomSheet
@@ -112,7 +112,7 @@ class _SummarySheetState extends ConsumerState<_SummarySheet> {
               child: SingleChildScrollView(
                 child: aiAsync.when(
                   loading: () => _buildLoading('Checking AI...'),
-                  error: (e, _) => _buildError('AI 확인 실패: $e'),
+                  error: (e, _) => _buildError('AI check failed: $e'),
                   data: (ready) => ready
                       ? _buildBody(state)
                       : _buildAiMissing(),

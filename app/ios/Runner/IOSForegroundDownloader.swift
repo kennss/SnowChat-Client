@@ -1,29 +1,29 @@
 //
 // @file        IOSForegroundDownloader.swift
-// @description Foreground URLSession 기반 대용량 모델 다운로더.
-//              background_downloader (NSURLSession background discretionary)
-//              대신 full-bandwidth foreground 세션 사용 + Range header resume +
+// @description Large model downloader based on a foreground URLSession.
+//              Uses a full-bandwidth foreground session instead of
+//              background_downloader (NSURLSession background discretionary) + Range header resume +
 //              beginBackgroundTask grace period.
-//              Apple rate limiter 우회 → Enclave AI / Locally AI 등 실제
-//              iOS 온디바이스 AI 앱들이 쓰는 표준 패턴.
+//              Bypasses the Apple rate limiter → the standard pattern that real
+//              iOS on-device AI apps such as Enclave AI / Locally AI use.
 // @author      Kennt Kim
 // @company     Calida Lab
 // @created     2026-04-18
-// @lastUpdated 2026-04-18
+// @lastUpdated 2026-12-01 (comments translated to English). Earlier 2026-04-18
 //
 // @functions
-//  - IOSForegroundDownloader.register(with:): MethodChannel + EventChannel 등록
-//  - startDownload(url, destinationPath): 다운로드 시작/재개 (Range resume)
-//  - cancelDownload(): 현재 다운로드 취소 (.part 파일 보존)
-//  - deleteDownload(destinationPath): .part + 최종 파일 모두 삭제
+//  - IOSForegroundDownloader.register(with:): register the MethodChannel + EventChannel
+//  - startDownload(url, destinationPath): start/resume a download (Range resume)
+//  - cancelDownload(): cancel the current download (the .part file is kept)
+//  - deleteDownload(destinationPath): delete both the .part and the final file
 //
 
 import Foundation
 import UIKit
 import Flutter
 
-/// Foreground URLSession 다운로더.
-/// 대용량(수 GB) 파일을 풀 대역폭으로 받기 위함.
+/// Foreground URLSession downloader.
+/// For receiving large (several GB) files at full bandwidth.
 class IOSForegroundDownloader: NSObject {
 
   // MARK: - Channels

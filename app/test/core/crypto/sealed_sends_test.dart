@@ -15,7 +15,9 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-11-22
-/// @lastUpdated 2026-11-29 (A-15: no wire clientMessageId — the socket gets the envelope only, so the
+/// @lastUpdated 2026-12-01 (SC-39: a message's link preview is read back without `pad` and only when it passes the
+///              receiver's rules — otherwise the body stays and only the preview goes; a peer's own metadata key of
+///              that name never survives). Earlier 2026-12-01 (privacy switches on — SC-44 §3.1 gates receipts). Earlier 2026-11-29 (A-15: no wire clientMessageId — the socket gets the envelope only, so the
 ///              wire-id cases are gone; the delivery receipt is a silent control read back as
 ///              `_isDeliveryReceipt`). Earlier 2026-11-29 (A-14: decrypt takes the sealed certificate's identity key — certifiedIdentityKey). Earlier 2026-11-22 (review fixes: the caller's wire id, padding, the answer, peer metadata,
 ///              `system`, onNewInboundSession). Earlier 2026-11-22 (from sealed_reset_retry_test.dart: no retry answer — the server relays no
@@ -40,7 +42,9 @@ import 'package:snowchat/core/crypto/sender_certificate.dart';
 import 'package:snowchat/core/crypto/sender_certificate_manager.dart';
 import 'package:snowchat/core/crypto/signal_protocol_service.dart';
 import 'package:snowchat/core/crypto/signal_session_manager.dart';
+import 'package:snowchat/core/link_preview/link_preview.dart';
 import 'package:snowchat/core/network/socket_manager.dart';
+import 'package:snowchat/core/privacy/privacy_switches.dart';
 
 import '../group_v2/gv2_session_support.dart' show gv2TestCertificate;
 import 'identity_test_support.dart';
@@ -146,6 +150,7 @@ class _ReceiverSessions extends Fake implements SignalSessionManager {
 }
 
 void main() {
+  setUpAll(() => PrivacySwitches.storage = () => PrivacySwitchesOn());
   late TestParty alice; // sender
   late TestParty bob; // recipient
   late ed.SigningKey serverKey;
@@ -422,5 +427,73 @@ void main() {
     });
     expect(system.metadata?['_isUnknownType'], isTrue);
     expect(system.plaintext, isEmpty);
+  });
+
+  group('SC-39 link previews', () {
+    const url = 'https://example.com/a';
+    const body = 'look $url';
+    var row = 0;
+
+    Future<Map<String, dynamic>?> readBack(Map<String, dynamic> inner) async {
+      await aliceHandler.sendSealedPayload(recipientId: bob.snowId, payload: inner, control: false);
+      final read = await bobHandler.decryptSealedMessage({
+        'id': 'lp${row++}',
+        'sealedContent': socket.sent.last.sealedContent,
+      });
+      expect(read.plaintext, inner['text'], reason: 'the body is always shown');
+      return read.metadata;
+    }
+
+    test('a preview sent with a message is read back without pad', () async {
+      await aliceHandler.sendSealedMessage(
+        conversationId: bob.snowId,
+        recipientId: bob.snowId,
+        text: body,
+        clientMessageId: 'msg_lp',
+        linkPreview: LinkPreview(url: url, title: 'A page'),
+      );
+      final inner = jsonDecode(utf8.decode(aliceSessions.encrypted.single)) as Map<String, dynamic>;
+      final wire = inner[linkPreviewWireKey] as Map<String, dynamic>;
+      expect(utf8.encode(jsonEncode(wire)).length, linkPreviewWireBytes);
+      final read = await bobHandler.decryptSealedMessage({
+        'id': 'lp-ok',
+        'sealedContent': socket.sent.single.sealedContent,
+      });
+      expect(read.plaintext, body);
+      expect(read.metadata, {
+        linkPreviewMetadataKey: {'url': url, 'title': 'A page'},
+      });
+    });
+
+    test('url not in the body, http url, a field over its limit, an image that is not a JPEG: '
+        'only the preview goes', () async {
+      Map<String, dynamic> message(Map<String, dynamic> preview, {String text = body}) =>
+          {'type': 'text', 'text': text, 'cid': 'c', linkPreviewWireKey: {...preview, 'pad': 'AAAA'}};
+      final png = base64Encode([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]);
+      for (final inner in [
+        message({'url': 'https://other.example/', 'title': 'T'}),
+        message({'url': 'http://example.com/a', 'title': 'T'}, text: 'look http://example.com/a'),
+        message({'url': url, 'title': 'x' * (linkPreviewTitleMax + 1)}),
+        message({'url': url, 'title': 'T', 'image': png}),
+      ]) {
+        expect((await readBack(inner))?[linkPreviewMetadataKey], isNull);
+      }
+      // An imageless preview within the rules is kept.
+      expect((await readBack(message({'url': url, 'description': 'd'})))?[linkPreviewMetadataKey],
+          {'url': url, 'description': 'd'});
+    });
+
+    test("a peer's own metadata key of that name is dropped", () async {
+      final metadata = await readBack({
+        'type': 'text',
+        'text': 'no link',
+        'cid': 'c',
+        'metadata': {
+          'fileName': 'a.txt',
+          linkPreviewMetadataKey: {'url': 'http://evil.example/', 'title': 'Bank'},
+        },
+      });
+      expect(metadata, {'fileName': 'a.txt'});
+    });
   });
 }

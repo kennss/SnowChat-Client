@@ -1,49 +1,60 @@
 /// @file        app_lock_gate.dart
-/// @description Locks the app again when it comes back from the background
-///              after the user's auto-lock delay (Settings → Auto-lock,
-///              default one minute). The lock is an overlay above the routes
-///              — the screen underneath (an open chat, a draft) stays as it
-///              was. A call does not lift it: the call screen the app draws
-///              is shown above the lock, and everything else stays locked
-///              until the passcode is entered (SC-19). The cold start keeps
-///              its own route (/pin-login), which this never shows over.
+/// @description The app lock — the only one (SC-37). It covers every route
+///              when the app starts with a passcode set (startup decides
+///              before anything else), when the app comes back from the
+///              background after the user's auto-lock delay (Settings →
+///              Auto-lock, default one minute; "immediately" locks on the way
+///              out), and when a call puts the app over the locked Android
+///              keyguard. The screen underneath (an open chat, a draft) stays
+///              mounted but unreachable. A call does not lift it: the call
+///              screen the app draws is shown above the lock, and everything
+///              else stays locked until the passcode is entered (SC-19).
+///              "Forgot passcode?" runs inside the lock (recovery phrase, new
+///              passcode) — the lock never opens for it.
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-11-22
-/// @lastUpdated 2026-11-22 (SC-19: the lock stays up during a call — before,
-///              any call state but idle removed it, and while CallKit /
-///              ConnectionService rang (no in-app screen) the whole app was
-///              usable under the system banner; _CallAboveLock)
+/// @lastUpdated 2026-12-01 (SC-37: the single lock — the cold start too (no /pin-login); the resume
+///              decision is synchronous (the passcode's presence cached in AppLockController);
+///              the lock area has its own Navigator (lock screen first, reset pushed — the reset's
+///              "Passcode options" sheet needs one) and its own ScaffoldMessenger (no SnackBar of the
+///              screen underneath shows over the lock); unlocking marks seen chats read and clears the
+///              notification shade; the four mark-read triggers' unlock / resume / keyguard part).
+///              Earlier 2026-11-22 (SC-19: the lock stays up during a call — before, any call state but
+///              idle removed it, and while CallKit / ConnectionService rang (no in-app screen) the whole
+///              app was usable under the system banner; _CallAboveLock)
 ///
 /// @functions
 ///  - AppLockGate: MaterialApp.builder wrapper; lifecycle → AppLockController
+///  - _LockArea: the lock's own Navigator + ScaffoldMessenger (lock screen, in-gate reset)
 ///  - _CallAboveLock: the app's own call screen, drawn above the lock
 ///
 /// Notes:
-///  - The router is not rebuilt: routerProvider watches isLockedProvider and a
-///    change there would replace the whole route stack (an open call screen
-///    included). This lock has its own state (appLockProvider).
-///  - The overlay is a fresh Overlay so the lock's text field (letters
-///    passcode) has the overlay it needs above the Navigator. The call screen
-///    is a second entry of the same Overlay (its buttons' tooltips need one).
+///  - The router is not touched: the lock is not a route and the router
+///    never redirects for it (a redirect would turn push('/call') under the
+///    lock into a copy of the current screen and break SC-19).
+///  - The overlay is a fresh Overlay above the router's Navigator: entry one
+///    is the lock area (its Navigator brings its own Overlay for the
+///    letters passcode's text field and the options sheet), entry two the
+///    call screen (its buttons' tooltips need an Overlay).
 ///  - Which call screen: the one the /call route would show
-///    (appDrawnCallScreen). While CallKit or ConnectionService owns the incoming
-///    UI (CallState.inAppIncoming false) the app draws none, so only the
-///    lock shows; answering there moves the call to `connecting`, and the
-///    call screen comes up above the lock.
+///    (appDrawnCallScreen). While CallKit or ConnectionService owns the
+///    incoming UI (CallState.inAppIncoming false) the app draws none, so only
+///    the lock shows; answering there moves the call to `connecting`, and
+///    the call screen comes up above the lock.
 library;
 
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:go_router/go_router.dart';
 
 import '../core/security/app_lock.dart';
 import '../features/call/screens/call_screen_for.dart';
+import '../features/chat/providers/mark_read_helper.dart';
 import '../features/onboarding/screens/pin_login_screen.dart';
+import '../features/onboarding/screens/pin_reset_screen.dart';
 import '../features/settings/settings_provider.dart';
 import 'keyboard_behavior.dart';
 import 'providers.dart';
-import 'router.dart' show rootNavigatorKey;
 
 class AppLockGate extends ConsumerStatefulWidget {
   const AppLockGate({super.key, required this.child});
@@ -68,38 +79,51 @@ class _AppLockGateState extends ConsumerState<AppLockGate>
     super.dispose();
   }
 
+  Duration get _delay =>
+      Duration(seconds: ref.read(settingsProvider).autoLockSeconds);
+
   @override
   void didChangeAppLifecycleState(AppLifecycleState lifecycle) {
     final lock = ref.read(appLockProvider.notifier);
     switch (lifecycle) {
       case AppLifecycleState.hidden:
       case AppLifecycleState.paused:
-        lock.wentToBackground();
+        lock.wentToBackground(delay: _delay);
       case AppLifecycleState.resumed:
-        _cameBack(lock);
+        // Synchronous: decided before the first frame after the resume.
+        lock.cameBack(delay: _delay);
+        if (ref.read(appLockProvider).locked) {
+          dismissKeyboard();
+        } else {
+          // Mark-read trigger: back in the foreground with a chat on screen.
+          MarkReadHelper.markViewingAsRead();
+        }
       case AppLifecycleState.inactive:
       case AppLifecycleState.detached:
         break;
     }
   }
 
-  Future<void> _cameBack(AppLockController lock) async {
-    final hasPasscode = await ref.read(passcodeStoreProvider).has();
-    if (!mounted) return;
-    final canLock = hasPasscode &&
-        ref.read(isOnboardedProvider) &&
-        !ref.read(requiresPinSetupProvider) &&
-        !ref.read(isLockedProvider);
-    lock.cameBack(
-      delay: Duration(seconds: ref.read(settingsProvider).autoLockSeconds),
-      canLock: canLock,
-    );
-    if (ref.read(appLockProvider)) dismissKeyboard();
+  void _unlocked() {
+    // Leaving the lock: what the lock held back is shown now.
+    ref.read(appLockProvider.notifier).unlock();
   }
 
   @override
   Widget build(BuildContext context) {
-    final locked = ref.watch(appLockProvider);
+    // Content became visible (the lock opened, or the keyguard overlay
+    // ended): seen chats are read now, and the notifications the lock let
+    // through are cleared. Queued navigation drains itself
+    // (pendingNavigationProvider).
+    ref.listen<bool>(appLockProvider.select((s) => s.contentHidden),
+        (prev, hidden) {
+      if (prev == true && !hidden) {
+        MarkReadHelper.markViewingAsRead();
+        ref.read(pushServiceProvider).clearNotificationShade();
+      }
+      if (hidden) dismissKeyboard();
+    });
+    final locked = ref.watch(appLockProvider.select((s) => s.locked));
     if (!locked) return widget.child;
     return Stack(
       children: [
@@ -108,23 +132,60 @@ class _AppLockGateState extends ConsumerState<AppLockGate>
         Positioned.fill(
           child: Overlay(
             initialEntries: [
-              OverlayEntry(
-                builder: (_) => PasscodeLockView(
-                  onUnlocked: () => ref.read(appLockProvider.notifier).unlock(),
-                  onForgot: () {
-                    // The reset proves the account with its recovery phrase
-                    // and goes back to /pin-login when abandoned — the app
-                    // stays locked either way.
-                    ref.read(appLockProvider.notifier).unlock();
-                    rootNavigatorKey.currentContext?.go('/pin-reset');
-                  },
-                ),
-              ),
+              OverlayEntry(builder: (_) => _LockArea(onUnlocked: _unlocked)),
               OverlayEntry(builder: (_) => const _CallAboveLock()),
             ],
           ),
         ),
       ],
+    );
+  }
+}
+
+/// The lock's own Navigator and ScaffoldMessenger: the lock screen is the
+/// first route, the passcode reset (recovery phrase) is pushed on it. Done
+/// = the new passcode is stored and the app unlocks; cancel = back to the
+/// lock screen. No GoRouter here — this sits outside the router's
+/// Navigator.
+class _LockArea extends StatefulWidget {
+  const _LockArea({required this.onUnlocked});
+
+  final VoidCallback onUnlocked;
+
+  @override
+  State<_LockArea> createState() => _LockAreaState();
+}
+
+class _LockAreaState extends State<_LockArea> {
+  final _navigator = GlobalKey<NavigatorState>();
+
+  void _openReset() {
+    _navigator.currentState?.push(MaterialPageRoute<void>(
+      builder: (_) => PinResetScreen(
+        onDone: widget.onUnlocked,
+        onCancel: () => _navigator.currentState?.maybePop(),
+      ),
+    ));
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    // The app's HeroController belongs to the router's Navigator; a second
+    // Navigator may not share it.
+    return ScaffoldMessenger(
+      child: HeroControllerScope.none(
+        child: Navigator(
+          key: _navigator,
+          onGenerateInitialRoutes: (_, _) => [
+            MaterialPageRoute<void>(
+              builder: (_) => PasscodeLockView(
+                onUnlocked: widget.onUnlocked,
+                onForgot: _openReset,
+              ),
+            ),
+          ],
+        ),
+      ),
     );
   }
 }

@@ -8,7 +8,9 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-11-21
-/// @lastUpdated 2026-11-29 (W-14: the fake signaling answers SendResult.accepted). Earlier 2026-11-23 (_CallKit records showIncoming / updateCallerName: the Android branch
+/// @lastUpdated 2026-12-01 (SC-36: a window counts for the ringing call only when the plugin's
+///              window list gives it that call id — the fake lists its windows; the nonce is a
+///              UUID). Earlier 2026-11-29 (W-14: the fake signaling answers SendResult.accepted). Earlier 2026-11-23 (_CallKit records showIncoming / updateCallerName: the Android branch
 ///              of CallNotifier now runs under debugDefaultTargetPlatformOverride)
 ///
 /// @functions
@@ -53,12 +55,17 @@ class _CallKit extends Fake implements CallKitManager {
   final _shown = StreamController<String>.broadcast();
   final ended = <String>[];
   DateTime? shownAt;
+  final windows = <SystemCallWindow>[];
 
-  /// The plugin raised a CallKit window with [id] now.
-  void show(String id) {
+  /// The plugin raised a CallKit window with [id] now, for the call [callId].
+  void show(String id, {String callId = _callId}) {
     shownAt = DateTime.now();
+    windows.add(SystemCallWindow(windowId: id, callId: callId, accepted: false));
     _shown.add(id);
   }
+
+  @override
+  Future<List<SystemCallWindow>> systemCallWindows() async => List.of(windows);
 
   void emit(CallKitAction action, String id) =>
       _events.add(CallKitEvent(action: action, callId: id));
@@ -90,8 +97,8 @@ class _CallKit extends Fake implements CallKitManager {
 
 const _caller = 'snow0123456789abcdef0123456789abcdef';
 const _callId = '6f1c2b8e-1d2a-4c3b-9e8f-0a1b2c3d4e5f';
-// A PushKit nonce: base64url, 43 characters.
-const _nonce = 'AbCdEfGhIjKlMnOpQrStUvWxYz0123456789-_AbCdE';
+// A PushKit nonce (the CallKit window id): a UUID.
+const _nonce = '0c9d8e7f-6a5b-4c3d-8e2f-1a0b9c8d7e6f';
 
 void main() {
   final binding = TestWidgetsFlutterBinding.ensureInitialized();

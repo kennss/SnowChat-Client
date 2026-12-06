@@ -2,8 +2,14 @@
  * @file        MainActivity.kt
  * @description Android main Activity. Hosts the only FlutterEngine for the
  *              entire app — chat and call screens all render in this Activity.
- *              The manifest declares showWhenLocked=true so the call path
- *              can render /call over the keyguard without forcing a PIN.
+ *              SC-37 (D7 / D15): it is shown over the keyguard only for a
+ *              call, decided here rather than by the manifest. Two values:
+ *              "a call may show over the keyguard" (KeyguardCallGrant — on
+ *              for a user accept proven in this process, or while Dart says
+ *              a call is under way; off when the call ends) sets
+ *              setShowWhenLocked; with KeyguardManager.isKeyguardLocked it
+ *              gives keyguardOverlay (both true), sent to Dart on every change
+ *              — Dart's app lock locks on its rising edge.
  *
  *              Option 2 (dedicated CallActivity hosting a cached engine)
  *              was attempted on 2026-05-06 and reverted: FlutterFragment
@@ -13,12 +19,9 @@
  *              re-hosted in a native foreground service to support a
  *              separate CallActivity — out of scope for now.
  *
- *              The lockscreen security gap that comes with a single host
- *              is closed on the Dart side: when /call ends with the
- *              keyguard still locked, app.dart's idle listener calls
- *              SystemNavigator.pop() to finish this Activity instead of
- *              popping into the underlying chat route, returning
- *              the user to the lock screen.
+ *              When /call ends with the keyguard still locked, app.dart's
+ *              idle listener calls SystemNavigator.pop() to finish this
+ *              Activity, returning the user to the lock screen.
  *
  *              SignalBridge / SignalStore were retired during the Pure
  *              Dart migration (Phase 6.x); the Kotlin file + Gradle
@@ -26,7 +29,15 @@
  * @author      Kennt Kim
  * @company     Calida Lab
  * @created     2026-03-29
- * @lastUpdated 2026-11-27 (comments: no wallet screens any more — chat and call only).
+ * @lastUpdated 2026-12-01 (SC-08: the snowchat/diag_log channel is gone (it wrote Dart lines —
+ *              call lifecycle, nonces — to logcat in release builds); the decline recovery
+ *              channel logs no nonce). Earlier 2026-12-01 (SC-37: no showWhenLocked in the manifest — setShowWhenLocked follows
+ *              KeyguardCallGrant (a recorded user accept, consumed once, or Dart's
+ *              setCallOverKeyguard); keyguardOverlay is sent to Dart after onNewIntent (before
+ *              resume), on every onStart and on every keyguard change (API 33+ keyguard listener,
+ *              USER_PRESENT / SCREEN_OFF below); Dart asks it with getKeyguardOverlay at startup;
+ *              intent extras are read in try/catch).
+ *              Earlier 2026-11-27 (comments: no wallet screens any more — chat and call only).
  *              Earlier 2026-11-11 (snowchat/mlkit_translation — TranslationBridge owns
  *              Android on-device translation natively; the google_mlkit_*
  *              Flutter plugins were removed so iOS no longer links ML Kit.
@@ -45,20 +56,39 @@
  *    English locale so every Resources.getConfiguration call from this
  *    Activity (and its child services that derive their context from
  *    here) resolves to English regardless of the device language setting.
- *  - MainActivity.configureFlutterEngine(): registers the six
+ *  - MainActivity.configureFlutterEngine(): registers the five
  *    SnowChat-owned MethodChannels — LiteRtLm, mlkit_translation,
- *    voip_decline_recovery, diag_log, keyguard, device_capability.
+ *    voip_decline_recovery, keyguard, device_capability.
  *  - MainActivity.cleanUpFlutterEngine(): detaches TranslationBridge and
  *    closes its ML Kit translators when the engine goes away.
+ *  - MainActivity.applyCallAccept(intent): a recorded user accept for the intent's call id turns
+ *    "a call may show over the keyguard" on (once)
+ *  - MainActivity.applyShowWhenLocked() / sendKeyguardOverlay(): the window flag, and the value
+ *    Dart gets
+ *
+ * Notes:
+ *  - keyguardOverlay = KeyguardCallGrant.allowed && isKeyguardLocked. An
+ *    intent's action alone proves nothing (this Activity is exported); only
+ *    a record the non-exported TransparentActivity made does.
  */
 
 package com.snowchat.snowchat
 
 import android.app.ActivityManager
 import android.app.KeyguardManager
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.content.res.Configuration
+import android.os.Build
+import android.os.Bundle
 import android.util.Log
+import android.view.WindowManager
+import androidx.core.content.ContextCompat
+import com.hiennv.flutter_callkit_incoming.CallkitConstants
+import com.hiennv.flutter_callkit_incoming.FlutterCallkitIncomingPlugin
+import com.hiennv.flutter_callkit_incoming.KeyguardCallGrant
 import io.flutter.embedding.android.FlutterFragmentActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
@@ -68,6 +98,140 @@ class MainActivity : FlutterFragmentActivity() {
 
     private var liteRtLmBridge: LiteRtLmBridge? = null
     private var translationBridge: TranslationBridge? = null
+
+    // SC-37: the snowchat/keyguard channel, kept to send keyguardOverlay.
+    private var keyguardChannel: MethodChannel? = null
+
+    /** KeyguardCallGrant changed (an accept, Dart, the call ended). */
+    private val grantListener: (Boolean) -> Unit = {
+        applyShowWhenLocked()
+        sendKeyguardOverlay()
+    }
+
+    /** API 33+: the keyguard locked / unlocked. */
+    private var keyguardStateListener: Any? = null
+
+    /** Below API 33: the device was unlocked (USER_PRESENT) or the screen went off. */
+    private val keyguardReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            sendKeyguardOverlay()
+        }
+    }
+    private var keyguardReceiverRegistered = false
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        // Before the window is shown (onResume): a cold start through Accept
+        // is shown over the keyguard only when this process recorded that
+        // accept.
+        super.onCreate(savedInstanceState)
+        applyCallAccept(intent)
+        applyShowWhenLocked()
+        KeyguardCallGrant.addListener(grantListener)
+        watchKeyguard()
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        // Warm: onNewIntent comes before onResume, and Dart handles the
+        // message before the first frame after the resume — the app lock is
+        // down before anything is drawn over the keyguard.
+        applyCallAccept(intent)
+        applyShowWhenLocked()
+        sendKeyguardOverlay()
+    }
+
+    override fun onStart() {
+        super.onStart()
+        sendKeyguardOverlay()
+    }
+
+    override fun onDestroy() {
+        KeyguardCallGrant.removeListener(grantListener)
+        unwatchKeyguard()
+        super.onDestroy()
+    }
+
+    /**
+     * A user accept recorded by the fork's TransparentActivity for the call
+     * in [intent] turns "a call may show over the keyguard" on. The record is
+     * consumed. Extras are read in try/catch: another app can start this
+     * exported Activity with a malformed Bundle.
+     */
+    private fun applyCallAccept(intent: Intent?) {
+        val callId = try {
+            intent?.getBundleExtra(FlutterCallkitIncomingPlugin.EXTRA_CALLKIT_CALL_DATA)
+                ?.getString(CallkitConstants.EXTRA_CALLKIT_ID, "")
+        } catch (e: Exception) {
+            Log.w("SnowChatDiag", "[keyguard:native] unreadable intent extras: ${e.javaClass.simpleName}")
+            null
+        }
+        if (!callId.isNullOrEmpty() && KeyguardCallGrant.consumeAccept(callId)) {
+            KeyguardCallGrant.setAllowed(true)
+        }
+    }
+
+    /** The window shows over the keyguard only while a call may. */
+    private fun applyShowWhenLocked() {
+        val allowed = KeyguardCallGrant.allowed
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+            setShowWhenLocked(allowed)
+        } else {
+            @Suppress("DEPRECATION")
+            if (allowed) {
+                window.addFlags(WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED)
+            } else {
+                window.clearFlags(WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED)
+            }
+        }
+    }
+
+    private fun keyguardLocked(): Boolean {
+        val km = applicationContext.getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
+        return km?.isKeyguardLocked == true
+    }
+
+    /** keyguardOverlay: a call may show over the keyguard AND it is locked. */
+    private fun keyguardOverlay(): Boolean = KeyguardCallGrant.allowed && keyguardLocked()
+
+    private fun sendKeyguardOverlay() {
+        keyguardChannel?.invokeMethod("keyguardOverlay", keyguardOverlay())
+    }
+
+    private fun watchKeyguard() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val km = getSystemService(KeyguardManager::class.java) ?: return
+            val listener = KeyguardManager.KeyguardLockedStateListener { sendKeyguardOverlay() }
+            km.addKeyguardLockedStateListener(mainExecutor, listener)
+            keyguardStateListener = listener
+        } else {
+            val filter = IntentFilter().apply {
+                addAction(Intent.ACTION_USER_PRESENT)
+                addAction(Intent.ACTION_SCREEN_OFF)
+            }
+            ContextCompat.registerReceiver(
+                this,
+                keyguardReceiver,
+                filter,
+                ContextCompat.RECEIVER_NOT_EXPORTED,
+            )
+            keyguardReceiverRegistered = true
+        }
+    }
+
+    private fun unwatchKeyguard() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val listener = keyguardStateListener as? KeyguardManager.KeyguardLockedStateListener
+            if (listener != null) {
+                getSystemService(KeyguardManager::class.java)
+                    ?.removeKeyguardLockedStateListener(listener)
+            }
+            keyguardStateListener = null
+        } else if (keyguardReceiverRegistered) {
+            unregisterReceiver(keyguardReceiver)
+            keyguardReceiverRegistered = false
+        }
+    }
 
     // 2026-05-08 i18n locale lock (Phase 0) — match iOS
     // CFBundleLocalizations=['en']. Wraps the Activity's base context
@@ -101,7 +265,7 @@ class MainActivity : FlutterFragmentActivity() {
 
         // [SnowChat 2026-05-05] VoIP DECLINE cold-launch recovery channel.
         // The flutter_callkit_incoming fork (CallkitIncomingBroadcastReceiver
-        // ACTION_CALL_DECLINE branch) writes the declined nonce to
+        // user Decline, CallkitConnection.markDeclined) writes the declined nonce to
         // SharedPreferences and starts MainActivity when CallKit was raised
         // by a BG FCM handler (no MAIN engine, no Dart listener for the
         // sendEvent broadcast). Dart calls `consumePending` shortly after
@@ -123,10 +287,8 @@ class MainActivity : FlutterFragmentActivity() {
                     // Always clear (one-shot), but only return if recent.
                     prefs.edit().clear().apply()
                     if (nonce != null && ageMs in 0..60_000L) {
-                        Log.d("VoipDeclineRecovery", "[DIAG] consumePending RETURN nonce=$nonce ageMs=$ageMs")
                         result.success(nonce)
                     } else {
-                        Log.d("VoipDeclineRecovery", "[DIAG] consumePending null (nonce=${nonce ?: "null"} ageMs=$ageMs)")
                         result.success(null)
                     }
                 }
@@ -134,53 +296,30 @@ class MainActivity : FlutterFragmentActivity() {
             }
         }
 
-        // [SnowChat 2026-05-05] Diagnostic log echo bridge for release builds.
-        // Flutter release strips Dart `print` / `debugPrint` from Android
-        // logcat (only engine bootstrap "I flutter" survives). To diagnose
-        // release-only races (notably the VoIP decline → call_end → caller
-        // never sees end-of-call symptom), Dart calls
-        //   MethodChannel('snowchat/diag_log').invokeMethod('log', {'tag': T, 'msg': M})
-        // and Kotlin emits a Log.d(T, M) so the line appears under the same
-        // logcat tag as native code.
-        MethodChannel(
-            flutterEngine.dartExecutor.binaryMessenger,
-            "snowchat/diag_log",
-        ).setMethodCallHandler { call, result ->
-            when (call.method) {
-                "log" -> {
-                    val args = call.arguments as? Map<*, *>
-                    val tag = (args?.get("tag") as? String) ?: "SnowChatDiag"
-                    val msg = (args?.get("msg") as? String) ?: ""
-                    Log.d(tag, msg)
-                    result.success(null)
-                }
-                else -> result.notImplemented()
-            }
-        }
-
-        // [SnowChat 2026-05-06] Keyguard query channel.
+        // [SnowChat 2026-05-06, SC-37 2026-12-01] Keyguard channel.
         //
-        // MainActivity is shared by the chat and call surfaces and
-        // carries showWhenLocked=true in the manifest so a call accepted
-        // on a locked phone can render /call without forcing PIN entry.
-        // Once the call ends, Dart pops the /call route — without further
-        // action the underlying chat route would become visible
-        // on top of the still-locked keyguard.
+        // Dart → native: `isLocked` (the plain keyguard state — app.dart's
+        // idle listener finishes this Activity when a call ends over the
+        // locked keyguard), `getKeyguardOverlay` (asked once at startup: a
+        // value sent before the isolate ran is dropped by the engine) and
+        // `setCallOverKeyguard` (D15: a call is under way / over).
+        // Native → Dart: `keyguardOverlay` on every change of either value.
         //
-        // Dart's idle listener (app.dart) calls `isLocked` here at the
-        // /call → idle transition. If the keyguard is still locked, Dart
-        // runs SystemNavigator.pop() to finish this Activity instead of
-        // popping into the underlying route, returning the user to the
-        // lock screen.
-        //
-        // Implementation note: KeyguardManager.isKeyguardLocked is a
-        // sync call against the OS state; safe to invoke on the main
-        // thread.
-        MethodChannel(
+        // KeyguardManager.isKeyguardLocked is a sync call against the OS
+        // state; safe on the main thread.
+        val keyguard = MethodChannel(
             flutterEngine.dartExecutor.binaryMessenger,
             "snowchat/keyguard",
-        ).setMethodCallHandler { call, result ->
+        )
+        keyguardChannel = keyguard
+        keyguard.setMethodCallHandler { call, result ->
             when (call.method) {
+                "getKeyguardOverlay" -> result.success(keyguardOverlay())
+                "setCallOverKeyguard" -> {
+                    val allowed = call.argument<Boolean>("allowed") == true
+                    KeyguardCallGrant.setAllowed(allowed)
+                    result.success(null)
+                }
                 "isLocked" -> {
                     val km = applicationContext
                         .getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
@@ -236,6 +375,8 @@ class MainActivity : FlutterFragmentActivity() {
     }
 
     override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
+        keyguardChannel?.setMethodCallHandler(null)
+        keyguardChannel = null
         translationBridge?.detach()
         translationBridge = null
         super.cleanUpFlutterEngine(flutterEngine)

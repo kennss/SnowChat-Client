@@ -4,7 +4,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-03-29
-/// @lastUpdated 2026-11-21 (schema v17 — peerClientId: on a received 1:1 message, the sender's
+/// @lastUpdated 2026-12-01 (comments translated to English). Earlier 2026-11-21 (schema v17 — peerClientId: on a received 1:1 message, the sender's
 ///              own id for it (`cid` in the E2EE payload); unique per sender
 ///              (idx_messages_peer_client), so a message the sender's outbox sent again
 ///              after a lost ack is stored once). Earlier 2026-05-08 (schema v10 — replyToPreview + replyToSenderId
@@ -13,8 +13,8 @@
 ///              E2EE payload, but the drift insert paths only saved
 ///              replyToId — so the quote text vanished as soon as drift's
 ///              watch stream replaced the in-memory message with the
-///              persisted version. Tester report 2026-05-08 — "리플라이
-///              기능이 카톡처럼 한번더 보여지지는 않네요". Earlier
+///              persisted version. Tester report 2026-05-08 — "the reply
+///              feature doesn't show it once more like KakaoTalk does". Earlier
 ///              2026-04-26: header + inline English translation;
 ///              2026-04-01 schema v2 baseline.)
 ///

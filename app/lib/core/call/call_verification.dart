@@ -4,7 +4,9 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-04-17
-/// @lastUpdated 2026-11-22 (signatureField throws CallVerificationException when it cannot sign —
+/// @lastUpdated 2026-12-01 (SC-51: verifyFingerprint is strict Ed25519 — verifyEd25519Strict: a
+///              canonical, not small-order key and S < L, as every other signature that decides
+///              who the peer is). Earlier 2026-11-22 (signatureField throws CallVerificationException when it cannot sign —
 ///              a signature is mandatory, so an SDP is never sent without one). Earlier 2026-11-22 (Part 3 E: the signature is mandatory — an SDP without fpSig is refused
 ///              (the build-1000 peers that did not sign are gone); no `unsigned` outcome). Earlier
 ///              2026-11-22 (SC-10: the signature binds the call — "SnowChat-Call-DTLS-v1|callId|
@@ -15,7 +17,7 @@
 ///  - CallVerification.parseFingerprint(sdp): extract a=fingerprint:sha-256 value from SDP
 ///  - CallVerification.signedMessage(callId, fp): the bytes a fingerprint signature covers
 ///  - CallVerification.signFingerprint(callId, fp, seed): Ed25519 signature
-///  - CallVerification.verifyFingerprint(callId, fp, sig, pubKey): Ed25519 verification
+///  - CallVerification.verifyFingerprint(callId, fp, sig, pubKey): strict Ed25519 verification (SC-51)
 ///  - CallVerification.signatureField(callId, sdp, seed): the fpSig field of an SDP this device sends
 ///  - CallVerification.checkRemote(fpSig, callId, sdp, peerKey): verified / refused for a received SDP
 ///  - CallVerification.computeSas(localFp, remoteFp): HKDF-SHA256 → 4-digit SAS
@@ -26,6 +28,7 @@ import 'dart:typed_data';
 
 import 'package:pinenacl/ed25519.dart' as ed;
 
+import '../crypto/ed25519_strict.dart';
 import '../crypto/hkdf.dart';
 
 class CallVerificationException implements Exception {
@@ -91,25 +94,20 @@ class CallVerification {
   }
 
   /// Verify the remote fingerprint + signature against the remote identity Ed25519 verify key.
+  /// Strict (SC-51): a non-canonical or small-order key, or a signature whose
+  /// scalar is not reduced (S >= L), is refused — TweetNaCl alone accepts them.
   /// Returns false on failure. Caller blocks the call.
   static bool verifyFingerprint({
     required String callId,
     required String fingerprint,
     required Uint8List signature,
     required Uint8List remoteVerifyKey,
-  }) {
-    try {
-      final verifyKey = ed.VerifyKey(remoteVerifyKey);
-      final message = signedMessage(callId: callId, fingerprint: fingerprint);
-      // pinenacl API: verifyKey.verify(signature: Signature, message: bytes)
-      return verifyKey.verify(
-        signature: ed.Signature(signature),
-        message: message,
+  }) =>
+      verifyEd25519Strict(
+        remoteVerifyKey,
+        signedMessage(callId: callId, fingerprint: fingerprint),
+        signature,
       );
-    } catch (_) {
-      return false;
-    }
-  }
 
   /// The `fpSig` field of an SDP this device sends for [callId]: its DTLS
   /// fingerprint signed with [signingKeySeed] (base64). The signature is

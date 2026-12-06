@@ -3,7 +3,13 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-03-29
-/// @lastUpdated 2026-11-30 (UpdateRequiredGate above AppLockGate: the update screen once the server refuses this build). Earlier 2026-11-27 (wallet removed: the security alert no longer speaks of assets; comments
+/// @lastUpdated 2026-12-01 (comments translated to English). Earlier 2026-12-01 (SC-08: no diagLog — the diagnostic channel is gone; SC-48: no native base-URL push). Earlier 2026-12-01 (SC-37: a startup that cannot read the keychain (BFU) shows a content-free
+///              waiting screen and runs again on protected-data-available / resume only; notification
+///              taps, FCM taps and deeplinks go through the navigation queue (push_tap_routing.dart,
+///              pending_navigation.dart) — nothing routes past the lock; DeeplinkHandler is started
+///              once in main(), not per build; the call notifier is made by startup; a call that ends
+///              over the locked keyguard drops the queued navigation before the Activity finishes).
+///              Earlier 2026-11-30 (UpdateRequiredGate above AppLockGate: the update screen once the server refuses this build). Earlier 2026-11-27 (wallet removed: the security alert no longer speaks of assets; comments
 ///              no longer name wallet routes or the wallet's toasts). Earlier 2026-11-22 (no account or conversation id in a log line — logRef; a tap on a push
 ///              whose row is no message opens the Friends tab when it was a contact notice the queue
 ///              just handled, else the chat list). Earlier 2026-11-22 (watches contactSyncProvider — the contact backup's restore, block-tag
@@ -49,59 +55,35 @@
 ///  - rootScaffoldMessengerKey: global ScaffoldMessenger handle (app-level SnackBars)
 
 import 'dart:async';
-import 'dart:io' show Platform;
 
-import 'package:firebase_messaging/firebase_messaging.dart';
-import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart' show MethodChannel, SystemNavigator;
+import 'package:flutter/services.dart' show SystemNavigator;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import '../core/diagnostics/diag_log.dart';
+import '../core/security/keyguard_overlay.dart';
+import '../core/storage/secure_storage.dart';
 import 'app_lock_gate.dart';
 import 'update_required_gate.dart';
 import 'keyboard_behavior.dart';
 import '../core/network/token_manager.dart';
-import '../features/chat/providers/conversation_list_provider.dart';
 import '../features/group/providers/gv2_group_provider.dart' show gv2InviteNotifierProvider;
 import '../shared/constants/colors.dart';
-import 'package:go_router/go_router.dart';
 
-import 'deeplink_handler.dart';
+import 'pending_navigation.dart';
 import 'providers.dart';
+import 'push_tap_routing.dart';
 import 'router.dart';
-import '../core/diagnostics/log_ref.dart';
-
-/// MethodChannel into MainActivity's KeyguardManager bridge. Returns true
-/// when the device is currently locked (PIN/pattern/biometric required to
-/// dismiss the keyguard). iOS has no equivalent surface — CallKit is the
-/// system-level call host there, not our Activity — so this is Android-only.
-const _keyguardChannel = MethodChannel('snowchat/keyguard');
-
-Future<bool> _isKeyguardLocked() async {
-  if (!Platform.isAndroid) return false;
-  try {
-    final locked = await _keyguardChannel.invokeMethod<bool>('isLocked');
-    diagLog('SnowChatDiag', '[keyguard] isLocked → ${locked ?? false}');
-    return locked ?? false;
-  } catch (e) {
-    diagLog('SnowChatDiag', '[keyguard] isLocked ERROR: $e — assuming false');
-    return false;
-  }
-}
+import 'startup_waiting_screen.dart';
 
 /// At /call → idle transition, finish the Activity if the keyguard is
 /// still locked; otherwise just pop /call.
 ///
-/// Why finish on locked: MainActivity's manifest carries showWhenLocked=true
-/// so the call path can render /call without forcing PIN entry. That same
-/// flag would otherwise leave the underlying chat route visible
-/// on top of the keyguard once /call is popped — a security regression.
-/// SystemNavigator.pop() finishes the Activity, returning the user to
-/// the lock screen.
-Future<void> _maybeFinishOnKeyguardElsePop(GoRouter router) async {
-  diagLog('SnowChatDiag', '[idleClose] enter');
-  if (await _isKeyguardLocked()) {
-    diagLog('SnowChatDiag', '[idleClose] keyguard locked → SystemNavigator.pop');
+/// Why finish on locked: the call was shown over the keyguard (MainActivity
+/// lets only a call do that — SC-37 / D7, D15); once it is over, the app
+/// goes back behind the lock screen. Navigation queued meanwhile is dropped:
+/// the next start is a cold, locked one.
+Future<void> _maybeFinishOnKeyguardElsePop(PendingNavigation queue) async {
+  if (await KeyguardOverlayChannel.isKeyguardLocked()) {
+    queue.discard();
     await SystemNavigator.pop();
     return;
   }
@@ -109,7 +91,6 @@ Future<void> _maybeFinishOnKeyguardElsePop(GoRouter router) async {
   // popped /call synchronously the moment status flipped to idle; the user
   // is now on the underlying chat route they had open before the
   // call, which is the desired UX when the device was already unlocked.
-  diagLog('SnowChatDiag', '[idleClose] keyguard unlocked → no-op');
 }
 
 /// Backwards compat alias — router.dart's rootNavigatorKey points at GoRouter's
@@ -139,14 +120,6 @@ bool _autoReauthInflight = false;
 /// no `cancel` path is needed.
 bool _tokenEventListenerRegistered = false;
 
-/// 2026-08-07 — one-shot guard for the notification-tap → deep-link wiring.
-/// Same rationale as [_tokenEventListenerRegistered]: the FirebaseMessaging
-/// stream listeners + getInitialMessage were registered inside build(), so
-/// every Riverpod rebuild re-subscribed and a single tap fired the handler
-/// N times (measured 4× on emulator). The flag makes registration idempotent —
-/// only the first build path wires them; they live for the app lifetime.
-bool _pushDeepLinkListenersRegistered = false;
-
 class SnowChatApp extends ConsumerWidget {
   const SnowChatApp({super.key});
 
@@ -168,7 +141,20 @@ class SnowChatApp extends ConsumerWidget {
     final startup = ref.watch(appStartupProvider);
 
     return startup.when(
-      data: (_) {
+      data: (outcome) {
+        if (outcome == AppStartupOutcome.waitingForUnlock) {
+          // BFU: nothing is read, nothing is wired — a content-free screen
+          // that runs startup again once the keychain can be read.
+          return MaterialApp(
+            debugShowCheckedModeBanner: false,
+            theme: snowTheme(),
+            home: StartupWaitingScreen(
+              protectedDataAvailable: SecureStorageService
+                  .protectedDataAvailabilityChanges(),
+              onRetry: () => ref.invalidate(appStartupProvider),
+            ),
+          );
+        }
         final router = ref.watch(routerProvider);
 
         // Eagerly initialize services that must run at app start
@@ -184,12 +170,10 @@ class SnowChatApp extends ConsumerWidget {
 
         ref.read(pushServiceProvider);  // Push notification listener
         ref.read(voipPushServiceProvider);  // iOS PushKit (Phase E-2)
-        // Phase E-2 v3.1: keep VoIP native bridge + base-URL push alive so
-        // CallAcceptCoordinator drains envelopes whenever a CallKit accept
-        // arrives, regardless of route. The FutureProvider auto-fires once
-        // authTokenProvider transitions non-null.
+        // The VoIP native bridge (snowchat/voip_native: the iOS PushKit
+        // nonce → callId map) stays alive whatever the route. The native
+        // accept fetch is gone (SC-48 §3.5) — Dart fetches the envelopes.
         ref.read(voipNativeBridgeProvider);
-        ref.watch(voipNativeBaseUrlPushProvider);
 
         // 2026-05-06: cold-launch auto-download removed. The AI flow is now
         // gated by DeviceCapability on the SnowChat AI tile (ai_chat_tile.dart);
@@ -237,125 +221,11 @@ class SnowChatApp extends ConsumerWidget {
         // install, the block tags replaced, written on its own period.
         ref.watch(contactSyncProvider);
 
-        // Phase 8.1-D: Wire notification tap → chat room navigation.
-        //
-        // convergeRoom(): the recipient of a peer's first message may only have a
-        // snow-id fallback room locally until loadFromServer runs; fire a refresh
-        // so any pending convergence happens. Fire-and-forget (loadFromServer
-        // swallows its own errors); the ChatScreen's reactive drift watch fills
-        // in once it lands. No-op for already-converged chats.
-        void convergeRoom() =>
-            ref.read(conversationListProvider.notifier).refresh();
-
-        // Resolve a notification tap to the chat room to open.
-        //
-        // Metadata-min Batch 2 (2026-08-07) dropped conversationId from 1:1
-        // pushes: the server holds no 1:1 pair id and masks identity to
-        // APNs/FCM, so the push carries only the opaque per-row messageId. We
-        // resolve the local room from it ON-DEVICE — the message lands in drift
-        // keyed by its row id with the resolved (peer-based) room id, so a drift
-        // lookup yields the chat to open. No sender identity ever reaches
-        // Apple/Google, and no Notification Service Extension is needed (for a
-        // Pure-Dart Signal client an NSE would mean duplicating decryption in
-        // Swift — a second crypto implementation to keep in sync). Local
-        // notifications (shown by the app AFTER it decrypted the message) still
-        // pass their resolved room id directly and take the conversationId
-        // fast path.
-        Future<void> openChatFromPush({
-          String? conversationId,
-          String? messageId,
-        }) async {
-          debugPrint('[DeepLink] openChatFromPush conv=${logRef(conversationId)} '
-              'msg=$messageId');
-          convergeRoom();
-          // Read the router FRESH here, not via the build-captured `router`:
-          // these listeners register once (guarded), so a captured router would
-          // go stale if routerProvider ever rebuilds and navigation would no-op.
-          if (conversationId != null && conversationId.isNotEmpty) {
-            debugPrint('[DeepLink] → /chat/${logRef(conversationId)} (direct)');
-            ref.read(routerProvider).go('/chat/$conversationId');
-            return;
-          }
-          if (messageId == null || messageId.isEmpty) return;
-          final dao = ref.read(messageDaoProvider);
-          var msg = await dao.getMessageById(messageId);
-          if (msg == null) {
-            // Cold tap: the row may not be drained yet — pull the queue, retry.
-            debugPrint('[DeepLink] msg $messageId not in drift — fetchPending');
-            try {
-              await ref.read(messageQueueProvider).fetchPending();
-            } catch (_) {}
-            msg = await dao.getMessageById(messageId);
-          }
-          // A push of the group queue (group protocol v2) carries the
-          // server row id: its group is known to the local inbox.
-          final room = msg?.conversationId ??
-              await ref
-                  .read(gv2RuntimeProvider)
-                  ?.conversationOfPush(messageId);
-          debugPrint('[DeepLink] resolved room=${room != null} for a push');
-          if (room != null && room.isNotEmpty) {
-            ref.read(routerProvider).go('/chat/$room');
-            return;
-          }
-          // No message row: a contact notice (pushed like a message, never
-          // stored as one) opens the Friends tab; anything else the chat
-          // list. The push itself says nothing of which it was.
-          final notice =
-              ref.read(messageQueueProvider).wasContactNotice(messageId);
-          ref.read(routerProvider).go(notice ? '/friends' : '/chat');
-        }
-
-        ref.read(notificationServiceProvider).onNotificationTap =
-            (conversationId) {
-          debugPrint('[DeepLink] onNotificationTap conv=${logRef(conversationId)}');
-          unawaited(openChatFromPush(conversationId: conversationId));
-        };
-        // A friend notification opens the Friends tab, not a chat.
-        ref.read(notificationServiceProvider).onRouteTap =
-            (route) => ref.read(routerProvider).go(route);
-
-        // FCM / APNs notification-tap handlers. Guarded so the raw-stream
-        // .listen() + getInitialMessage() register EXACTLY once — every Riverpod
-        // rebuild would otherwise re-subscribe and fire the handler N times per
-        // tap (see [_pushDeepLinkListenersRegistered]). The onNotificationTap
-        // assignment above is an idempotent overwrite, so it stays unguarded.
-        if (!_pushDeepLinkListenersRegistered) {
-          _pushDeepLinkListenersRegistered = true;
-
-          // Background tap → app opened from notification. Masked 1:1 pushes
-          // carry only messageId; group pushes carry conversationId.
-          FirebaseMessaging.onMessageOpenedApp.listen((message) {
-            debugPrint('[DeepLink] onMessageOpenedApp data=${message.data}');
-            unawaited(openChatFromPush(
-              conversationId: message.data['conversationId'] as String?,
-              messageId: message.data['messageId'] as String?,
-            ));
-          });
-
-          // Terminated state → app opened from notification.
-          FirebaseMessaging.instance.getInitialMessage().then((message) {
-            if (message != null) {
-              debugPrint('[DeepLink] getInitialMessage data=${message.data}');
-              unawaited(openChatFromPush(
-                conversationId: message.data['conversationId'] as String?,
-                messageId: message.data['messageId'] as String?,
-              ));
-            }
-          });
-        }
-
-        // Phase 1 invite deeplink (snowchat://invite/<code>) — wire app_links
-        // cold + warm streams. canNavigateNow gate: only push /invite when the
-        // user has completed onboarding + unlocked PIN (otherwise queue and
-        // consume on /chat mount). Phase 2 will extend to https Universal Link.
-        unawaited(DeeplinkHandler.instance.start(
-          router,
-          canNavigateNow: () =>
-              ref.read(isOnboardedProvider) &&
-              !ref.read(requiresPinSetupProvider) &&
-              !ref.read(isLockedProvider),
-        ));
+        // SC-37: every move from outside (notification and push taps,
+        // banner taps, deeplinks) goes through the navigation queue, which
+        // opens it only while the app is set up and unlocked.
+        final pendingNavigation = ref.read(pendingNavigationProvider);
+        ref.read(pushTapRoutingProvider);
 
         // Phase 6: Single global router that drains all incoming messages
         // through the MessageQueue. ChatNotifier no longer subscribes to
@@ -366,16 +236,9 @@ class SnowChatApp extends ConsumerWidget {
         // earlier run of the app) and keeps sending on every reconnect.
         ref.read(directOutboxProvider).start();
 
-        // Phase 8.2 VoIP — eager init of CallNotifier so its CallSignaling
-        // subscriber to onSealedCallSignaling is registered before any
-        // incoming call arrives. Without this, the SocketManager's
-        // broadcast stream has zero listeners on the receiver side and
-        // the inbound `sealed_call_signaling` event is silently dropped
-        // (chicken-and-egg: incoming UI cannot mount because the listener
-        // that would surface it never ran). Subsequent rebuilds when the
-        // SealedSenderService finishes initializing will reuse the same
-        // notifier via Riverpod identity.
-        ref.read(callProvider);
+        // Phase 8.2 VoIP — the CallNotifier is made by appStartupProvider at
+        // its end (SC-37: not here — a build needs a frame, and behind the
+        // keyguard none comes). The listeners below keep it alive.
 
         // Phase 8.2 VoIP — receiver-side auto-navigation to /call.
         // chat_screen pushes /call manually for the caller after startCall(),
@@ -405,52 +268,39 @@ class SnowChatApp extends ConsumerWidget {
               next.inAppIncoming &&
               !(prev?.inAppIncoming ?? false);
           if (prev?.status == next.status && !enteringInAppIncoming) return;
-          // 2026-05-05 — v211 revert, WhatsApp/Signal 정책 채택. incoming UI
-          // 는 OS-level CallKit (iOS) / ConnectionService (Android) 가 단독
-          // 소유. Dart auto-push 차단해서 in-app IncomingCallScreen 미표시.
+          // 2026-05-05 — v211 revert, WhatsApp/Signal policy adopted. The incoming UI
+          // is owned solely by OS-level CallKit (iOS) / ConnectionService (Android).
+          // Dart auto-push blocked so the in-app IncomingCallScreen is not shown.
           //
-          // 분기:
-          //  - 모든 플랫폼/lifecycle: incoming → /call route push 안 함
+          // Branches:
+          //  - every platform/lifecycle: incoming → no /call route push
           //
-          // 사유:
-          //  - WhatsApp/Signal 패턴 — banner only. 사용자가 banner 학습됨.
-          //  - v211 의 dual-UI (iOS FG 에서 banner + in-app full screen 동시)
-          //    가 UX 혼란 (사용자 보고: "수신 처리 배너와 수신 화면 둘 다").
-          //  - v207 원래 의도였고 PushKit native CallKit 표시는 신뢰 가능.
-          //  - small top banner 가 놓칠 위험은 학습으로 해결. dual-UI 보다는 명료함이 우선.
+          // Reasons:
+          //  - WhatsApp/Signal pattern — banner only. Users have learned the banner.
+          //  - v211's dual-UI (banner + in-app full screen at the same time on iOS FG)
+          //    caused UX confusion (user report: "both the incoming banner and the incoming screen").
+          //  - it was v207's original intent, and the PushKit native CallKit display is reliable.
+          //  - the risk of missing the small top banner is solved by learning. Clarity comes before dual-UI.
           //
-          // 영향: iOS FG 수신 시 사용자는 CallKit small banner 만 보게 됨.
-          // accept 시 CallKit accept event → CallNotifier acceptCall path 그대로.
-          // 기존 IncomingCallScreen widget 은 라우트로 도달 불가 (router 의
-          // `case CallStatus.incoming` branch 는 dead code 지만 router 단순성
-          // 위해 남김 — 향후 정리 가능).
+          // Impact: on iOS FG incoming, the user sees only the CallKit small banner.
+          // On accept, CallKit accept event → CallNotifier acceptCall path as is.
+          // The existing IncomingCallScreen widget is unreachable by route (the router's
+          // `case CallStatus.incoming` branch is dead code but is kept for router
+          // simplicity — can be cleaned up later).
           //
           // V3 (2026-11-21): except when no CallKit window came up for the
           // call (iOS, VoIP push not delivered) — then CallNotifier sets
           // inAppIncoming and the in-app IncomingCallScreen is the only
           // incoming UI. Design: TO-DO/2026-11-21-voip-ring-end-design.md.
           if (next.status == CallStatus.incoming && !next.inAppIncoming) {
-            diagLog(
-              'routePush',
-              'skip /call — status=incoming (CallKit/ConnectionService owns UI)',
-            );
             return;
           }
           // GoRouter doesn't dedupe if /call is already on the stack, so check
           // currentConfiguration before pushing (prevents duplicate stack entries).
           final currentPath = router.routerDelegate.currentConfiguration.uri.path;
           if (currentPath == '/call') {
-            diagLog(
-              'routePush',
-              'skip /call — already on /call (status=${next.status})',
-            );
             return;
           }
-          diagLog(
-            'routePush',
-            'push /call status=${next.status} prev=${prev?.status} '
-                'currentPath=$currentPath',
-          );
           router.push('/call');
         });
 
@@ -463,32 +313,22 @@ class SnowChatApp extends ConsumerWidget {
         //
         // 2026-05-06 keyguard branch: when the keyguard is still locked at
         // call end, finish the Activity instead of popping into the
-        // underlying route. MainActivity carries showWhenLocked=true so a
-        // call accepted on a locked phone can render /call without forcing
-        // PIN entry; that flag also keeps the underlying route visible
-        // over the lock screen unless the Activity itself is finished.
-        // SystemNavigator.pop() finishes the Activity, returning the user
-        // to the lock screen.
+        // underlying route. MainActivity shows over the keyguard only for a
+        // call (SC-37 — a proven accept or a call Dart started) and the app
+        // lock covers everything but the call screen; once the call is over
+        // SystemNavigator.pop() finishes the Activity, returning the user to
+        // the lock screen.
         ref.listen<CallState>(callProvider, (prev, next) {
           if (next.status == CallStatus.idle &&
               prev?.status != CallStatus.idle) {
-            // currentPath logged for diagnostics, but the keyguard finish
-            // logic must NOT gate on it. Other listeners (router.dart's
-            // _CallRouteHost listener + post-frame callback) pop /call
-            // synchronously the moment status becomes idle, so by the
-            // time this async-aware listener fires the route is already
-            // on /chat (or whatever was underneath). The lock screen
-            // exposure is the same regardless of which route is now on
-            // top — we have to query the keyguard and finish the
-            // Activity if locked, irrespective of currentPath.
-            final currentPath =
-                router.routerDelegate.currentConfiguration.uri.path;
-            diagLog(
-              'SnowChatDiag',
-              '[idleListener] transition → idle, currentPath=$currentPath '
-                  'prev=${prev?.status}',
-            );
-            _maybeFinishOnKeyguardElsePop(router);
+            // The keyguard finish must NOT gate on the current route. Other
+            // listeners (router.dart's _CallRouteHost listener + post-frame
+            // callback) pop /call synchronously the moment status becomes
+            // idle, so by the time this async-aware listener fires the route
+            // is already on /chat (or whatever was underneath). The lock
+            // screen exposure is the same regardless of which route is on
+            // top — query the keyguard and finish the Activity if locked.
+            _maybeFinishOnKeyguardElsePop(pendingNavigation);
           }
         });
 
@@ -504,7 +344,7 @@ class SnowChatApp extends ConsumerWidget {
         // user manual swipe-restart so cold-start path picks up the
         // identity again.
         //
-        // 정공법 — try challenge-response re-auth FIRST before showing
+        // The right way — try challenge-response re-auth FIRST before showing
         // SnackBar / navigating to /welcome. Local identity persists across
         // token wipes (it lives in secure storage, not in TokenManager state),
         // so any 3×-refresh-failure can be silently recovered as long as the
@@ -535,9 +375,9 @@ class SnowChatApp extends ConsumerWidget {
             }
             _autoReauthInflight = true;
             try {
-              // (1) Local identity check. SnowChat 의 identity 는 Keystore/
-              // Keychain 에 영속, TokenManager.clear() 영향 안 받음. 있으면
-              // challenge-response 로 자동 재인증 가능.
+              // (1) Local identity check. SnowChat's identity persists in the Keystore/
+              // Keychain, unaffected by TokenManager.clear(). If it is there,
+              // automatic re-auth via challenge-response is possible.
               final identityManager = ref.read(identityManagerProvider);
               final hasLocal = await identityManager.hasIdentity();
 

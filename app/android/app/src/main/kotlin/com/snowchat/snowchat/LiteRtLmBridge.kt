@@ -1,18 +1,18 @@
 /**
  * @file        LiteRtLmBridge.kt
- * @description LiteRT-LM Engine ↔ Flutter MethodChannel 브릿지.
- *              Gemma 4 E2B .litertlm 모델을 로드하고 스트리밍 추론을 수행.
- *              Google AI Edge Gallery의 LlmChatModelHelper 패턴 참조.
+ * @description LiteRT-LM Engine ↔ Flutter MethodChannel bridge.
+ *              Loads the Gemma 4 E2B .litertlm model and runs streaming inference.
+ *              Follows the LlmChatModelHelper pattern of Google AI Edge Gallery.
  * @author      Kennt Kim
  * @company     Calida Lab
  * @created     2026-04-16
- * @lastUpdated 2026-04-20
+ * @lastUpdated 2026-12-01 (comments translated to English). Earlier 2026-04-20
  *
  * @functions
- *  - initialize(): Engine + Conversation 생성
- *  - sendMessage(): 스트리밍 추론 (EventChannel)
- *  - resetConversation(): 대화 히스토리 초기화
- *  - dispose(): 리소스 해제
+ *  - initialize(): create the Engine + Conversation
+ *  - sendMessage(): streaming inference (EventChannel)
+ *  - resetConversation(): reset the conversation history
+ *  - dispose(): release resources
  */
 
 package com.snowchat.snowchat
@@ -52,8 +52,8 @@ class LiteRtLmBridge(
 
     private var engine: Engine? = null
     private var conversation: Conversation? = null
-    // V1 안정성: GPU backend 가 4GB GL mtrack 점유 → IME process kill 유발.
-    // CPU 를 default 로 (E2B 사이즈는 CPU 도 충분히 빠름). GPU 옵션은 V2 사용자 설정으로.
+    // V1 stability: the GPU backend holds 4GB of GL mtrack → causes the IME process to be killed.
+    // CPU as the default (at E2B size the CPU is fast enough too). The GPU option goes to a V2 user setting.
     private var currentBackend: Backend = Backend.CPU()
     private var modelPath: String? = null
     private var maxTokens: Int = 2048
@@ -133,13 +133,13 @@ class LiteRtLmBridge(
                 this.lastTopP = topP
                 this.lastTemperature = temperature
 
-                // 기존 리소스 정리
+                // Clean up the existing resources
                 dispose()
 
-                // V1 안정성 default: CPU backend.
-                // GPU backend 는 GL mtrack 4GB 점유 → 시스템 메모리 압박 →
-                // Android Low Memory Killer 가 IME (키보드) process kill →
-                // 사용자 입력 불가. CPU backend 는 native heap ~1GB 만 사용.
+                // V1 stability default: CPU backend.
+                // The GPU backend holds 4GB of GL mtrack → system memory pressure →
+                // the Android Low Memory Killer kills the IME (keyboard) process →
+                // the user cannot type. The CPU backend uses only ~1GB of native heap.
                 val selectedBackend: Backend = Backend.CPU()
                 val cpuConfig = EngineConfig(
                     modelPath = modelPath,

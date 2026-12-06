@@ -3,7 +3,13 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-03-29
-/// @lastUpdated 2026-11-29 (A-14: decrypt() requires certifiedIdentityKey — the sealed certificate's
+/// @lastUpdated 2026-12-01 (comments translated to English; SC-43 §2.5: archiveAndResetSession returns whether it ran and records the cooldown when it
+///              starts; recoverAfterFailedDecrypt() — a reset only for a vouched account within a device-wide 6/min budget,
+///              others archived locally; SC-08: no raw snowId in the missing-bundle exception; SC-38 §1.3: a server count of 0 one-time prekeys no longer deletes every session — it is
+///              refilled; a new device row (hasIdentityBinding false AND count 0) archives the sessions once until the
+///              server reports a binding again; signed prekeys record when the server accepted them, superseded
+///              private keys go after 30 days, and a signed prekey is rotated on its own every 7 days
+///              (rotateSignedPreKeyIfDue)). Earlier 2026-11-29 (A-14: decrypt() requires certifiedIdentityKey — the sealed certificate's
 ///              identity key, handed to the Signal layer; SC-23: no "store encrypted" flag — the store is only
 ///              ever read encrypted). Earlier 2026-11-27 (getPeerEd25519PublicKey documented for its one remaining user, the
 ///              call fingerprint check — the wallet that also read it is gone). Earlier 2026-11-23 (no account id in an exception message — they reach log lines; logRef). Earlier 2026-11-22 (no account or conversation id in a log line — logRef). Earlier 2026-11-22 (contract §12.1: no account id in a URL path — the prekey bundle is POST /keys/prekeys/fetch and the identity directory POST /keys/identity/fetch, both { snowchatId }; ensureSessionBatch and its POST /keys/prekeys/batch are gone (no caller; the route is removed)). Earlier 2026-11-22 (SC-05: the session_reset notice goes only through sessionResetNotifier —
@@ -98,6 +104,15 @@ class SignalSessionManager {
   /// Secure-storage key for the next signed pre-key ID counter.
   static const _nextSignedPreKeyIdKey = 'signal_next_signed_prekey_id';
 
+  /// SC-38 §1.3-1: set once the sessions were archived because the server
+  /// showed a new device row (no binding, no prekeys); cleared when the server
+  /// reports a binding again.
+  static const _displacedArchiveDoneKey = 'signal_displaced_archive_done';
+
+  /// SC-38 §1.3-4: a signed prekey is uploaded on its own when none was
+  /// accepted for this long (replenishing one-time prekeys rotates it too).
+  static const Duration signedPreKeyRotation = Duration(days: 7);
+
   /// Secure-storage key for the local device ID.
   /// Reuses AuthService's device_id (UUID) to match server UserDevice record.
   static const _deviceIdKey = 'device_id';
@@ -124,10 +139,10 @@ class SignalSessionManager {
   /// Prevents rapid-fire resets for the same peer (5 min cooldown).
   final Map<String, DateTime> _lastResetTimestamps = {};
 
-  /// 2026-05-04 — pre-warm 결정용. encrypt 성공 시점 기록 → CallService 가
-  /// startCall 직전에 1h 이상 idle 면 archive_reset force 로 fresh X3DH
-  /// 강제 → first invite 가 prekey-message 로 송신 → recipient 가 stale
-  /// session 무시하고 fresh bootstrap → 첫 시도 부터 정상 decrypt.
+  /// 2026-05-04 — for the pre-warm decision. Records when encrypt succeeds → if CallService
+  /// finds it idle for 1h or more right before startCall, archive_reset forces a fresh X3DH
+  /// → the first invite is sent as a prekey-message → the recipient ignores the stale
+  /// session and does a fresh bootstrap → decrypts normally from the very first attempt.
   final Map<String, DateTime> _lastEncryptTimestamps = {};
 
   DateTime? lastEncryptTimestamp(String snowId) =>
@@ -268,7 +283,7 @@ class SignalSessionManager {
 
         // SPK self-heal (2026-08-05): reconcile the LOCAL signed-prekey private
         // store against the signed prekey the server advertises. Runs AFTER
-        // checkPreKeyCount so its remaining==0 / !hasEd25519 branches settle
+        // checkPreKeyCount so its low-count / !hasEd25519 uploads settle
         // first (they may already have re-uploaded). A healthy account whose
         // local store holds the advertised pubkey is a strict no-op here — no
         // SPK rotation, so no regression of the "rotate every restart breaks
@@ -278,6 +293,12 @@ class SignalSessionManager {
           await reconcileSignedPreKey();
         } catch (e) {
           debugPrint('[SignalSessionManager] SPK reconcile failed: $e');
+        }
+        // SC-38 §1.3-4: weekly signed prekey rotation + retirement.
+        try {
+          await rotateSignedPreKeyIfDue();
+        } catch (e) {
+          debugPrint('[SignalSessionManager] SPK rotation failed: ${e.runtimeType}');
         }
 
         // Identity key sync is handled by _buildDeviceInfo() in auth_service.dart
@@ -513,6 +534,7 @@ class SignalSessionManager {
       debugPrint('[Perf]   POST /keys/prekeys (network): ${_sw.elapsedMilliseconds}ms');
       _sw.reset();
       _logBindingAcceptance(response.data);
+      await _signedPreKeyAccepted(signedPreKeyId);
       debugPrint(
           '[SignalSessionManager] Uploaded signed prekey #$signedPreKeyId + '
           '$preKeyBatchSize one-time prekeys to server');
@@ -557,13 +579,28 @@ class SignalSessionManager {
       debugPrint(
           '[SignalSessionManager] Server has $remaining pre-keys remaining, '
           'hasEd25519=$hasEd25519');
-      // If server has 0 pre-keys (e.g. DB was reset), our sessions are stale.
-      // Clear all sessions and do a full re-upload.
-      if (remaining == 0) {
-        debugPrint('[SignalSessionManager] Server has 0 prekeys — clearing stale sessions');
-        _signal.clearAllSessions();
-        _recipientDeviceIds.clear();
-        await _deleteSessionStore();
+      // SC-38 (§1.3-1): a count of 0 is refilled like any low count — it no
+      // longer deletes sessions. Anyone could empty the count by fetching our
+      // bundle; a server DB reset shows as 404 (refresh 403 → login), not 0.
+      // One case still means our sessions are stale: this device was pushed
+      // out by another and came back — its row is new, so the server says it
+      // has no identity binding AND no one-time prekeys. Only the account's
+      // JWT or account-key signature writes a binding, so nobody else can
+      // produce that state. Then the sessions are archived once, until the
+      // server reports a binding again (no re-archiving of sessions made in
+      // between). A missing or null field is "unknown", never false.
+      final hasBinding = response.data?['hasIdentityBinding'];
+      if (hasBinding == false && remaining == 0) {
+        if (await _secureStorage.read(_displacedArchiveDoneKey) == null) {
+          final archived = await _signal.archiveAllSessions();
+          _recipientDeviceIds.clear();
+          await _saveSessionStore();
+          await _secureStorage.write(_displacedArchiveDoneKey, '1');
+          debugPrint('[SignalSessionManager] new device row (no binding, no '
+              'prekeys) — archived sessions with $archived peer devices');
+        }
+      } else if (hasBinding == true) {
+        await _secureStorage.delete(_displacedArchiveDoneKey);
       }
       // If a full upload is needed (missing Ed25519), do ONLY that — it
       // already uploads 100 one-time prekeys, so _uploadOneTimePreKeys below
@@ -896,7 +933,7 @@ class SignalSessionManager {
         final data = response.data;
         if (data == null) {
           throw SignalProtocolException(
-            'No pre-key bundle available for $recipientSnowchatId',
+            'No pre-key bundle available for ${logRef(recipientSnowchatId)}',
           );
         }
 
@@ -1239,7 +1276,11 @@ class SignalSessionManager {
   /// The peer learns of the new session from a sealed session_reset control
   /// ([sessionResetNotifier]) or, failing that, from the next outbound
   /// message (a prekey message either way).
-  Future<void> archiveAndResetSession(
+  /// Returns true when the reset ran, false when the cooldown skipped it
+  /// (SC-43 §2.5-4: a caller sends no retry receipt then). The cooldown is
+  /// recorded when a reset STARTS — a reset whose bundle fetch fails is not
+  /// retried (and does not fetch the bundle again) inside the cooldown.
+  Future<bool> archiveAndResetSession(
     String snowId, {
     bool force = false,
     bool notifyPeer = true,
@@ -1257,13 +1298,14 @@ class SignalSessionManager {
           debugPrint('[SignalSessionManager] archiveAndResetSession SKIPPED '
               'for ${logRef(snowId)} — last reset ${elapsed.inSeconds}s ago '
               '(cooldown: ${_resetCooldown.inSeconds}s)');
-          return;
+          return false;
         }
       }
     } else {
       debugPrint('[SignalSessionManager] archiveAndResetSession FORCED '
           'for ${logRef(snowId)} — bypassing cooldown');
     }
+    _lastResetTimestamps[snowId] = DateTime.now();
 
     // B-2: a peer we hard-rejected or that awaits re-verification cannot be
     // re-established — fail before archiving the current session (the reset
@@ -1299,9 +1341,6 @@ class SignalSessionManager {
     // Step 3: Establish a fresh session via X3DH prekey bundle fetch.
     await ensureSession(snowId);
 
-    // Record the reset timestamp for rate limiting
-    _lastResetTimestamps[snowId] = DateTime.now();
-
     // Step 4 (P1-A): Send session_reset notification to the peer.
     // This is a prekey message (type 2) which automatically establishes
     // the new session on the peer's side when they process it.
@@ -1312,7 +1351,7 @@ class SignalSessionManager {
     if (!notifyPeer) {
       debugPrint('[SignalSessionManager] archiveAndResetSession DONE '
           '(peer notified by the caller)');
-      return;
+      return true;
     }
     // Sealed only (SC-05, 2026-11-10 report): a non-sealed private_message
     // told the server who reset a session with whom and was kept 7 days. No
@@ -1336,6 +1375,42 @@ class SignalSessionManager {
     }
 
     debugPrint('[SignalSessionManager] archiveAndResetSession DONE');
+    return true;
+  }
+
+  /// SC-43 §2.5-5: automatic recovery sends (session resets and retry
+  /// receipts, the 1:1 queue and calls together) — at most
+  /// [autoRecoveryPerMinute] a minute for the whole device.
+  static const int autoRecoveryPerMinute = 6;
+  final List<DateTime> _autoRecoveries = [];
+
+  /// Take one automatic-recovery slot; false when this minute's are spent.
+  bool takeAutoRecoverySlot() {
+    final now = DateTime.now();
+    _autoRecoveries.removeWhere((t) => now.difference(t) >= const Duration(minutes: 1));
+    if (_autoRecoveries.length >= autoRecoveryPerMinute) return false;
+    _autoRecoveries.add(now);
+    return true;
+  }
+
+  /// SC-43 §2.5: a decrypt from [snowId] failed. Only an account this user
+  /// chose (isVouched) gets a reset (bundle fetch, session_reset notice) —
+  /// within the cooldown and the device-wide budget; any other account's
+  /// sessions are only archived locally: no network, no reply. Returns true
+  /// when a reset ran (the caller may then send its retry receipt).
+  Future<bool> recoverAfterFailedDecrypt(String snowId, {bool knownPeer = false}) async {
+    final vouched = knownPeer || await _signal.isVouched(snowId);
+    if (!vouched) {
+      await archivePeerSessions(snowId);
+      debugPrint('[SignalSessionManager] decrypt failure from an account not chosen — '
+          'archived locally, nothing sent');
+      return false;
+    }
+    if (!takeAutoRecoverySlot()) {
+      debugPrint('[SignalSessionManager] automatic recovery budget spent — skipped');
+      return false;
+    }
+    return archiveAndResetSession(snowId);
   }
 
   /// Backward-compatible wrapper for [archiveAndResetSession].
@@ -1377,7 +1452,7 @@ class SignalSessionManager {
         deviceId: deviceId,
       );
 
-      // 2026-05-04 — pre-warm 결정용 timestamp 갱신.
+      // 2026-05-04 — update the timestamp for the pre-warm decision.
       _lastEncryptTimestamps[recipientId] = DateTime.now();
 
       return result;
@@ -1487,22 +1562,22 @@ class SignalSessionManager {
     debugPrint('[SignalSessionManager] All session data reset');
   }
 
-  /// 2026-05-04 회귀 fix: per-peer 로컬 세션 wipe (no peer notification).
+  /// 2026-05-04 regression fix: per-peer local session wipe (no peer notification).
   ///
-  /// 1:1 대화방 삭제 시 호출. drift Conversations / Messages row 만 지우고
-  /// Signal SessionStore 의 ratchet state 를 그대로 두면, 같은 peer 와 다시
-  /// 메시지 주고받을 때 stale ratchet 으로 decrypt 시도 → 실패 →
-  /// `archiveAndResetSession` (peer 한테 session_reset notification 보냄) →
-  /// peer 도 reset → 양쪽 동시 X3DH bootstrap → 서로 다른 session 생성 →
-  /// **session_reset 무한 loop** (사용자 보고 2026-05-04 "1:1 채팅 삭제 후
-  /// 같은 peer 와 메시지 주고받을 때 그룹 통신 안 됨").
+  /// Called when a 1:1 chat room is deleted. If only the drift Conversations / Messages rows are
+  /// deleted and the ratchet state in the Signal SessionStore is left as is, then when messages are
+  /// exchanged with the same peer again, decrypt is tried with the stale ratchet → fails →
+  /// `archiveAndResetSession` (sends a session_reset notification to the peer) →
+  /// the peer resets too → both sides bootstrap X3DH at once → each creates a different session →
+  /// **infinite session_reset loop** (user report 2026-05-04 "after deleting a 1:1 chat,
+  /// group communication doesn't work when exchanging messages with the same peer").
   ///
-  /// archiveAndResetSession 과 다른 점:
-  ///   - 이건 자기 쪽 store 만 wipe — peer 한테 알림 X. peer 의 session 은
-  ///     그대로 (peer 도 자기 쪽 채팅을 별도로 삭제하면 둘 다 깨끗해짐).
-  ///   - peer 가 다음 메시지 보낼 때 fresh prekey-message 가 X3DH bootstrap
-  ///     트리거 → 우리 쪽에 fresh session 생성 → convergence.
-  ///   - 양측 동시 reset race 의 위험 회피 (notification 안 보냄).
+  /// How this differs from archiveAndResetSession:
+  ///   - This wipes only our own store — no notification to the peer. The peer's session stays
+  ///     as is (if the peer also deletes its own chat separately, both are clean).
+  ///   - When the peer sends its next message, the fresh prekey-message triggers an X3DH
+  ///     bootstrap → a fresh session is created on our side → convergence.
+  ///   - Avoids the risk of a simultaneous reset race on both sides (no notification sent).
   Future<void> deleteSessionForPeer(String snowId) async {
     if (!_initialized) {
       // Init wasn't run — store doesn't have this peer's session anyway.
@@ -1725,6 +1800,7 @@ class SignalSessionManager {
       debugPrint(
           '[SignalSessionManager] Replenished ${preKeys.length} one-time prekeys');
       _logBindingAcceptance(response.data);
+      await _signedPreKeyAccepted(signedPreKeyId);
     } catch (e) {
       debugPrint('[SignalSessionManager] Failed to replenish prekeys: $e');
       rethrow;
@@ -1776,6 +1852,67 @@ class SignalSessionManager {
           '${logRef(recipientId)}:$deviceId: $e');
       rethrow;
     }
+  }
+
+  /// SC-38 §1.3-4: the server accepted signed prekey [keyId] — the earlier ones
+  /// are superseded now, and any superseded more than 30 days ago lose their
+  /// private keys (the store is saved either way: the times are in it).
+  Future<void> _signedPreKeyAccepted(int keyId) async {
+    final now = DateTime.now();
+    _signal.markSignedPreKeyAccepted(keyId, now);
+    final retired = _signal.retireSignedPreKeys(now);
+    await _saveSessionStore();
+    if (retired > 0) {
+      debugPrint('[SignalSessionManager] retired $retired superseded signed prekey(s)');
+    }
+  }
+
+  /// SC-38 §1.3-4: upload a new signed prekey on its own (empty one-time prekey
+  /// list — POST /keys/prekeys takes that) when none was accepted for
+  /// [signedPreKeyRotation]; retire superseded keys past their 30 days either
+  /// way. Shares the upload mutex with the other prekey uploads.
+  Future<void> rotateSignedPreKeyIfDue() async {
+    if (_uploadPreKeysInFlight != null) return;
+    final retired = _signal.retireSignedPreKeys(DateTime.now());
+    if (retired > 0) await _saveSessionStore();
+    final last = _signal.lastSignedPreKeyAcceptedAt;
+    if (last != null && DateTime.now().difference(last) < signedPreKeyRotation) return;
+    final future = _doRotateSignedPreKey();
+    _uploadPreKeysInFlight = future;
+    try {
+      await future;
+    } finally {
+      _uploadPreKeysInFlight = null;
+    }
+  }
+
+  Future<void> _doRotateSignedPreKey() async {
+    final identityPublicKey = await _identityManager.getSignalPublicKey();
+    final binding = await refreshLocalIdentityBinding();
+    if (binding == null || identityPublicKey == null) return;
+    final signedPreKeyId = await _nextSignedPreKeyId();
+    final signedPreKey = await _signal.generateSignedPreKey(signedPreKeyId);
+    await _secureStorage.write(_nextSignedPreKeyIdKey, (signedPreKeyId + 1).toString());
+    // INV-2 (persist-before-advertise).
+    if (!await _saveSessionStore()) return;
+    final response = await _apiClient.post<dynamic>(
+      ApiEndpoints.preKeys,
+      data: {
+        'identityKey': _encodeBytes(identityPublicKey),
+        'identityKeyEd25519': _encodeBytes(binding.ed25519),
+        'identityBinding': binding.wire.toWireJson(),
+        'registrationId': _signal.registrationId ?? 0,
+        'signedPreKey': {
+          'keyId': signedPreKey['keyId'],
+          'publicKey': _encodeBytes(signedPreKey['publicKey'] as Uint8List),
+          'signature': _encodeBytes(signedPreKey['signature'] as Uint8List),
+        },
+        'oneTimePreKeys': const <Map<String, dynamic>>[],
+      },
+    );
+    _logBindingAcceptance(response.data);
+    await _signedPreKeyAccepted(signedPreKeyId);
+    debugPrint('[SignalSessionManager] rotated signed prekey #$signedPreKeyId');
   }
 
   Future<int> _nextPreKeyId() async {

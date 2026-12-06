@@ -3,7 +3,14 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-03-29
-/// @lastUpdated 2026-11-27 (wallet removed: no Send Asset in the + menu, no TransferRequestScreen,
+/// @lastUpdated 2026-12-01 (comments translated to English; SC-39 §2.1: no fetch for a URL in a received message — the bubble draws the preview
+///              that came with it; the input previews the first https link of the message being written
+///              (LinkPreviewDraft, only while the Link Previews switch is on) and a sent message takes that
+///              preview only if it is ready at that moment). Earlier 2026-12-01 (SC-37: the screen registers its route with MarkReadHelper — the chat
+///              counts as seen only while its route is uncovered (popups above it do not cover it;
+///              /call or the image viewer does); it is marked read on entry only when seen, and
+///              again when the route covering it is popped (RouteAware.didPopNext on the root
+///              navigator's ViewingRouteObserver)). Earlier 2026-11-27 (wallet removed: no Send Asset in the + menu, no TransferRequestScreen,
 ///              no AppConfig). Earlier 2026-11-23 (no account, conversation or community id in a log line — logRef). Earlier 2026-11-22 (Block at the 5,000-account cap says so and keeps the chat). Earlier 2026-11-22 (friend graph off the server — design §5.7: a 1:1 chat shows where the
 ///              peer stands in the friend list on this device (ContactStatusBanner: not in your
 ///              friends — Add / Block; request sent; wants to be your friend — Accept / Decline;
@@ -38,10 +45,11 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import '../../../app/providers.dart';
+import '../../../app/viewing_route_observer.dart';
 import '../../../core/contacts/contact_store.dart' show ContactLabel;
 import '../../../core/diagnostics/log_ref.dart';
 import '../../../core/group_v2/gv2_codec.dart';
-import '../../../core/network/link_preview_service.dart';
+import '../../../core/privacy/privacy_switches.dart';
 import '../../../shared/constants/colors.dart';
 import '../../../shared/constants/sizes.dart';
 import '../../../shared/widgets/snow_avatar.dart';
@@ -50,6 +58,7 @@ import '../../contacts/contact_provider.dart';
 import '../../../shared/widgets/snowflake_background.dart';
 import '../providers/chat_provider.dart';
 import '../providers/conversation_list_provider.dart';
+import '../providers/link_preview_draft.dart';
 import '../providers/mark_read_helper.dart';
 import '../utils/sender_name_resolver.dart';
 import '../widgets/contact_status_banner.dart';
@@ -84,9 +93,13 @@ class ChatScreen extends ConsumerStatefulWidget {
   ConsumerState<ChatScreen> createState() => _ChatScreenState();
 }
 
-class _ChatScreenState extends ConsumerState<ChatScreen> {
+class _ChatScreenState extends ConsumerState<ChatScreen> with RouteAware {
   final _scrollController = ScrollController();
   late final MarkReadHelper _markReadHelper;
+
+  /// This screen's route on the root navigator (SC-37: "viewing" needs it
+  /// uncovered).
+  ModalRoute<dynamic>? _route;
   StreamSubscription<String>? _chatDeletedSub;
 
   /// P0-2: in-memory dismissal of the IdentityChangeBanner. Reset every
@@ -108,13 +121,18 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
 
   String get _myId => ref.read(currentSnowIdProvider) ?? '';
 
-  /// Shared link preview service instance for this chat screen.
-  final _linkPreviewService = LinkPreviewService();
+  /// The link preview of the message being written (SC-39): built on this
+  /// device, only while the Link Previews switch is on.
+  late final LinkPreviewDraft _linkDraft;
 
   @override
   void initState() {
     super.initState();
     _screenEnteredAt = DateTime.now();
+    _linkDraft = LinkPreviewDraft(
+      build: ref.read(linkPreviewServiceProvider).build,
+      enabled: PrivacySwitches.linkPreviews,
+    );
 
     // Phase 2: MarkReadHelper — drift DB SSoT for unread tracking
     _markReadHelper = MarkReadHelper(
@@ -145,8 +163,9 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
 
     WidgetsBinding.instance.addPostFrameCallback((_) {
       ref.read(pushServiceProvider).setActiveConversation(widget.conversationId);
-      // Mark all messages as read on chat entry
-      _markReadHelper.markAllVisibleAsRead();
+      // Mark all messages as read on chat entry — only when the chat is
+      // actually seen (SC-37: not under the lock, not covered, resumed).
+      _markReadHelper.markIfViewing();
       // Phase 5.6: Refresh messages from server every time user enters the chat.
       // ChatNotifier persists across navigation (Riverpod), so _loadMessages
       // only runs at first entry. Without this, missed messages (sent while
@@ -180,6 +199,24 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
   }
 
   @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final route = ModalRoute.of(context);
+    if (route != null && !identical(route, _route)) {
+      if (_route != null) viewingRouteObserver.unsubscribe(this);
+      _route = route;
+      viewingRouteObserver.subscribe(this, route);
+      _markReadHelper
+          .attachRoute(() => viewingRouteObserver.isUncovered(route));
+    }
+  }
+
+  /// The route that covered this chat (/call, the image viewer, a popup)
+  /// was popped: what arrived meanwhile is read now if the chat is seen.
+  @override
+  void didPopNext() => _markReadHelper.markIfViewing();
+
+  @override
   void deactivate() {
     ref.read(pushServiceProvider).setActiveConversation(null);
     // Ensure in-memory unread count is zeroed when leaving chat.
@@ -200,8 +237,10 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
   @override
   void dispose() {
     _chatDeletedSub?.cancel();
+    viewingRouteObserver.unsubscribe(this);
     _markReadHelper.dispose();
     _scrollController.dispose();
+    _linkDraft.dispose();
     super.dispose();
   }
 
@@ -447,7 +486,8 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
 
   void _sendMessage(String text) {
     final notifier = ref.read(chatProvider(widget.conversationId).notifier);
-    notifier.sendMessage(text);
+    // Only a preview ready now goes with the message — never waited for.
+    notifier.sendMessage(text, linkPreview: _linkDraft.takeFor(text));
     notifier.onUserStoppedTyping();
     // Update preview only (no unreadCount increment for own messages).
     // Pass recipientId so a new conversation entry is created for the sender.
@@ -1603,8 +1643,6 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                                             ? () => _scrollToMessage(
                                                 message.replyToId!)
                                             : null,
-                                        linkPreviewService:
-                                            _linkPreviewService,
                                         translatedText: entry?.translatedText,
                                         isTranslating: entry?.isLoading ?? false,
                                         replyToSenderDisplayName:
@@ -1696,6 +1734,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
             onAttachment: _showAttachmentSheet,
             onTimerTap: _showTimerSelector,
             disappearingTTL: chatState.disappearingTTL,
+            linkPreviewDraft: _linkDraft,
             // WhatsApp / Telegram style — long-press mic in the input bar
             // pops the VoiceRecorder overlay; release sends. The overlay
             // owns recording lifecycle; the chat provider only sees a
@@ -1773,7 +1812,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
   }
 
   /// Translation status icon — native-character badge (i18n-safe, in place of a flag).
-  /// OFF: gray translate icon; ON: blue + bottom-right badge (한/A/あ/中/Fr/De...)
+  /// OFF: gray translate icon; ON: blue + bottom-right badge (the Hangul glyph for Korean/A/あ/中/Fr/De...)
   Widget _buildTranslateIcon(Conversation? conversation) {
     final enabled = conversation?.autoTranslateEnabled ?? false;
     final targetLang = conversation?.autoTranslateTargetLang

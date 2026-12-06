@@ -1,18 +1,18 @@
 //
 // @file        TranslationBridge.swift
-// @description Apple Translation API ↔ Flutter MethodChannel 브릿지.
-//              iOS 18+ 온디바이스 번역 (Zero-Knowledge 유지).
-//              Gemma AI와 완전 분리 — 번역 전용 채널.
+// @description Apple Translation API ↔ Flutter MethodChannel bridge.
+//              iOS 18+ on-device translation (Zero-Knowledge kept).
+//              Fully separate from Gemma AI — a translation-only channel.
 // @author      Kennt Kim
 // @company     Calida Lab
 // @created     2026-04-18
-// @lastUpdated 2026-11-11 (translate/OK log lines carry lengths only — message text and
+// @lastUpdated 2026-12-01 (comments translated to English). Earlier 2026-11-11 (translate/OK log lines carry lengths only — message text and
 //              translations are no longer written to the system log)
 //
 // @functions
-//  - TranslationBridge.register(): Flutter MethodChannel 등록
-//  - translate(): Apple Translation API로 텍스트 번역
-//  - isAvailable(): 번역 API 사용 가능 여부 확인
+//  - TranslationBridge.register(): register the Flutter MethodChannel
+//  - translate(): translate text with the Apple Translation API
+//  - isAvailable(): check whether the translation API is available
 //
 
 import Flutter
@@ -40,7 +40,7 @@ class TranslationBridge: NSObject {
         NSLog("[TranslationBridge] MethodChannel registered")
     }
 
-    /// Lazy attach: 첫 번역 요청 시 key window에서 rootViewController를 찾아 SwiftUI view 부착
+    /// Lazy attach: on the first translation request, find the rootViewController in the key window and attach the SwiftUI view
     private func ensureViewAttached() {
         if viewAttached { return }
 
@@ -132,17 +132,17 @@ class TranslationBridge: NSObject {
     }
 }
 
-// MARK: - Apple Translation Service — 세션 캐시 + 재사용
+// MARK: - Apple Translation Service — session cache + reuse
 
 @available(iOS 18.0, *)
 class AppleTranslationService: ObservableObject {
     @Published var configuration: TranslationSession.Configuration?
 
-    /// 캐시된 세션 — 첫 .translationTask에서 획득, 이후 재사용
+    /// Cached session — obtained in the first .translationTask, reused afterwards
     private var cachedSession: TranslationSession?
     private var sessionLangKey: String = ""
 
-    /// 대기 중인 번역 요청 큐
+    /// Queue of pending translation requests
     private var pendingRequests: [(text: String, completion: (String?, Error?) -> Void)] = []
     private var isProcessing = false
 
@@ -150,18 +150,18 @@ class AppleTranslationService: ObservableObject {
                    completion: @escaping (String?, Error?) -> Void) {
         let langKey = "\(sourceLang ?? "auto")→\(targetLang)"
 
-        // 캐시된 세션이 있고 같은 언어 쌍이면 바로 사용
+        // If there is a cached session for the same language pair, use it right away
         if let session = cachedSession, sessionLangKey == langKey {
             NSLog("[TranslationService] Using cached session for \(langKey)")
             translateWithSession(session, text: text, completion: completion)
             return
         }
 
-        // 새 세션 필요 — 큐에 넣고 .translationTask 트리거
+        // A new session is needed — enqueue and trigger .translationTask
         pendingRequests.append((text: text, completion: completion))
         sessionLangKey = langKey
 
-        // 캐시 무효화 후 새 config 설정
+        // Invalidate the cache, then set the new config
         cachedSession = nil
         self.configuration = nil
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
@@ -172,12 +172,12 @@ class AppleTranslationService: ObservableObject {
         }
     }
 
-    /// .translationTask에서 호출 — 세션 캐시 + 대기 요청 처리
+    /// Called from .translationTask — caches the session + handles pending requests
     func handleSession(_ session: TranslationSession) {
         NSLog("[TranslationService] Session received, caching...")
         self.cachedSession = session
 
-        // 대기 중인 요청 처리
+        // Handle pending requests
         let pending = pendingRequests
         pendingRequests.removeAll()
 
@@ -195,7 +195,7 @@ class AppleTranslationService: ObservableObject {
                 completion(response.targetText, nil)
             } catch {
                 NSLog("[TranslationService] Error: \(error)")
-                // 세션 만료 시 캐시 무효화
+                // Invalidate the cache when the session expires
                 self.cachedSession = nil
                 completion(nil, error)
             }
@@ -203,7 +203,7 @@ class AppleTranslationService: ObservableObject {
     }
 }
 
-// MARK: - Hidden SwiftUI View (TranslationSession 획득용)
+// MARK: - Hidden SwiftUI View (for obtaining a TranslationSession)
 
 @available(iOS 18.0, *)
 struct HiddenTranslationView: View {

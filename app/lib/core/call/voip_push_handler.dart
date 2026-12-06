@@ -19,7 +19,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-04-21
-/// @lastUpdated 2026-11-23 (IOSParams.includesCallsInRecents: false (§7.1); the anonymous
+/// @lastUpdated 2026-12-01 (button and notification text in English, the same as CallKitManager.showIncoming). Earlier 2026-11-30 (the nonce is a UUID only — the 43-char base64url form is gone on both sides). Earlier 2026-11-23 (IOSParams.includesCallsInRecents: false (§7.1); the anonymous
 ///              name is CallKitManager's kAnonymousCallName). Earlier 2026-05-05 (Z-fix: prefer data['callId'] over data['nonce']
 ///              for CallKitParams.id. Unifies Telecom Connection id with the
 ///              main isolate's socket-path registration → fork same-id dedup
@@ -38,21 +38,18 @@ import 'package:flutter_callkit_incoming/flutter_callkit_incoming.dart';
 
 import 'callkit_manager.dart' show kAnonymousCallName;
 
-/// Same 32-byte base64url regex (43 chars) as the server `routes/calls.ts` /
-/// `PushNotificationService.sendVoipIncomingCall`.
-// Accepts BOTH base64url(43) AND standard UUID(36 with hyphens). The server
-// switched from randomBytes(32).toString('base64url') to randomUUID() because
-// the iOS plugin's UUID(uuidString:) force-unwraps and crashes on base64url
-// (Phase E-2 hardening 2026-04-29). Without this widening the Android FCM
-// voice push silently dropped on regex mismatch.
+/// The nonce is a UUID (36 chars with hyphens), as the server makes it
+/// (`randomUUID()` in callHandler.ts) and checks it (`routes/calls.ts`). The
+/// 43-char base64url form of the generator before 2026-04-29 is no longer
+/// accepted on either side (2026-11-30).
 final _noncePattern = RegExp(
-  r'^([A-Za-z0-9_-]{43}|[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12})$',
+  r'^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$',
 );
 
 class VoipPushHandler {
   /// Called from the FCM background isolate when a `type == 'incoming_call'` message arrives.
   ///
-  /// Allowed input: `{ nonce: <43-char base64url>, expiresAt?: <unix ms str> }`.
+  /// Allowed input: `{ nonce: <UUID>, callId?: <UUID>, expiresAt?: <unix ms str> }`.
   /// Other fields are ignored. If nonce doesn't match the pattern, return silently
   /// (avoid a meaningless CallKit display).
   ///
@@ -100,8 +97,8 @@ class VoipPushHandler {
       handle: '', // No phone number / snow ID exposure
       type: 0, // audio only
       duration: 30000, // 30s ringer timeout
-      textAccept: '수락',
-      textDecline: '거절',
+      textAccept: 'Accept',
+      textDecline: 'Decline',
       missedCallNotification: const NotificationParams(
         showNotification: false, // Policy §2.2: don't record missed calls
         isShowCallback: false,
@@ -110,7 +107,7 @@ class VoipPushHandler {
       callingNotification: const NotificationParams(
         showNotification: true,
         isShowCallback: false,
-        subtitle: '통화 중',
+        subtitle: 'Ongoing call',
       ),
       ios: const IOSParams(
         // iOS path is unreachable here (v210 guard above). IOSParams is

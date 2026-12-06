@@ -6,7 +6,8 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-11-20
-/// @lastUpdated 2026-11-21 (pickAccount(): pick an account in a group picker — through the warning
+/// @lastUpdated 2026-12-01 (SC-37: the app lock is AppLockGate alone — start() opens it through
+///              AppLockController.unlock() instead of isLockedProvider). Earlier 2026-11-21 (pickAccount(): pick an account in a group picker — through the warning
 ///              when this user has not vouched for it). Earlier same day (write(): types into the input on screen — a text field of a route or
 ///              tab underneath is not it)
 ///
@@ -24,10 +25,10 @@
 /// Notes:
 ///  - "Shown" means on screen and on top: a widget of a route underneath,
 ///    or scrolled out of view, does not count.
-///  - The PIN screen is a lock in front of a session that is already there;
-///    the driver opens the Chats tab through the router instead of typing a
-///    PIN (it holds none). Unlocking rebuilds the router, so it is read anew
-///    at each use ([router]).
+///  - The app lock is in front of a session that is already there; the
+///    driver opens it through the lock's controller instead of typing a PIN
+///    (it holds none), then opens the Chats tab through the router. The
+///    router is read anew at each use ([router]).
 ///  - Progress lines go to the device log through [say] — steps only, never
 ///    keys or group ids.
 library;
@@ -42,6 +43,7 @@ import 'package:snowchat/app/app.dart';
 import 'package:snowchat/app/providers.dart';
 import 'package:snowchat/app/router.dart';
 import 'package:snowchat/core/group_v2/gv2_store.dart';
+import 'package:snowchat/core/security/app_lock.dart';
 import 'package:snowchat/core/storage/database.dart';
 import 'package:snowchat/features/group/widgets/account_picker_list.dart';
 import 'package:snowchat/main.dart' as app;
@@ -85,7 +87,7 @@ class ScreenDriver {
       'the socket is connected',
       () => container.read(socketManagerProvider).isConnected ? true : null,
     );
-    container.read(isLockedProvider.notifier).state = false;
+    container.read(appLockProvider.notifier).unlock();
     await tester.pump(step);
     router().go('/chat');
     await see('the Chats tab', find.text('SnowChat'));

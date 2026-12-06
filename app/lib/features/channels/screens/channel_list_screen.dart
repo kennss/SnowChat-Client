@@ -3,7 +3,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-04-05
-/// @lastUpdated 2026-11-22 (a community's avatar comes from communityAvatarBytesProvider — POST
+/// @lastUpdated 2026-12-01 (comments translated to English). Earlier 2026-11-22 (a community's avatar comes from communityAvatarBytesProvider — POST
 ///              /files/fetch, no file id in a URL). Earlier 2026-11-22 (no PERSONAL channel events to skip — friends are not channels; comment: a
 ///              member's 1:1 is made on this device, no find-or-create). Earlier 2026-11-21 (the expanded roster leads with "New group from members" — a v2 group from this community's roster, where groups can run). Earlier 2026-11-20 (v1 groups removed: no per-community unread badge — a community has no rooms — and no mute toggle; expandChannelId opens the list with that community expanded, e.g. after joining through an invite link). Earlier 2026-08-05 (onboarding: tab is now explore-first — empty state replaced by embedded CommunityExplore (search + trending discover); "My Communities" header above the feed; "+" menu drops redundant Browse (tab is the browse) keeping Create/Join-with-code; "Channel"→"Community" rename throughout). Earlier 2026-06-25 (member-count refresh on resume; member tap → openDirectChatWith). Earlier 2026-04-26 (header English translation)
 ///
@@ -269,8 +269,8 @@ class _ChannelListScreenState extends ConsumerState<ChannelListScreen>
           },
           onLongPress: () => _showChannelOptions(channel),
           child: Container(
-            // Chats 탭과 동일한 padding/spacing/typography. 채널 아바타가
-            // 있으면 (avatarUrl) 32px network image, 없으면 이니셜 fallback.
+            // Same padding/spacing/typography as the Chats tab. If the channel has an avatar
+            // (avatarUrl), a 32px network image; otherwise the initials fallback.
             padding: const EdgeInsets.symmetric(
                 horizontal: SnowSizes.md, vertical: 10),
             child: Row(
@@ -356,8 +356,8 @@ class _ChannelListScreenState extends ConsumerState<ChannelListScreen>
                   );
                 },
               ),
-            // Invite link — admin 무조건, 일반 멤버는 channel.canCreateInvite
-            // (서버 권한 체크와 일치). INVITE_ONLY 채널엔 admin 만 보임.
+            // Invite link — always for admins; regular members per channel.canCreateInvite
+            // (matches the server's permission check). On INVITE_ONLY channels only admins see it.
             if (channel.canCreateInvite)
               ListTile(
                 leading:
@@ -619,7 +619,7 @@ class _ChannelMemberList extends ConsumerWidget {
                 }
               },
               child: Padding(
-                // DM tile (chat list) 와 같은 vertical padding + avatarMd 사이즈.
+                // Same vertical padding + avatarMd size as the DM tile (chat list).
                 padding:
                     const EdgeInsets.symmetric(horizontal: 40, vertical: 6),
                 child: Row(

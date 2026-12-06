@@ -7,10 +7,11 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-11-10
-/// @lastUpdated 2026-11-13
+/// @lastUpdated 2026-12-01 (PrivacySwitchesOn — SC-44 §3.1). Earlier 2026-11-13
 ///
 /// @functions
 ///  - InMemorySecureStorage: SecureStorageService fake with failure injection
+///  - PrivacySwitchesOn: every privacy switch on (PrivacySwitches.storage)
 ///  - TestParty.create(): account key + Signal identity + store for one user
 ///  - TestParty.bindingFor(): sign an Identity Binding v1 with the account key
 ///  - TestParty.bundle(): a decoded prekey bundle (as SignalSessionManager builds)
@@ -61,6 +62,17 @@ class InMemorySecureStorage extends Fake implements SecureStorageService {
     if (failReadAll) throw StateError('corrupt entry');
     return Map<String, String>.from(data);
   }
+}
+
+/// The store PrivacySwitches reads, with every switch on (read receipts,
+/// typing indicators, link previews) — for tests of the paths they gate.
+class PrivacySwitchesOn extends Fake implements SecureStorageService {
+  @override
+  Future<bool> getReadReceipts() async => true;
+  @override
+  Future<bool> getTypingIndicators() async => true;
+  @override
+  Future<bool> getLinkPreviews() async => true;
 }
 
 /// One user: account key (snowId root) + Signal identity + identity store.

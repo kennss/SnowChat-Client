@@ -11,7 +11,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-11-13
-/// @lastUpdated 2026-11-13
+/// @lastUpdated 2026-12-01 (Hangul test data written as escapes). Earlier 2026-11-13
 ///
 /// @functions
 ///  - main(): the test groups below.
@@ -169,7 +169,7 @@ Map<String, dynamic> _buildVectors() {
   final headKey = Gv2SigningKey.fromSeed(_sha('gv2 keys v1 — head key'));
   final serverKeyHash = gv2ServerKeyHash(
       serverPublicParams: serverPublicParams, headPublicKey: headKey.publicKey);
-  const name = 'Snow ❄ 눈 내리는 방';
+  const name = 'Snow ❄ \u{B208} \u{B0B4}\u{B9AC}\u{B294} \u{BC29}'; // Korean "a room where snow falls"
   final titlePlain = gv2EncodeTitlePayload(
       Gv2TitlePayload(name: name, serverKeyHash: serverKeyHash));
 
@@ -465,7 +465,7 @@ void main() {
     });
 
     test('every name seals to the same length', () {
-      for (final name in ['', 'a', '눈', 'x' * 256, '눈' * 85]) {
+      for (final name in ['', 'a', '\u{B208}', 'x' * 256, '\u{B208}' * 85]) { // Hangul "snow" (3 UTF-8 bytes)
         final s = gv2SealTitlePayload(
             stateKey, Gv2TitlePayload(name: name, serverKeyHash: serverKeyHash));
         expect(s.length, gv2TitlePayloadSealedLen, reason: 'name of ${name.length}');
@@ -477,7 +477,7 @@ void main() {
       Uint8List encode(String name) => gv2EncodeTitlePayload(
           Gv2TitlePayload(name: name, serverKeyHash: serverKeyHash));
       expect(() => encode('x' * 257), throwsArgumentError);
-      expect(() => encode('눈' * 86), throwsArgumentError, reason: '258 bytes');
+      expect(() => encode('\u{B208}' * 86), throwsArgumentError, reason: '258 bytes'); // Hangul "snow"
       expect(() => encode('﻿name'), throwsArgumentError, reason: 'byte-order mark');
       expect(() => encode('a${String.fromCharCode(0xD800)}b'), throwsArgumentError,
           reason: 'unpaired surrogate');

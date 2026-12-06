@@ -6,7 +6,8 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-11-30
-/// @lastUpdated 2026-11-30
+/// @lastUpdated 2026-12-01 (SC-49 §3.6: the button opens the release page set at build time; Android shows the
+///              signing certificate SHA-256 and a warning about pages that ask to uninstall first). Earlier 2026-11-30
 ///
 /// @functions
 ///  - UpdateRequiredGate: MaterialApp.builder wrapper; shows UpdateRequiredScreen above the app
@@ -16,6 +17,8 @@
 ///  - Above AppLockGate: the screen shows no chat content, and an app the server refuses cannot be
 ///    used either way.
 library;
+
+import 'dart:io' show Platform;
 
 import 'package:flutter/material.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -50,8 +53,10 @@ class UpdateRequiredScreen extends StatelessWidget {
   final int minBuild;
 
   Future<void> _openDownloadPage() async {
+    final page = downloadPageUri();
+    if (page == null) return;
     try {
-      await launchUrl(downloadPageUri(), mode: LaunchMode.externalApplication);
+      await launchUrl(page, mode: LaunchMode.externalApplication);
     } catch (e) {
       debugPrint('[UpdateRequired] could not open the download page: ${e.runtimeType}');
     }
@@ -88,9 +93,27 @@ class UpdateRequiredScreen extends StatelessWidget {
                 textAlign: TextAlign.center,
                 style: const TextStyle(color: SnowColors.textSecondary, fontSize: 15, height: 1.5),
               ),
+              if (Platform.isAndroid && kApkCertSha256.isNotEmpty) ...[
+                const SizedBox(height: 20),
+                // SC-49: only an update signed with this certificate installs
+                // over this app. A page asking to uninstall first is suspect.
+                const Text(
+                  'An update installs over this app only when it is signed with the same key. '
+                  'Be suspicious of any page that asks you to uninstall SnowChat first. '
+                  'Signing certificate SHA-256:',
+                  textAlign: TextAlign.center,
+                  style: TextStyle(color: SnowColors.textSecondary, fontSize: 13, height: 1.4),
+                ),
+                const SizedBox(height: 6),
+                const SelectableText(
+                  kApkCertSha256,
+                  textAlign: TextAlign.center,
+                  style: TextStyle(color: SnowColors.textPrimary, fontSize: 12, fontFamily: 'monospace'),
+                ),
+              ],
               const SizedBox(height: 32),
               ElevatedButton(
-                onPressed: _openDownloadPage,
+                onPressed: downloadPageUri() == null ? null : _openDownloadPage,
                 style: ElevatedButton.styleFrom(
                   backgroundColor: SnowColors.primary,
                   foregroundColor: SnowColors.bubbleOutText,

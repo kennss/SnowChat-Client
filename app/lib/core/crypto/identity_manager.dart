@@ -3,7 +3,8 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-03-29
-/// @lastUpdated 2026-11-22 (createIdentity() refuses to overwrite an existing identity — IdentityExistsException; deriveContactBackupKey(): the key of the sealed contact backup). Earlier 2026-11-21 (snowIdStorageKey made public: the database key manager's readability probe). Earlier 2026-11-20 (matchesRecoveryPhrase(): local proof of the recovery phrase, for resetting a forgotten PIN). Earlier 2026-11-20 (group protocol v2: purpose-bound uses of the account key — deriveGroupMemberKey(), signGroupMemberCert(), signAccountDeleted(), deriveGroupBackupKey()). Earlier 2026-11-10 (B-2 Identity Binding v1: account-key signing is purpose-bound — signAuthChallenge() with a strict nonce regex and signIdentityBinding(); the generic sign()/signString() are private (signing-oracle fix §3.1). currentIdentityBinding() mints/reuses the local binding with a monotonic epoch, re-signed whenever the X25519 IK, the Signal Ed25519 key or the deviceId changes). Earlier 2026-04-26 (header English translation)
+/// @lastUpdated 2026-12-01 (signRegistration(): the registration proof of SC-46 §3.3-2).
+///              Earlier 2026-11-22 (createIdentity() refuses to overwrite an existing identity — IdentityExistsException; deriveContactBackupKey(): the key of the sealed contact backup). Earlier 2026-11-21 (snowIdStorageKey made public: the database key manager's readability probe). Earlier 2026-11-20 (matchesRecoveryPhrase(): local proof of the recovery phrase, for resetting a forgotten PIN). Earlier 2026-11-20 (group protocol v2: purpose-bound uses of the account key — deriveGroupMemberKey(), signGroupMemberCert(), signAccountDeleted(), deriveGroupBackupKey()). Earlier 2026-11-10 (B-2 Identity Binding v1: account-key signing is purpose-bound — signAuthChallenge() with a strict nonce regex and signIdentityBinding(); the generic sign()/signString() are private (signing-oracle fix §3.1). currentIdentityBinding() mints/reuses the local binding with a monotonic epoch, re-signed whenever the X25519 IK, the Signal Ed25519 key or the deviceId changes). Earlier 2026-04-26 (header English translation)
 ///
 /// @functions
 ///  - IdentityManager: User ID keypair and Signal key management class
@@ -19,6 +20,7 @@
 ///  - IdentityManager.getPublicKeyHex(): Get public key as hex string
 ///  - IdentityManager.getPrivateKey(): Get private key bytes
 ///  - IdentityManager.signAuthChallenge(): Sign a server login nonce (strict format check)
+///  - IdentityManager.signRegistration(): Sign the registration proof (snowId, time, nickname)
 ///  - IdentityManager.signIdentityBinding(): Sign an Identity Binding v1 message
 ///  - IdentityManager.currentIdentityBinding(): Reuse or mint the local binding (monotonic epoch)
 ///  - IdentityManager.invalidateIdentityBinding(): Force a re-sign on next use
@@ -48,6 +50,7 @@ import 'account_deletion_proof.dart';
 import 'identity_binding.dart';
 import 'key_derivation.dart';
 import 'signal_protocol_service.dart';
+import 'registration_proof.dart';
 
 /// Thrown by IdentityManager.createIdentity() on a device that holds an
 /// identity: its account seed is never overwritten.
@@ -332,6 +335,30 @@ class IdentityManager {
       memberPub: memberKey.publicKey,
       issuedAtMs: issuedAtMs,
     ));
+  }
+
+  /// SC-46 §3.3-2: the proof that THIS account registers its own snowId with
+  /// [nickname] (exactly as the request carries it; '' for none) at
+  /// [registeredAtMs]. Signs for the stored snowId only; the message starts
+  /// with 0xFF and its own label.
+  Future<RegistrationProof> signRegistration({
+    required int registeredAtMs,
+    required String nickname,
+  }) async {
+    final snowId = await getSnowChatId();
+    final accountPub = await getPublicKey();
+    if (snowId == null || accountPub == null) {
+      throw StateError('No identity available for a registration proof');
+    }
+    if (KeyDerivation.deriveSnowChatId(accountPub) != snowId) {
+      throw StateError('Stored account key does not derive the stored snowId');
+    }
+    final signature = await _sign(RegistrationProofV1.buildMessage(
+      snowId: snowId,
+      registeredAtMs: registeredAtMs,
+      nickname: nickname,
+    ));
+    return RegistrationProof(registeredAtMs: registeredAtMs, signature: signature);
   }
 
   /// The proof that THIS account was deleted at [deletedAtMs] (Unix

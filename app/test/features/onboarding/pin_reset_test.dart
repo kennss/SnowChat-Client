@@ -7,23 +7,29 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-11-20
-/// @lastUpdated 2026-11-22 (the new passcode goes through PasscodeStore (kind + passcode; six digits
-///              by default); wording "passcode")
+/// @lastUpdated 2026-12-01 (the CallService fake has an empty unboundEnds — SC-36). Earlier 2026-12-01 (SC-37: the reset runs inside AppLockGate — opened from its lock screen,
+///              done = stored + the lock opens, cancel = back to the lock screen; "Passcode options"
+///              opens inside the lock; no routes, no isLockedProvider). Earlier 2026-11-22 (the new
+///              passcode goes through PasscodeStore (kind + passcode; six digits by default); wording
+///              "passcode")
 ///
 /// @functions
 ///  - main(): the cases above
 ///  - _Store: a PasscodeStore that records the passcodes set
+///  - _Storage / _Push / _NoCalls: what the lock's providers read
 library;
 
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:go_router/go_router.dart';
+import 'package:snowchat/app/app_lock_gate.dart';
 import 'package:snowchat/app/providers.dart';
+import 'package:snowchat/core/call/call_service.dart';
 import 'package:snowchat/core/crypto/identity_manager.dart';
 import 'package:snowchat/core/crypto/key_derivation.dart';
+import 'package:snowchat/core/notifications/push_service.dart';
+import 'package:snowchat/core/security/app_lock.dart';
 import 'package:snowchat/core/security/passcode.dart';
-import 'package:snowchat/features/onboarding/screens/pin_reset_screen.dart';
 
 import '../../core/crypto/identity_test_support.dart';
 
@@ -39,6 +45,44 @@ class _Store extends PasscodeStore {
 
   @override
   Future<void> clearForReset() async => resets++;
+
+  @override
+  Future<PasscodeKind?> kind() async => PasscodeKind.numeric6;
+
+  @override
+  Future<Duration> lockedFor() async => Duration.zero;
+}
+
+/// In-memory storage with the settings the lock screen reads.
+class _Storage extends InMemorySecureStorage {
+  @override
+  Future<String?> getPreferredLanguage() async => null;
+  @override
+  Future<bool> getCallAlwaysRelay() async => false;
+  @override
+  Future<bool> getCallRequirePin() async => false;
+  @override
+  Future<bool> getCallShowCallerName() async => true;
+  @override
+  Future<bool> getBiometricLock() async => false;
+  @override
+  Future<int?> getAutoLockSeconds() async => null;
+  @override
+  Future<String?> getDisplayName() async => 'x1alice';
+}
+
+class _Push extends Fake implements PushService {
+  @override
+  void clearNotificationShade() {}
+}
+
+class _NoCalls extends Fake implements CallService {
+  @override
+  Stream<CallServiceEvent> get events => const Stream.empty();
+  @override
+  Stream<CallSasEvent> get sasEvents => const Stream.empty();
+  @override
+  Stream<UnboundCallEnd> get unboundEnds => const Stream.empty();
 }
 
 void main() {
@@ -84,40 +128,43 @@ void main() {
     });
   });
 
-  group('PinResetScreen', () {
+  group('PinResetScreen inside the app lock', () {
     late _Store store;
-    late InMemorySecureStorage storage;
+    late _Storage storage;
     late IdentityManager identity;
     late List<String> phrase;
 
     setUp(() async {
       store = _Store();
-      storage = InMemorySecureStorage();
+      storage = _Storage();
       identity = IdentityManager(storage);
       phrase = await identity.createIdentity();
     });
 
+    /// The app lock over a chat list, as at a cold start with a passcode;
+    /// "Forgot passcode?" opens the reset inside the lock.
     Future<ProviderContainer> open(WidgetTester tester) async {
       final container = ProviderContainer(overrides: [
         secureStorageProvider.overrideWithValue(storage),
         identityManagerProvider.overrideWithValue(identity),
         passcodeStoreProvider.overrideWithValue(store),
+        pushServiceProvider.overrideWithValue(_Push()),
+        callProvider
+            .overrideWith((ref) => CallNotifier(callService: _NoCalls())),
       ]);
-      container.read(isLockedProvider.notifier).state = true;
       addTearDown(container.dispose);
-      final router = GoRouter(
-        initialLocation: '/pin-reset',
-        routes: [
-          GoRoute(path: '/pin-reset', builder: (_, _) => const PinResetScreen()),
-          GoRoute(path: '/pin-login', builder: (_, _) => const Text('LOCK SCREEN')),
-          GoRoute(path: '/chat', builder: (_, _) => const Text('CHATS')),
-        ],
-      );
+      container.read(appLockProvider.notifier).decideAtStartup(hasPasscode: true);
       await tester.pumpWidget(UncontrolledProviderScope(
         container: container,
-        child: MaterialApp.router(routerConfig: router),
+        child: MaterialApp(
+          home: const Scaffold(body: Text('CHATS')),
+          builder: (_, child) => AppLockGate(child: child ?? const SizedBox()),
+        ),
       ));
       await tester.pumpAndSettle();
+      await tester.tap(find.text('Forgot passcode?'));
+      await tester.pumpAndSettle();
+      expect(find.text('Reset passcode'), findsOneWidget);
       return container;
     }
 
@@ -132,6 +179,8 @@ void main() {
       await tester.pumpAndSettle();
     }
 
+    bool locked(ProviderContainer c) => c.read(appLockProvider).locked;
+
     testWidgets('a phrase of another account is refused and the PIN is kept',
         (tester) async {
       final container = await open(tester);
@@ -140,7 +189,7 @@ void main() {
           findsOneWidget);
       expect(find.text('Choose a new passcode'), findsNothing);
       expect(store.storedPins, isEmpty);
-      expect(container.read(isLockedProvider), isTrue);
+      expect(locked(container), isTrue);
     });
 
     testWidgets('words that are not a recovery phrase are refused',
@@ -152,11 +201,20 @@ void main() {
       expect(store.storedPins, isEmpty);
     });
 
-    testWidgets('the right phrase leads to a new PIN, which unlocks the app',
+    testWidgets('the right phrase leads to a new PIN, which unlocks the app '
+        '(done = stored + unlocked); "Passcode options" opens in the lock',
         (tester) async {
       final container = await open(tester);
       await enterPhrase(tester, phrase);
       expect(find.text('Choose a new passcode'), findsOneWidget);
+      expect(locked(container), isTrue, reason: 'the lock never opens for the reset');
+
+      // The options sheet needs a Navigator: the lock has its own.
+      await tester.tap(find.text('Passcode options'));
+      await tester.pumpAndSettle();
+      expect(find.text(PasscodeKind.alphanumeric.label), findsOneWidget);
+      await tester.tap(find.text(PasscodeKind.numeric6.label));
+      await tester.pumpAndSettle();
 
       final fields = find.byType(TextField);
       await tester.enterText(fields.at(0), '246810');
@@ -182,18 +240,20 @@ void main() {
       await tester.pumpAndSettle();
       expect(store.storedPins, ['numeric6:246810']);
       expect(store.resets, 1);
-      expect(container.read(isLockedProvider), isFalse);
-      expect(find.text('CHATS'), findsOneWidget);
+      expect(locked(container), isFalse);
+      expect(find.text('Reset passcode'), findsNothing);
+      expect(find.text('CHATS').hitTestable(), findsOneWidget);
     });
 
-    testWidgets('back returns to the lock screen without changing anything',
-        (tester) async {
+    testWidgets('back (cancel) returns to the lock screen without changing '
+        'anything', (tester) async {
       final container = await open(tester);
       await tester.tap(find.byIcon(Icons.arrow_back_rounded));
       await tester.pumpAndSettle();
-      expect(find.text('LOCK SCREEN'), findsOneWidget);
+      expect(find.text('Enter your passcode'), findsOneWidget);
       expect(store.storedPins, isEmpty);
-      expect(container.read(isLockedProvider), isTrue);
+      expect(locked(container), isTrue);
+      expect(find.text('CHATS').hitTestable(), findsNothing);
     });
   });
 }

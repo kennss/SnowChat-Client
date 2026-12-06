@@ -3,7 +3,8 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-03-30
-/// @lastUpdated 2026-11-21 (remoteIdentityKey comment: a session without it is purged — no backfill). Earlier 2026-11-10 (B-2 §5.6: sessions persist remoteIdentityKey — the peer X25519 IK used in X3DH — so sessions can be re-verified against a bound identity). Earlier: 2026-04-26 (header English translation)
+/// @lastUpdated 2026-12-01 (remoteBaseKey: the sender's X3DH base key on a session made from an incoming prekey
+///              message, persisted — the replay check of SC-38 §1.3-5). Earlier 2026-11-21 (remoteIdentityKey comment: a session without it is purged — no backfill). Earlier 2026-11-10 (B-2 §5.6: sessions persist remoteIdentityKey — the peer X25519 IK used in X3DH — so sessions can be re-verified against a bound identity). Earlier: 2026-04-26 (header English translation)
 ///
 /// @functions
 ///  - EncryptedMessage: Encrypted message data class (ciphertext + ratchet key + message number)
@@ -383,6 +384,13 @@ class DoubleRatchetSession {
   /// and is purged (SignalProtocolService._sessionMatchesBound).
   Uint8List? remoteIdentityKey;
 
+  /// SC-38 (design 2026-11-30-audit-1130-fixes §1.3-5): on a session made from
+  /// an incoming prekey message, the sender's X3DH base key (its ephemeral).
+  /// A later prekey message with the same base key is handled by this session
+  /// only — a replay never makes a new one. Absent on initiator sessions and
+  /// on sessions from before this field.
+  Uint8List? remoteBaseKey;
+
   Map<String, dynamic> toJson() => {
         'rootKey': _bytesToHex(rootKey),
         'sendingChainKey':
@@ -406,6 +414,7 @@ class DoubleRatchetSession {
           'preKeyOneTimePreKeyId': preKeyOneTimePreKeyId,
         if (remoteIdentityKey != null)
           'remoteIdentityKey': _bytesToHex(remoteIdentityKey!),
+        if (remoteBaseKey != null) 'remoteBaseKey': _bytesToHex(remoteBaseKey!),
       };
 
   /// Deserialize session state from a JSON map.
@@ -439,6 +448,9 @@ class DoubleRatchetSession {
       ..preKeyOneTimePreKeyId = json['preKeyOneTimePreKeyId'] as int?
       ..remoteIdentityKey = json['remoteIdentityKey'] != null
           ? _hexToBytes(json['remoteIdentityKey'] as String)
+          : null
+      ..remoteBaseKey = json['remoteBaseKey'] != null
+          ? _hexToBytes(json['remoteBaseKey'] as String)
           : null;
   }
 }

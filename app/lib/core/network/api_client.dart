@@ -11,7 +11,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-03-29
-/// @lastUpdated 2026-11-30 (ClientBuildInterceptor first: every request carries X-SnowChat-Build, a 426 CLIENT_UPGRADE_REQUIRED shows the update screen — client_build.dart; once refused, requests fail at once instead of refreshing and asking again). Earlier 2026-11-22 (/auth/server-key left the auth-exempt set — the app pins the Sealed key and never calls it). Earlier 2026-11-12 (the logging interceptor printed every request and response body and header in ALL build modes — tokens included; replaced by a debug-only method/path/status trace). Earlier 2026-05-03 (Phase 11 — onTokenRefresh callback removed; pre-flight + 401 retry both go through TokenManager.ensureFresh)
+/// @lastUpdated 2026-12-01 (a 401 forces one refresh of the refused token — SC-07 / SC-45). Earlier 2026-11-30 (ClientBuildInterceptor first: every request carries X-SnowChat-Build, a 426 CLIENT_UPGRADE_REQUIRED shows the update screen — client_build.dart; once refused, requests fail at once instead of refreshing and asking again). Earlier 2026-11-22 (/auth/server-key left the auth-exempt set — the app pins the Sealed key and never calls it). Earlier 2026-11-12 (the logging interceptor printed every request and response body and header in ALL build modes — tokens included; replaced by a debug-only method/path/status trace). Earlier 2026-05-03 (Phase 11 — onTokenRefresh callback removed; pre-flight + 401 retry both go through TokenManager.ensureFresh)
 ///
 /// @functions
 ///  - ApiClient: Dio-based HTTP client class with TokenManager integration
@@ -142,7 +142,10 @@ class ApiClient {
           return handler.next(error);
         }
         try {
-          final snap = await tm.ensureFresh(reason: 'on-401');
+          // The token this request carried: refused, so one refresh is forced
+          // whatever its remaining time (a session can end early — §3.2).
+          final sent = (options.headers['Authorization'] as String?)?.replaceFirst('Bearer ', '');
+          final snap = await tm.ensureFresh(reason: 'on-401', rejectedAccess: sent);
           options.headers['Authorization'] = 'Bearer ${snap.access}';
           options.extra['_retried'] = true;
           final response = await _dio.fetch(options);

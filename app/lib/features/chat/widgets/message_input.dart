@@ -3,7 +3,9 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-03-29
-/// @lastUpdated 2026-11-22 (the input bar is one TextFieldTapRegion: its attach / record / send
+/// @lastUpdated 2026-12-01 (SC-39 §2.1: with a LinkPreviewDraft the input follows the text for the link preview
+///              and shows it above the field — LinkPreviewComposerBar). Earlier 2026-12-01 (the message field takes at most 8,192 UTF-16 code units — CodeUnitLengthFormatter, SC-40 D6).
+///              Earlier 2026-11-22 (the input bar is one TextFieldTapRegion: its attach / record / send
 ///              buttons keep the keyboard up under the app-wide tap-outside dismissal). Earlier
 ///              2026-05-11 (Reverted voice mic disable in disappearing mode
 ///              — was based on wrong assumption that voice routes through
@@ -21,6 +23,9 @@
 import 'package:flutter/material.dart';
 import '../../../shared/constants/colors.dart';
 import '../../../shared/constants/sizes.dart';
+import '../../../core/text/text_limits.dart';
+import '../providers/link_preview_draft.dart';
+import 'link_preview_widget.dart';
 import 'voice_recorder.dart';
 
 /// Callback when a voice recording is completed.
@@ -38,6 +43,10 @@ class MessageInput extends StatefulWidget {
   /// Called each time the user types a character, for typing indicator debounce.
   final VoidCallback? onTypingChanged;
 
+  /// The link preview of the message being written (SC-39): told every text
+  /// change, shown above the field. Null: no link previews here.
+  final LinkPreviewDraft? linkPreviewDraft;
+
   const MessageInput({
     super.key,
     required this.onSend,
@@ -46,6 +55,7 @@ class MessageInput extends StatefulWidget {
     this.disappearingTTL,
     this.onVoiceRecording,
     this.onTypingChanged,
+    this.linkPreviewDraft,
   });
 
   @override
@@ -68,6 +78,7 @@ class _MessageInputState extends State<MessageInput> {
     if (text.isEmpty) return;
     widget.onSend(text);
     _controller.clear();
+    widget.linkPreviewDraft?.textChanged('');
     setState(() => _hasText = false);
   }
 
@@ -120,168 +131,182 @@ class _MessageInputState extends State<MessageInput> {
           // them is not "outside" and keeps the keyboard up (app-wide tap-outside
           // dismissal, keyboard_behavior.dart).
           TextFieldTapRegion(
-            child: Row(
-              crossAxisAlignment: CrossAxisAlignment.end,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                // Attachment button
-                if (widget.onAttachment != null)
-                  IconButton(
-                    icon: const Icon(Icons.add_rounded),
-                    color: SnowColors.textTertiary,
-                    iconSize: 22,
-                    onPressed: widget.onAttachment,
-                  ),
-
-                // Disappearing timer button
-                if (widget.onTimerTap != null)
-                  Stack(
-                    clipBehavior: Clip.none,
-                    children: [
+                if (widget.linkPreviewDraft != null)
+                  LinkPreviewComposerBar(draft: widget.linkPreviewDraft!),
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.end,
+                  children: [
+                    // Attachment button
+                    if (widget.onAttachment != null)
                       IconButton(
-                        icon: Icon(
-                          ttlLabel != null
-                              ? Icons.timer_rounded
-                              : Icons.timer_off_outlined,
-                        ),
-                        color: ttlLabel != null
-                            ? SnowColors.primary
-                            : SnowColors.textTertiary,
+                        icon: const Icon(Icons.add_rounded),
+                        color: SnowColors.textTertiary,
                         iconSize: 22,
-                        onPressed: widget.onTimerTap,
+                        onPressed: widget.onAttachment,
                       ),
-                      if (ttlLabel != null)
-                        Positioned(
-                          right: 2,
-                          top: 2,
-                          child: Container(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 4,
-                              vertical: 1,
+
+                    // Disappearing timer button
+                    if (widget.onTimerTap != null)
+                      Stack(
+                        clipBehavior: Clip.none,
+                        children: [
+                          IconButton(
+                            icon: Icon(
+                              ttlLabel != null
+                                  ? Icons.timer_rounded
+                                  : Icons.timer_off_outlined,
                             ),
-                            decoration: BoxDecoration(
-                              color: SnowColors.primary,
-                              borderRadius: BorderRadius.circular(6),
-                            ),
-                            child: Text(
-                              ttlLabel,
-                              style: const TextStyle(
-                                color: SnowColors.background,
-                                fontSize: 8,
-                                fontWeight: FontWeight.w700,
+                            color: ttlLabel != null
+                                ? SnowColors.primary
+                                : SnowColors.textTertiary,
+                            iconSize: 22,
+                            onPressed: widget.onTimerTap,
+                          ),
+                          if (ttlLabel != null)
+                            Positioned(
+                              right: 2,
+                              top: 2,
+                              child: Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 4,
+                                  vertical: 1,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: SnowColors.primary,
+                                  borderRadius: BorderRadius.circular(6),
+                                ),
+                                child: Text(
+                                  ttlLabel,
+                                  style: const TextStyle(
+                                    color: SnowColors.background,
+                                    fontSize: 8,
+                                    fontWeight: FontWeight.w700,
+                                  ),
+                                ),
                               ),
+                            ),
+                        ],
+                      ),
+
+                    // Text input
+                    Expanded(
+                      child: Container(
+                        constraints: const BoxConstraints(maxHeight: 120),
+                        decoration: BoxDecoration(
+                          color: SnowColors.surfaceVariant,
+                          borderRadius: BorderRadius.circular(
+                            SnowSizes.inputRadius,
+                          ),
+                        ),
+                        child: TextField(
+                          controller: _controller,
+                          onChanged: (text) {
+                            setState(() => _hasText = text.trim().isNotEmpty);
+                            widget.linkPreviewDraft?.textChanged(text);
+                            if (text.trim().isNotEmpty) {
+                              widget.onTypingChanged?.call();
+                            }
+                          },
+                          onSubmitted: (_) => _send(),
+                          maxLines: null,
+                          // SC-40 / D6: 8,192 UTF-16 code units, cut at a grapheme
+                          // boundary, never while an input method is composing.
+                          inputFormatters: [
+                            CodeUnitLengthFormatter(messageMaxCodeUnits),
+                          ],
+                          textInputAction: TextInputAction.newline,
+                          style: const TextStyle(
+                            color: SnowColors.textPrimary,
+                            fontSize: 15,
+                          ),
+                          decoration: const InputDecoration(
+                            hintText: 'Message...',
+                            border: InputBorder.none,
+                            contentPadding: EdgeInsets.symmetric(
+                              horizontal: 16,
+                              vertical: 10,
                             ),
                           ),
                         ),
-                    ],
-                  ),
-
-                // Text input
-                Expanded(
-                  child: Container(
-                    constraints: const BoxConstraints(maxHeight: 120),
-                    decoration: BoxDecoration(
-                      color: SnowColors.surfaceVariant,
-                      borderRadius: BorderRadius.circular(
-                        SnowSizes.inputRadius,
                       ),
                     ),
-                    child: TextField(
-                      controller: _controller,
-                      onChanged: (text) {
-                        setState(() => _hasText = text.trim().isNotEmpty);
-                        if (text.trim().isNotEmpty) {
-                          widget.onTypingChanged?.call();
-                        }
-                      },
-                      onSubmitted: (_) => _send(),
-                      maxLines: null,
-                      textInputAction: TextInputAction.newline,
-                      style: const TextStyle(
-                        color: SnowColors.textPrimary,
-                        fontSize: 15,
-                      ),
-                      decoration: const InputDecoration(
-                        hintText: 'Message...',
-                        border: InputBorder.none,
-                        contentPadding: EdgeInsets.symmetric(
-                          horizontal: 16,
-                          vertical: 10,
+
+                    const SizedBox(width: 6),
+
+                    // Send button (text) or Mic button (voice)
+                    if (_hasText)
+                      AnimatedContainer(
+                        duration: const Duration(milliseconds: 200),
+                        width: 40,
+                        height: 40,
+                        decoration: const BoxDecoration(
+                          color: SnowColors.primary,
+                          shape: BoxShape.circle,
+                        ),
+                        child: IconButton(
+                          icon: const Icon(
+                            Icons.send_rounded,
+                            size: 20,
+                            color: SnowColors.background,
+                          ),
+                          onPressed: _send,
+                          padding: EdgeInsets.zero,
+                        ),
+                      )
+                    else if (widget.onVoiceRecording != null)
+                      GestureDetector(
+                        // Long-press swaps the input bar for the VoiceRecorder overlay
+                        // (see top of build()). Real recording is owned by the overlay;
+                        // this button just flips `_isRecording`.
+                        onLongPress: () {
+                          setState(() => _isRecording = true);
+                        },
+                        onTap: () {
+                          // Short-tap hint — WhatsApp/Telegram users expect long-press.
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            const SnackBar(
+                              content: Text('Hold to record a voice message'),
+                              behavior: SnackBarBehavior.floating,
+                              duration: Duration(seconds: 2),
+                            ),
+                          );
+                        },
+                        child: AnimatedContainer(
+                          duration: const Duration(milliseconds: 200),
+                          width: 40,
+                          height: 40,
+                          decoration: const BoxDecoration(
+                            color: SnowColors.surfaceLight,
+                            shape: BoxShape.circle,
+                          ),
+                          child: const Icon(
+                            Icons.mic_rounded,
+                            size: 20,
+                            color: SnowColors.textTertiary,
+                          ),
+                        ),
+                      )
+                    else
+                      AnimatedContainer(
+                        duration: const Duration(milliseconds: 200),
+                        width: 40,
+                        height: 40,
+                        decoration: const BoxDecoration(
+                          color: SnowColors.surfaceLight,
+                          shape: BoxShape.circle,
+                        ),
+                        child: const Icon(
+                          Icons.send_rounded,
+                          size: 20,
+                          color: SnowColors.textTertiary,
                         ),
                       ),
-                    ),
-                  ),
+                  ],
                 ),
-
-                const SizedBox(width: 6),
-
-                // Send button (text) or Mic button (voice)
-                if (_hasText)
-                  AnimatedContainer(
-                    duration: const Duration(milliseconds: 200),
-                    width: 40,
-                    height: 40,
-                    decoration: const BoxDecoration(
-                      color: SnowColors.primary,
-                      shape: BoxShape.circle,
-                    ),
-                    child: IconButton(
-                      icon: const Icon(
-                        Icons.send_rounded,
-                        size: 20,
-                        color: SnowColors.background,
-                      ),
-                      onPressed: _send,
-                      padding: EdgeInsets.zero,
-                    ),
-                  )
-                else if (widget.onVoiceRecording != null)
-                  GestureDetector(
-                    // Long-press swaps the input bar for the VoiceRecorder overlay
-                    // (see top of build()). Real recording is owned by the overlay;
-                    // this button just flips `_isRecording`.
-                    onLongPress: () {
-                      setState(() => _isRecording = true);
-                    },
-                    onTap: () {
-                      // Short-tap hint — WhatsApp/Telegram users expect long-press.
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        const SnackBar(
-                          content: Text('Hold to record a voice message'),
-                          behavior: SnackBarBehavior.floating,
-                          duration: Duration(seconds: 2),
-                        ),
-                      );
-                    },
-                    child: AnimatedContainer(
-                      duration: const Duration(milliseconds: 200),
-                      width: 40,
-                      height: 40,
-                      decoration: const BoxDecoration(
-                        color: SnowColors.surfaceLight,
-                        shape: BoxShape.circle,
-                      ),
-                      child: const Icon(
-                        Icons.mic_rounded,
-                        size: 20,
-                        color: SnowColors.textTertiary,
-                      ),
-                    ),
-                  )
-                else
-                  AnimatedContainer(
-                    duration: const Duration(milliseconds: 200),
-                    width: 40,
-                    height: 40,
-                    decoration: const BoxDecoration(
-                      color: SnowColors.surfaceLight,
-                      shape: BoxShape.circle,
-                    ),
-                    child: const Icon(
-                      Icons.send_rounded,
-                      size: 20,
-                      color: SnowColors.textTertiary,
-                    ),
-                  ),
               ],
             ),
           ),

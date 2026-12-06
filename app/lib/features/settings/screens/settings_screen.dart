@@ -3,7 +3,10 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-03-29
-/// @lastUpdated 2026-11-29 (Notifications: "Notification Content" — name and message / name only /
+/// @lastUpdated 2026-12-01 (the reset ends the device's session on the server first — POST /auth/logout, SC-45;
+///              the "Push Notifications" switch is gone — D2; the privacy switches are persisted —
+///              SC-44 §3.1; the link preview line says previews are made when sending — SC-39).
+///              Earlier 2026-11-29 (Notifications: "Notification Content" — name and message / name only /
 ///              nothing (A-16); reset also deletes share copies (SC-22)). Earlier 2026-11-27 (wallet removed: no Wallet section — network tile, Hidden Accounts — and
 ///              the reset warning no longer names wallet data; no AppConfig). Earlier 2026-11-23 (Privacy: "Show caller name on calls" — whether the system call
 ///              screens show the name this phone knows for the other party; default on).
@@ -36,6 +39,7 @@ import '../../../shared/constants/sizes.dart';
 import '../../../shared/widgets/snow_avatar.dart';
 import '../../../shared/widgets/snow_id_display.dart';
 import '../../../app/providers.dart';
+import '../../../core/network/api_endpoints.dart';
 import '../../../core/group_v2/gv2_trusted_keys.dart' show gv2GroupsAvailable;
 import '../../../app/restart_widget.dart';
 import '../../../utils/version.dart';
@@ -138,7 +142,8 @@ class SettingsScreen extends ConsumerWidget {
           _buildSwitchTile(
             icon: Icons.link_rounded,
             title: 'Link Previews',
-            subtitle: 'Generate previews for URLs',
+            subtitle: 'Make a preview of a link when you send it. '
+                'Previews you receive are never fetched by this phone.',
             value: settings.linkPreviews,
             onChanged: (v) =>
                 ref.read(settingsProvider.notifier).setLinkPreviews(v),
@@ -171,14 +176,8 @@ class SettingsScreen extends ConsumerWidget {
 
           // Notifications
           _buildSectionHeader('Notifications'),
-          _buildSwitchTile(
-            icon: Icons.notifications_rounded,
-            title: 'Push Notifications',
-            subtitle: 'Receive notifications for new messages',
-            value: settings.notificationsEnabled,
-            onChanged: (v) =>
-                ref.read(settingsProvider.notifier).setNotifications(v),
-          ),
+          // No in-app "Push Notifications" switch (D2): it changed nothing.
+          // Notifications are turned off in the system settings.
           // A-16: how much a notification shows on the lock screen and in
           // the system's notification history.
           _buildNavTile(
@@ -864,6 +863,17 @@ class SettingsScreen extends ConsumerWidget {
   }
 
   Future<void> _performReset(BuildContext context, WidgetRef ref) async {
+    // 0. SC-45 §3.2: end this device's session on the server first — its
+    //    refresh state, access tokens and sockets end there too. Best effort
+    //    and short: after an account deletion there is no session left (401),
+    //    and offline the reset goes on regardless.
+    try {
+      await ref
+          .read(apiClientProvider)
+          .post<dynamic>(ApiEndpoints.authLogout)
+          .timeout(const Duration(seconds: 3));
+    } catch (_) {}
+
     // 1. Disconnect socket
     ref.read(socketManagerProvider).disconnect();
 

@@ -9,7 +9,9 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-11-13
-/// @lastUpdated 2026-11-21 (the cap on "cannot be read" places; outgoing(): the status of this account's message). Earlier 2026-11-20
+/// @lastUpdated 2026-12-01 (SC-39: a text's link preview travels as the fixed-size wire object, is stored without
+///              `pad` only when it passes the receiver's rules — otherwise the message is stored without it — and
+///              a sender's own metadata key of that name never survives). Earlier 2026-11-21 (the cap on "cannot be read" places; outgoing(): the status of this account's message). Earlier 2026-11-20
 ///
 /// @functions
 ///  - main(): the test groups below.
@@ -23,6 +25,7 @@ import 'package:drift/native.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:snowchat/core/group_v2/gv2_codec.dart';
 import 'package:snowchat/core/group_v2/gv2_messaging.dart';
+import 'package:snowchat/core/link_preview/link_preview.dart';
 import 'package:snowchat/core/messaging/gv2_message_sink.dart';
 import 'package:snowchat/core/storage/database.dart';
 import 'package:snowchat/core/storage/tables/gv2_tables.dart';
@@ -171,6 +174,43 @@ void main() {
   });
 
   group('a message', () {
+    test('SC-39: a link preview goes as the fixed-size object and is stored without pad; '
+        'one that fails the rules leaves the message without it', () async {
+      const url = 'https://example.com/a';
+      const text = 'look $url';
+      final payload = Gv2AppMessagePayload(text: text, linkPreview: LinkPreview(url: url, title: '\u{C81C}\u{BAA9}'));
+      final wire = jsonDecode(utf8.decode(payload.encode()))[linkPreviewWireKey];
+      expect(utf8.encode(jsonEncode(wire)).length, linkPreviewWireBytes);
+      expect(Gv2AppMessagePayload.tryDecode(payload.encode())!.linkPreview!.title, '\u{C81C}\u{BAA9}');
+
+      final ok = incoming(jsonDecode(utf8.decode(payload.encode())) as Map<String, Object?>);
+      await sink.message(ok);
+      final okRow = (await db.messageDao.getMessageById(ok.localMessageId))!;
+      expect(jsonDecode(okRow.metadata!), {
+        linkPreviewMetadataKey: {'url': url, 'title': '\u{C81C}\u{BAA9}'},
+      });
+
+      final httpUrl = incoming({
+        'text': 'look http://example.com/a',
+        'type': 'text',
+        linkPreviewWireKey: {'url': 'http://example.com/a', 'title': 'T', 'pad': 'AAAA'},
+      });
+      await sink.message(httpUrl);
+      final httpRow = (await db.messageDao.getMessageById(httpUrl.localMessageId))!;
+      expect(httpRow.plaintext, 'look http://example.com/a');
+      expect(httpRow.metadata, isNull);
+
+      final smuggled = incoming({
+        'text': 'no link',
+        'type': 'text',
+        'metadata': {linkPreviewMetadataKey: {'url': 'https://evil.example/', 'title': 'Bank'}},
+      });
+      await sink.message(smuggled);
+      final smuggledRow = (await db.messageDao.getMessageById(smuggled.localMessageId))!;
+      expect(smuggledRow.plaintext, 'no link');
+      expect(smuggledRow.metadata, isNull);
+    });
+
     test(
       'becomes a message row, creates the conversation and updates it',
       () async {

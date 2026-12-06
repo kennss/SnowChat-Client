@@ -5,14 +5,17 @@
 ///              letters-and-digits code in a text field), checks it ONCE when
 ///              submitted, shows the wait after too many wrong entries
 ///              (PasscodeStore, kept on disk), and offers Face ID / Touch ID /
-///              fingerprint first when the user turned it on. PinLoginScreen is
-///              the cold-start route (/pin-login); the same view is the
-///              overlay of AppLockGate when the app comes back from the
-///              background.
+///              fingerprint first when the user turned it on. It is the lock
+///              screen of AppLockGate — the only lock, the cold start included
+///              (SC-37).
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-03-30
-/// @lastUpdated 2026-11-22 (PasscodeLockView: the input follows the passcode kind; checked once on
+/// @lastUpdated 2026-12-01 (SC-37: no PinLoginScreen route — the view is AppLockGate's only; a
+///              passcode store that cannot be read is said so, and read again on every resume;
+///              biometrics are not tried by themselves while the app is over the keyguard for a call
+///              (the system prompt would cover the call screen) — a button offers them).
+///              Earlier 2026-11-22 (PasscodeLockView: the input follows the passcode kind; checked once on
 ///              submit — it was checked on every digit from the 4th, which showed the PIN length
 ///              and dropped digits typed during a check; waits kept on disk with growing steps;
 ///              biometric unlock when enabled; shared by /pin-login and the auto-lock overlay).
@@ -23,8 +26,8 @@
 ///              2026-04-26 (header English translation)
 ///
 /// @functions
-///  - PinLoginScreen: the cold-start lock route
 ///  - PasscodeLockView: the lock UI (onUnlocked / onForgot)
+///  - _PasscodeLockViewState._load(): read the kind, the wait and the biometric choice (again on resume)
 ///  - _PasscodeLockViewState._submit(): check the entry once
 ///  - _PasscodeLockViewState._tryBiometric(): biometric unlock when enabled
 library;
@@ -33,28 +36,12 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:go_router/go_router.dart';
 import 'package:local_auth/local_auth.dart';
 
 import '../../../app/providers.dart';
+import '../../../core/security/app_lock.dart';
 import '../../../core/security/passcode.dart';
 import '../../../shared/constants/colors.dart';
-
-/// The cold-start lock route (/pin-login).
-class PinLoginScreen extends ConsumerWidget {
-  const PinLoginScreen({super.key});
-
-  @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    return PasscodeLockView(
-      onUnlocked: () {
-        ref.read(isLockedProvider.notifier).state = false;
-        context.go('/chat');
-      },
-      onForgot: () => context.go('/pin-reset'),
-    );
-  }
-}
 
 /// Asks for the app passcode. [onUnlocked] runs once it was right (or the
 /// biometric check passed); [onForgot] on "Forgot passcode?".
@@ -76,8 +63,18 @@ class PasscodeLockView extends ConsumerStatefulWidget {
   ConsumerState<PasscodeLockView> createState() => _PasscodeLockViewState();
 }
 
-class _PasscodeLockViewState extends ConsumerState<PasscodeLockView> {
+class _PasscodeLockViewState extends ConsumerState<PasscodeLockView>
+    with WidgetsBindingObserver {
   PasscodeKind? _kind;
+
+  /// The passcode store could not be read (iOS before the first unlock).
+  bool _unreadable = false;
+
+  /// The user turned on biometric unlock (stored value).
+  bool _biometricEnabled = false;
+
+  /// Biometrics were offered by themselves once already.
+  bool _biometricAutoTried = false;
   String _entry = '';
   final _textController = TextEditingController();
   bool _checking = false;
@@ -88,11 +85,20 @@ class _PasscodeLockViewState extends ConsumerState<PasscodeLockView> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     unawaited(_load());
   }
 
   @override
+  void didChangeAppLifecycleState(AppLifecycleState lifecycle) {
+    // initState read it once; the store may have been unreadable then, and
+    // a wait may have changed while the app was away.
+    if (lifecycle == AppLifecycleState.resumed) unawaited(_load());
+  }
+
+  @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _waitTimer?.cancel();
     _textController.dispose();
     super.dispose();
@@ -100,14 +106,34 @@ class _PasscodeLockViewState extends ConsumerState<PasscodeLockView> {
 
   Future<void> _load() async {
     final store = ref.read(passcodeStoreProvider);
-    final kind = await store.kind();
-    final wait = await store.lockedFor();
+    final PasscodeKind? kind;
+    final Duration wait;
+    final bool biometric;
+    try {
+      kind = await store.kind();
+      wait = await store.lockedFor();
+      // The stored value, not the settings state: at a cold start the lock
+      // screen can come up before SettingsNotifier has loaded it.
+      biometric = await ref.read(secureStorageProvider).getBiometricLock();
+    } catch (e) {
+      debugPrint('[Lock] passcode store unreadable: ${e.runtimeType}');
+      if (mounted) setState(() => _unreadable = true);
+      return;
+    }
     if (!mounted) return;
-    setState(() => _kind = kind ?? PasscodeKind.numeric);
+    setState(() {
+      _unreadable = false;
+      _kind = kind ?? PasscodeKind.numeric;
+      _biometricEnabled = biometric;
+    });
     if (wait > Duration.zero) _startWait(wait);
-    // The stored value, not the settings state: at a cold start the lock
-    // screen can come up before SettingsNotifier has loaded it.
-    if (await ref.read(secureStorageProvider).getBiometricLock() && mounted) {
+    // Offered by itself once — not while the app is over the keyguard for a
+    // call: the system prompt would come up over the call screen. The
+    // button below offers it there.
+    if (biometric &&
+        !_biometricAutoTried &&
+        !ref.read(appLockProvider).keyguardOverlay) {
+      _biometricAutoTried = true;
       unawaited(_tryBiometric());
     }
   }
@@ -237,7 +263,20 @@ class _PasscodeLockViewState extends ConsumerState<PasscodeLockView> {
                       ),
                     ),
                     const SizedBox(height: 32),
-                    if (kind == null)
+                    if (_unreadable)
+                      const Padding(
+                        padding: EdgeInsets.symmetric(horizontal: 32),
+                        child: Text(
+                          'The passcode cannot be read until this device is '
+                          'unlocked. Unlock the device and come back.',
+                          textAlign: TextAlign.center,
+                          style: TextStyle(
+                            color: SnowColors.textTertiary,
+                            fontSize: 14,
+                          ),
+                        ),
+                      )
+                    else if (kind == null)
                       const SizedBox(height: 14)
                     else if (kind == PasscodeKind.alphanumeric)
                       _textEntry()
@@ -258,6 +297,18 @@ class _PasscodeLockViewState extends ConsumerState<PasscodeLockView> {
                     if (kind != null && kind != PasscodeKind.alphanumeric)
                       _keypad(kind),
                     const SizedBox(height: 8),
+                    if (_biometricEnabled && !_unreadable)
+                      TextButton.icon(
+                        onPressed: _blocked
+                            ? null
+                            : () => unawaited(_tryBiometric()),
+                        icon: const Icon(Icons.fingerprint_rounded,
+                            color: SnowColors.primary),
+                        label: const Text(
+                          'Use biometrics',
+                          style: TextStyle(color: SnowColors.primary),
+                        ),
+                      ),
                     TextButton(
                       onPressed: widget.onForgot,
                       child: const Text(

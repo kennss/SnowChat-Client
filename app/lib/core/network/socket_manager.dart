@@ -3,7 +3,8 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-03-29
-/// @lastUpdated 2026-11-30 (minimum-build gate: the handshake carries auth.build; a CLIENT_UPGRADE_REQUIRED connect error is recorded for the update screen and the socket stays down — no refresh, no reconnect). Earlier 2026-11-29 (W-14: the call signal ack is {accepted: true} or an error — doc
+/// @lastUpdated 2026-12-01 (comments translated to English; SC-41: the AI task relay streams, listeners and senders are gone; SC-45 §3.2: a SESSION_REVOKED handshake refusal forces one refresh of the refused token
+///              (ensureFreshToken(rejectedAccess:)); SC-08: no token prefix in the connect log). Earlier 2026-11-30 (no force_prekey_upload listener or onForcePrekeyUpload stream — the server no longer sends it: it hands out only bound devices, and the prekey-count self-check repairs a missing key). Earlier 2026-11-30 (minimum-build gate: the handshake carries auth.build; a CLIENT_UPGRADE_REQUIRED connect error is recorded for the update screen and the socket stays down — no refresh, no reconnect). Earlier 2026-11-29 (W-14: the call signal ack is {accepted: true} or an error — doc
 ///              only). Earlier 2026-11-29 (A-15: no message_status listener or onMessageStatus stream — the server
 ///              sends no status events any more ("delivered" is the peer device's sealed receipt);
 ///              sendSealedMessage sends no clientMessageId — nothing echoes it back). Earlier
@@ -81,7 +82,12 @@ class SocketManager with WidgetsBindingObserver {
   /// reconnecting. Routes through `tokenManager.ensureFresh()` so the
   /// 100-concurrent caller mutex covers HTTP + Socket simultaneously.
   /// Returns null if refresh failed (caller falls through to disconnected).
-  Future<String?> Function()? ensureFreshToken;
+  /// [rejectedAccess]: the token the server just refused at the handshake —
+  /// TokenManager forces one refresh for it (SC-45 §3.2).
+  Future<String?> Function({String? rejectedAccess})? ensureFreshToken;
+
+  /// The access token of the last handshake (what a refusal refers to).
+  String? _handshakeToken;
 
   io.Socket? _socket;
   bool _isConnected = false;
@@ -105,17 +111,10 @@ class SocketManager with WidgetsBindingObserver {
   final _prekeysLowController = StreamController<void>.broadcast();
   // Vuln 2 Stage B: server-side fetch noticed our device is missing
   // identityKeyEd25519 → asks us to re-run uploadPreKeys with the verify key.
-  final _forcePrekeyUploadController = StreamController<Map<String, dynamic>>.broadcast();
 
   // Phase 8.2 VoIP — Sealed Sender opaque signaling relay (§24.2)
   // Server has no idea about the envelope contents. Client unseals and dispatches by inner event type.
   final _sealedCallSignalingController =
-      StreamController<Map<String, dynamic>>.broadcast();
-
-  // Phase 3: AI Desktop Task relay
-  final _aiTaskResponseController =
-      StreamController<Map<String, dynamic>>.broadcast();
-  final _aiTaskStatusController =
       StreamController<Map<String, dynamic>>.broadcast();
 
   /// Phase 6: Single source of truth for all incoming message envelopes.
@@ -156,12 +155,6 @@ class SocketManager with WidgetsBindingObserver {
 
   Stream<Map<String, dynamic>> get onTyping => _typingController.stream;
 
-  // Phase 3: AI Desktop Task
-  Stream<Map<String, dynamic>> get onAiTaskResponse =>
-      _aiTaskResponseController.stream;
-  Stream<Map<String, dynamic>> get onAiTaskStatus =>
-      _aiTaskStatusController.stream;
-
   final _channelMemberJoinedController =
       StreamController<Map<String, dynamic>>.broadcast();
   Stream<Map<String, dynamic>> get onChannelMemberJoined =>
@@ -200,12 +193,6 @@ class SocketManager with WidgetsBindingObserver {
   Stream<bool> get onConnectionChange => _connectionController.stream;
   Stream<void> get onPrekeysLow => _prekeysLowController.stream;
 
-  /// Vuln 2 Stage B: server asks us to re-upload our prekeys because the
-  /// device row is missing identityKeyEd25519 (legacy registration before
-  /// Phase 5). Payload: { reason: 'missing_ed25519' }.
-  Stream<Map<String, dynamic>> get onForcePrekeyUpload =>
-      _forcePrekeyUploadController.stream;
-
   StreamSubscription<List<ConnectivityResult>>? _connectivitySub;
 
   SocketManager({this.tokenProvider, this.ensureFreshToken}) {
@@ -238,30 +225,30 @@ class SocketManager with WidgetsBindingObserver {
     final token = tokenProvider?.call();
 
     // [Phase 8.2 §8-B fix — app_state presence emit]
-    // iPhone 의 fg→bg 30s 내 incoming 수신 불가 (매트릭스 #4) 의 정공법.
-    // server `wantPush = isOffline` 이 socket presence 기반인데, iOS 가
-    // background 진입해도 socket 즉시 안 죽음 (~10-30s grace) → server 가
-    // "online" 으로 판단 → push 안 보냄 → socket emit 가도 background app
-    // deliver 못 함 → invite 사라짐.
+    // The proper fix for iPhone not receiving incoming within 30s of fg→bg (matrix #4).
+    // Server `wantPush = isOffline` is based on socket presence, but when iOS
+    // enters background the socket does not die at once (~10-30s grace) → server
+    // judges it "online" → sends no push → even if the socket emit goes out, the background app
+    // can't deliver it → the invite vanishes.
     //
-    // 해법: client 가 background 진입 시 server 에 명시 알림. server 는
-    // userAppState 에 'background' 기록 → wantPush 조건에 포함. iOS 의 ~5s
-    // grace window 안에 emit 가 deliver 되어 server 가 정확한 state 인식.
+    // Solution: the client explicitly notifies the server on entering background. The server
+    // records 'background' in userAppState → included in the wantPush condition. The emit is
+    // delivered within iOS's ~5s grace window, so the server knows the exact state.
     //
-    // foreground 복귀 시도 emit — server 가 reset 해서 next call 정상.
+    // Emit on returning to foreground too — the server resets it so the next call is normal.
     //
     // AppLifecycleState.paused = iOS applicationDidEnterBackground / Android onStop
-    // AppLifecycleState.inactive = iOS willResignActive (전화 / 알림 등 transient)
-    // AppLifecycleState.resumed = foreground 복귀
+    // AppLifecycleState.inactive = iOS willResignActive (transient: phone call / notification etc.)
+    // AppLifecycleState.resumed = back to foreground
     //
-    // v206 (2026-05-03): iOS 의 paused emit 가 BG transition window 에서 socket
-    // I/O freeze 로 손실되는 race 를 좁히기 위해 inactive 에서도 background
-    // emit. inactive 는 transient (control center / notification banner) 에서도
-    // 발화하지만 server 의 userAppState 는 idempotent map 이고, 이후 paused
-    // 안 오고 resumed 가 오면 정상 복귀 emit 가 덮어쓰므로 부작용 없음.
-    // server 측 v206 의 iOS-always-push 와 짝 — 서버가 이미 iOS 는 항상
-    // PushKit 발사하므로 이 emit 는 Android 의 BG-aware push 정확도 + iOS 의
-    // 보조 신호 역할.
+    // v206 (2026-05-03): to narrow the race where iOS's paused emit is lost to the socket
+    // I/O freeze in the BG transition window, emit background on inactive too.
+    // inactive also fires on transients (control center / notification banner),
+    // but the server's userAppState is an idempotent map, and if paused never
+    // comes and resumed comes, the normal return emit overwrites it, so no side effects.
+    // Paired with the server-side v206 iOS-always-push — the server already always
+    // fires PushKit for iOS, so this emit serves Android's BG-aware push accuracy + as an
+    // auxiliary signal for iOS.
     if (_isConnected && _socket != null && token != null) {
       if (state == AppLifecycleState.paused ||
           state == AppLifecycleState.inactive) {
@@ -306,7 +293,7 @@ class SocketManager with WidgetsBindingObserver {
   /// Connect to the Socket.IO server with JWT authentication.
   ///
   /// Phase 11 spec (`Documentation/Dev-plan2/Phase11-JWT-Token-Permanent-Solution.md` §4.3):
-  /// "connect() 전 await tokenManager.ensureFresh()". The original cut over
+  /// "await tokenManager.ensureFresh() before connect()". The original cut over
   /// only wired the reactive onConnectError branch — connect() entry kept
   /// reading the cached snapshot synchronously, so a stale access JWT (idle
   /// 65min past 1h TTL) would launch the handshake, get rejected, and rely
@@ -372,7 +359,9 @@ class SocketManager with WidgetsBindingObserver {
       final build = await getAppBuildNumber();
       if (_disposed) return;
       final socketUrl = ApiEndpoints.getSocketUrl();
-      debugPrint('[SocketManager] Connecting to $socketUrl (token prefix=${freshToken.length > 8 ? freshToken.substring(0, 8) : freshToken})');
+      // SC-08: no part of the token in a log line.
+      debugPrint('[SocketManager] Connecting');
+      _handshakeToken = freshToken;
 
       _socket = io.io(
         socketUrl,
@@ -454,7 +443,11 @@ class SocketManager with WidgetsBindingObserver {
         return;
       }
       final msg = error?.toString().toLowerCase() ?? '';
-      final looksExpired = msg.contains('jwt') ||
+      // SC-45 §3.2: the session behind this token ended (logout, reuse,
+      // eviction, account deletion) — refresh once; if that fails too, the
+      // TokenManager signs in again.
+      final looksExpired = msg.contains('session_revoked') ||
+          msg.contains('jwt') ||
           msg.contains('expired') ||
           msg.contains('auth') ||
           msg.contains('token') ||
@@ -466,7 +459,7 @@ class SocketManager with WidgetsBindingObserver {
         try { _socket?.disconnect(); } catch (_) {}
         () async {
           try {
-            final newToken = await ensureFreshToken!();
+            final newToken = await ensureFreshToken!(rejectedAccess: _handshakeToken);
             if (_disposed) return;
             if (newToken == null) {
               // TokenManager already emitted expiredHard event so the
@@ -552,19 +545,6 @@ class SocketManager with WidgetsBindingObserver {
       _prekeysLowController.add(null);
     });
 
-    // Vuln 2 Stage B: server requests immediate prekey re-upload because
-    // identityKeyEd25519 is NULL on at least one of our devices. Listener
-    // (in app startup wiring) calls SignalSessionManager.uploadPreKeys();
-    // the in-flight guard there merges duplicate triggers.
-    socket.on('force_prekey_upload', (data) {
-      debugPrint('[SocketManager] force_prekey_upload received: $data');
-      if (data is Map) {
-        _forcePrekeyUploadController.add(Map<String, dynamic>.from(data));
-      } else {
-        _forcePrekeyUploadController.add(const {'reason': 'unknown'});
-      }
-    });
-
     // Community member joined — refresh the community's member list
     socket.on('channel_member_joined', (data) {
       debugPrint('[SocketManager] channel_member_joined received');
@@ -621,20 +601,6 @@ class SocketManager with WidgetsBindingObserver {
       }
     });
 
-    // Phase 3: AI Desktop Task relay
-    socket.on('ai_task_response', (data) {
-      debugPrint('[SocketManager] ai_task_response received');
-      if (data is Map) {
-        _aiTaskResponseController.add(Map<String, dynamic>.from(data));
-      }
-    });
-
-    socket.on('ai_task_status', (data) {
-      debugPrint('[SocketManager] ai_task_status received');
-      if (data is Map) {
-        _aiTaskStatusController.add(Map<String, dynamic>.from(data));
-      }
-    });
   }
 
   /// Disconnect from the server.
@@ -769,37 +735,6 @@ class SocketManager with WidgetsBindingObserver {
     _socket!.emit(event, data);
   }
 
-  // ── Phase 3: AI Desktop Task ──
-
-  /// Send an AI task request to desktop via server relay.
-  void sendAiTaskRequest({
-    required String taskId,
-    required String targetDeviceId,
-    required String ciphertext,
-    Function(dynamic)? onAck,
-  }) {
-    if (!_isReadyToSend()) {
-      debugPrint('[SocketManager] Cannot send AI task: not connected');
-      return;
-    }
-    final data = {
-      'taskId': taskId,
-      'targetDeviceId': targetDeviceId,
-      'ciphertext': ciphertext,
-    };
-    _socket!.emit('ai_task_request', data);
-  }
-
-  /// Acknowledge receipt of AI task response.
-  void ackAiTask(String taskId) {
-    emit('ai_task_ack', {'taskId': taskId});
-  }
-
-  /// Cancel an AI task.
-  void cancelAiTask(String taskId) {
-    emit('ai_task_cancel', {'taskId': taskId});
-  }
-
   /// Clean up resources.
   void dispose() {
     _disposed = true;
@@ -814,11 +749,8 @@ class SocketManager with WidgetsBindingObserver {
     _typingController.close();
     _connectionController.close();
     _prekeysLowController.close();
-    _forcePrekeyUploadController.close();
     _channelOwnerChangedController.close();
     _channelDeletedController.close();
-    _aiTaskResponseController.close();
-    _aiTaskStatusController.close();
     _sealedCallSignalingController.close();
   }
 

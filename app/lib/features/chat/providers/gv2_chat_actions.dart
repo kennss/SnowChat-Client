@@ -8,7 +8,9 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-11-20
-/// @lastUpdated 2026-11-21 (P5.6: forgetGroup() — removing the chat of a group this account left erases the group; P5.6: leaving with one's messages unsends nothing unless the leave can follow (checkLeave first), and takes back what did not go out). Earlier 2026-11-20
+/// @lastUpdated 2026-12-01 (SC-39 §2.1: send() takes the link preview built while the message was written; it
+///              goes with the payload when the payload still fits gv2MaxMessagePayload with it — otherwise it is left
+///              out, never the message — and the own row keeps it in its metadata). Earlier 2026-11-21 (P5.6: forgetGroup() — removing the chat of a group this account left erases the group; P5.6: leaving with one's messages unsends nothing unless the leave can follow (checkLeave first), and takes back what did not go out). Earlier 2026-11-20
 ///
 /// @functions
 ///  - Gv2ChatActions.send(): queue a text, file or voice message
@@ -49,6 +51,7 @@ import '../../../core/group_v2/gv2_groups.dart'
 import '../../../core/group_v2/gv2_messaging.dart';
 import '../../../core/group_v2/gv2_runtime.dart';
 import '../../../core/group_v2/gv2_store.dart';
+import '../../../core/link_preview/link_preview.dart';
 import '../../../core/messaging/gv2_message_sink.dart';
 import '../../../core/storage/daos/attachment_dao.dart';
 import '../../../core/storage/daos/message_dao.dart';
@@ -105,6 +108,9 @@ class Gv2ChatActions {
   /// [attachment] builds the row of the message's local file, given the id
   /// the message is stored under. Returns that id.
   ///
+  /// [linkPreview] (a text message): the preview built while it was written
+  /// (SC-39); left out when the payload would not fit with it.
+  ///
   /// Throws [Gv2NotSendable] when this account cannot write in the group
   /// (not in it, the group frozen, or no runtime), [ArgumentError] when the
   /// payload is too long.
@@ -117,10 +123,11 @@ class Gv2ChatActions {
     String? replyToId,
     String? replyToPreview,
     String? replyToSenderId,
+    LinkPreview? linkPreview,
     LocalAttachmentsCompanion Function(String messageId)? attachment,
   }) async {
     final ttl = ttlSeconds ?? 0;
-    final payload = Gv2AppMessagePayload(
+    Gv2AppMessagePayload payloadWith(LinkPreview? link) => Gv2AppMessagePayload(
       text: text,
       type: type,
       metadata: metadata,
@@ -128,10 +135,19 @@ class Gv2ChatActions {
       replyToId: replyToId,
       replyToPreview: replyToPreview,
       replyToSenderId: replyToSenderId,
+      linkPreview: link,
     );
+    var payload = payloadWith(type == 'text' ? linkPreview : null);
+    var encoded = payload.encode();
+    // SC-39 §2.1-4: a preview that does not fit leaves; the message stays.
+    if (payload.linkPreview != null && encoded.length > gv2MaxMessagePayload) {
+      payload = payloadWith(null);
+      encoded = payload.encode();
+    }
+    final link = payload.linkPreview;
     final queued = await _ready.messaging.send(
       groupId,
-      Gv2MessageContent(payload.encode()),
+      Gv2MessageContent(encoded),
       expiresInSeconds: ttl,
       alsoWrite: (q) async {
         final dateSent = await _messages.freeDateSent(
@@ -151,7 +167,7 @@ class Gv2ChatActions {
             type: Value(type),
             metadata: Value(
               jsonEncode({
-                ...?metadata,
+                ...?withLinkPreview(metadata, link),
                 gv2OwnMessageIdKey: gv2Hex(q.messageId),
               }),
             ),

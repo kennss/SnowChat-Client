@@ -15,7 +15,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-11-22
-/// @lastUpdated 2026-11-22 (fetch backoff, clock skew, invalidateOwn, forgetAnnounced, the answer)
+/// @lastUpdated 2026-12-01 (Hangul test data written as escapes). Earlier 2026-11-22 (fetch backoff, clock skew, invalidateOwn, forgetAnnounced, the answer)
 ///
 /// @functions
 ///  - main(): the cases above
@@ -62,9 +62,9 @@ void main() {
 
   group('parse and verify', () {
     test('a good certificate', () {
-      final c = cert(_alice, 'Alice 앨리스', now - 1000);
+      final c = cert(_alice, 'Alice \u{C568}\u{B9AC}\u{C2A4}', now - 1000); // "Alice" + "Alice" in Hangul
       expect(c.snowId, _alice);
-      expect(c.name, 'Alice 앨리스');
+      expect(c.name, 'Alice \u{C568}\u{B9AC}\u{C2A4}'); // "Alice" + "Alice" in Hangul
       expect(c.issuedAtMs, now - 1000);
       expect(rejected(c), isNull);
       // The base64 round trip is what travels in messages.

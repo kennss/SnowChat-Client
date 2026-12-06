@@ -1,0 +1,408 @@
+/// @file        app_lock_gate_test.dart
+/// @description SC-37 widget tests of the single app lock and what hangs on
+///              it: the first frame of a start with a passcode is locked;
+///              notification / banner / link navigation queued under the lock
+///              stays queued and opens after the unlock (the last one wins);
+///              the end of the keyguard overlay drains the queue; onboarding
+///              and passcode setup hold it; no banner under the lock; a
+///              conversation counts as seen only when it is uncovered (popups
+///              do not cover it, a page route does), the app is resumed and
+///              the lock is open — and it is marked read again when the
+///              covering route is popped; a link delivered twice opens once;
+///              the BFU waiting screen asks for a new start on resume and on
+///              the protected-data event, and on nothing else.
+/// @author      Kennt Kim
+/// @company     Calida Lab
+/// @created     2026-12-01
+/// @lastUpdated 2026-12-01 (the CallService fake has an empty unboundEnds — SC-36)
+///
+/// @functions
+///  - _Harness: a ProviderContainer + router + AppLockGate around a small route table
+///  - _ViewingProbe: a chat stand-in that registers its route like ChatScreen does
+///  - main(): the cases
+
+import 'dart:async';
+
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:go_router/go_router.dart';
+import 'package:snowchat/app/app_lock_gate.dart';
+import 'package:snowchat/app/deeplink_handler.dart';
+import 'package:snowchat/app/pending_navigation.dart';
+import 'package:snowchat/app/providers.dart';
+import 'package:snowchat/app/router.dart';
+import 'package:snowchat/app/startup_waiting_screen.dart';
+import 'package:snowchat/app/viewing_route_observer.dart';
+import 'package:snowchat/core/call/call_service.dart';
+import 'package:snowchat/core/notifications/push_service.dart';
+import 'package:snowchat/core/security/app_lock.dart';
+import 'package:snowchat/core/security/passcode.dart';
+import 'package:snowchat/core/storage/daos/message_dao.dart';
+import 'package:snowchat/core/storage/database.dart';
+import 'package:snowchat/features/chat/providers/mark_read_helper.dart';
+import 'package:snowchat/shared/services/message_banner_service.dart';
+import 'package:snowchat/shared/widgets/message_banner.dart';
+
+import '../core/crypto/identity_test_support.dart';
+
+class _Storage extends InMemorySecureStorage {
+  @override
+  Future<String?> getPreferredLanguage() async => null;
+  @override
+  Future<bool> getCallAlwaysRelay() async => false;
+  @override
+  Future<bool> getCallRequirePin() async => false;
+  @override
+  Future<bool> getCallShowCallerName() async => true;
+  @override
+  Future<bool> getBiometricLock() async => false;
+  @override
+  Future<int?> getAutoLockSeconds() async => null;
+  @override
+  Future<String?> getDisplayName() async => 'x1alice';
+}
+
+/// Six digits, 123456; no KDF.
+class _Store extends PasscodeStore {
+  _Store() : super(InMemorySecureStorage());
+
+  @override
+  Future<bool> has() async => true;
+  @override
+  Future<PasscodeKind?> kind() async => PasscodeKind.numeric6;
+  @override
+  Future<Duration> lockedFor() async => Duration.zero;
+  @override
+  Future<PasscodeCheck> check(String entry) async => entry == '123456'
+      ? const PasscodeAccepted()
+      : const PasscodeRejected(wait: Duration.zero, attemptsLeft: 4);
+}
+
+class _NoCalls extends Fake implements CallService {
+  @override
+  Stream<CallServiceEvent> get events => const Stream.empty();
+  @override
+  Stream<CallSasEvent> get sasEvents => const Stream.empty();
+  @override
+  Stream<UnboundCallEnd> get unboundEnds => const Stream.empty();
+}
+
+class _Push extends Fake implements PushService {
+  int cleared = 0;
+  @override
+  void clearNotificationShade() => cleared++;
+}
+
+class _Dao extends Fake implements MessageDao {
+  int marks = 0;
+  @override
+  Future<List<LocalMessage>> markAsRead({
+    required String conversationId,
+    required int upToTimestamp,
+  }) async {
+    marks++;
+    return const [];
+  }
+}
+
+/// A chat stand-in: a MarkReadHelper with its route registered the way
+/// ChatScreen registers it.
+class _ViewingProbe extends StatefulWidget {
+  const _ViewingProbe(this.id, this.dao);
+  final String id;
+  final MessageDao dao;
+
+  @override
+  State<_ViewingProbe> createState() => _ViewingProbeState();
+}
+
+class _ViewingProbeState extends State<_ViewingProbe> with RouteAware {
+  late final MarkReadHelper helper;
+  ModalRoute<dynamic>? route;
+
+  @override
+  void initState() {
+    super.initState();
+    helper = MarkReadHelper(
+        conversationId: widget.id, messageDao: widget.dao, myId: 'me')
+      ..activate();
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final r = ModalRoute.of(context);
+    if (r != null && !identical(r, route)) {
+      route = r;
+      viewingRouteObserver.subscribe(this, r);
+      helper.attachRoute(() => viewingRouteObserver.isUncovered(r));
+    }
+  }
+
+  @override
+  void didPopNext() => helper.markIfViewing();
+
+  @override
+  void dispose() {
+    viewingRouteObserver.unsubscribe(this);
+    helper.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => Scaffold(body: Text('CHAT ${widget.id}'));
+}
+
+class _Harness {
+  _Harness._(this.container, this.router, this.push, this.dao);
+
+  final ProviderContainer container;
+  final GoRouter router;
+  final _Push push;
+  final _Dao dao;
+
+  static Future<_Harness> pump(
+    WidgetTester tester, {
+    bool hasPasscode = true,
+    bool onboarded = true,
+  }) async {
+    final push = _Push();
+    final dao = _Dao();
+    final router = GoRouter(
+      navigatorKey: rootNavigatorKey,
+      initialLocation: '/chat',
+      observers: [viewingRouteObserver],
+      routes: [
+        GoRoute(
+          path: '/chat',
+          builder: (_, _) => const Scaffold(body: Text('CHATS')),
+          routes: [
+            GoRoute(
+              path: ':id',
+              builder: (_, s) => _ViewingProbe(s.pathParameters['id']!, dao),
+            ),
+          ],
+        ),
+        GoRoute(
+            path: '/full',
+            builder: (_, _) => const Scaffold(body: Text('FULL SCREEN'))),
+        GoRoute(
+            path: '/friends',
+            builder: (_, _) => const Scaffold(body: Text('FRIENDS'))),
+      ],
+    );
+    final container = ProviderContainer(overrides: [
+      secureStorageProvider.overrideWithValue(_Storage()),
+      passcodeStoreProvider.overrideWithValue(_Store()),
+      pushServiceProvider.overrideWithValue(push),
+      routerProvider.overrideWithValue(router),
+      callProvider.overrideWith((ref) => CallNotifier(callService: _NoCalls())),
+    ]);
+    addTearDown(container.dispose);
+    container.read(isOnboardedProvider.notifier).state = onboarded;
+    container
+        .read(appLockProvider.notifier)
+        .decideAtStartup(hasPasscode: hasPasscode);
+    container.read(pendingNavigationProvider);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pumpWidget(UncontrolledProviderScope(
+      container: container,
+      child: MaterialApp.router(
+        routerConfig: router,
+        builder: (_, child) => AppLockGate(child: child ?? const SizedBox()),
+      ),
+    ));
+    await tester.pump();
+    return _Harness._(container, router, push, dao);
+  }
+
+  AppLockController get lock => container.read(appLockProvider.notifier);
+  PendingNavigation get queue => container.read(pendingNavigationProvider);
+  String get location => router.routerDelegate.currentConfiguration.uri.path;
+
+  Future<void> typePasscode(WidgetTester tester) async {
+    await tester.pumpAndSettle(); // the lock screen reads the passcode kind
+    for (final d in '123456'.split('')) {
+      await tester.tap(find.text(d).last);
+      await tester.pump();
+    }
+    await tester.pumpAndSettle();
+  }
+}
+
+void main() {
+  testWidgets('a start with a passcode is locked from the first frame',
+      (tester) async {
+    final container = ProviderContainer(overrides: [
+      secureStorageProvider.overrideWithValue(_Storage()),
+      passcodeStoreProvider.overrideWithValue(_Store()),
+      callProvider.overrideWith((ref) => CallNotifier(callService: _NoCalls())),
+    ]);
+    addTearDown(container.dispose);
+    // Nothing decided yet: the controller starts locked.
+    await tester.pumpWidget(UncontrolledProviderScope(
+      container: container,
+      child: const MaterialApp(home: AppLockGate(child: Text('CHATS'))),
+    ));
+    expect(find.text('Enter your passcode'), findsOneWidget);
+    expect(find.text('CHATS').hitTestable(), findsNothing);
+  });
+
+  testWidgets('navigation queued under the lock opens after the unlock '
+      '(the last one wins, with its own mode)', (tester) async {
+    final h = await _Harness.pump(tester);
+    expect(find.text('Enter your passcode'), findsOneWidget);
+
+    PendingNavigation.submitExternal(const PendingNavItem(
+        path: '/friends', mode: PendingNavMode.go)); // a notification tap
+    PendingNavigation.submitExternal(const PendingNavItem(
+        path: '/chat/abc', mode: PendingNavMode.push)); // a banner tap
+    await tester.pumpAndSettle();
+    expect(h.location, '/chat');
+    expect(find.text('Enter your passcode'), findsOneWidget);
+    expect(h.queue.pending?.path, '/chat/abc');
+
+    await h.typePasscode(tester);
+    expect(find.text('Enter your passcode'), findsNothing);
+    // Pushed (the banner's mode) over the chat list.
+    expect(find.text('CHAT abc'), findsOneWidget);
+    expect(h.queue.pending, isNull);
+    // The notifications the lock let through are cleared on unlock.
+    expect(h.push.cleared, 1);
+  });
+
+  testWidgets('the end of the keyguard overlay drains the queue',
+      (tester) async {
+    final h = await _Harness.pump(tester);
+    await h.typePasscode(tester);
+    h.lock.setKeyguardOverlay(true); // a call over the locked keyguard
+    await tester.pump();
+    expect(find.text('Enter your passcode'), findsOneWidget);
+    await h.typePasscode(tester); // the passcode works over the keyguard
+    h.queue.submit(const PendingNavItem(path: '/friends', mode: PendingNavMode.go));
+    await tester.pumpAndSettle();
+    expect(h.location, '/chat', reason: 'still over the keyguard');
+    h.lock.setKeyguardOverlay(false); // the device was unlocked
+    await tester.pumpAndSettle();
+    expect(h.location, '/friends');
+  });
+
+  testWidgets('onboarding and passcode setup hold the queue', (tester) async {
+    final h = await _Harness.pump(tester, hasPasscode: false, onboarded: false);
+    h.queue.submit(const PendingNavItem(path: '/friends', mode: PendingNavMode.go));
+    await tester.pumpAndSettle();
+    expect(h.location, '/chat');
+    h.container.read(requiresPinSetupProvider.notifier).state = true;
+    h.container.read(isOnboardedProvider.notifier).state = true;
+    await tester.pumpAndSettle();
+    expect(h.location, '/chat', reason: 'passcode setup still pending');
+    h.container.read(requiresPinSetupProvider.notifier).state = false;
+    await tester.pumpAndSettle();
+    expect(h.location, '/friends');
+  });
+
+  testWidgets('no in-app banner under the lock', (tester) async {
+    final h = await _Harness.pump(tester);
+    const data = BannerMessageData(
+      conversationId: 'peer',
+      senderName: 'Bob',
+      preview: 'hello',
+      snowId: 'snow0000000000000000000000000000beef',
+    );
+    MessageBannerService.instance.maybeShow(data);
+    await tester.pump();
+    expect(find.byType(MessageBanner), findsNothing);
+
+    await h.typePasscode(tester);
+    MessageBannerService.instance.maybeShow(data);
+    await tester.pump();
+    expect(find.byType(MessageBanner), findsOneWidget);
+    await tester.pump(const Duration(seconds: 5)); // auto-dismiss
+    await tester.pumpAndSettle();
+  });
+
+  testWidgets('a chat counts as seen only uncovered, resumed and unlocked; '
+      'it is read again when the covering route is popped', (tester) async {
+    final h = await _Harness.pump(tester);
+    await h.typePasscode(tester);
+    h.router.push('/chat/c1');
+    await tester.pumpAndSettle();
+    expect(MarkReadHelper.isConversationActive('c1'), isTrue);
+
+    // Locked over it (back from the background).
+    h.lock.wentToBackground(delay: Duration.zero);
+    await tester.pump();
+    expect(MarkReadHelper.isConversationActive('c1'), isFalse);
+    await h.typePasscode(tester);
+    expect(MarkReadHelper.isConversationActive('c1'), isTrue);
+
+    // Not resumed.
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    expect(MarkReadHelper.isConversationActive('c1'), isFalse);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    expect(MarkReadHelper.isConversationActive('c1'), isTrue);
+
+    // A dialog or menu does not cover the chat.
+    final ctx = rootNavigatorKey.currentContext!;
+    unawaited(showDialog<void>(
+        context: ctx, builder: (_) => const AlertDialog(title: Text('menu'))));
+    await tester.pumpAndSettle();
+    expect(MarkReadHelper.isConversationActive('c1'), isTrue);
+    rootNavigatorKey.currentState!.pop();
+    await tester.pumpAndSettle();
+
+    // A page route (/call, the image viewer) does.
+    h.router.push('/full');
+    await tester.pumpAndSettle();
+    expect(MarkReadHelper.isConversationActive('c1'), isFalse);
+    final before = h.dao.marks;
+    h.router.pop();
+    await tester.pumpAndSettle();
+    expect(MarkReadHelper.isConversationActive('c1'), isTrue);
+    expect(h.dao.marks, greaterThan(before),
+        reason: 'what came while covered is read now (didPopNext)');
+
+    // Over the keyguard: never seen.
+    h.lock.setKeyguardOverlay(true);
+    await tester.pump();
+    expect(MarkReadHelper.isConversationActive('c1'), isFalse);
+  });
+
+  testWidgets('a link delivered again (launch link re-sent, a rebuild) opens '
+      'once', (tester) async {
+    final h = await _Harness.pump(tester);
+    final link = Uri.parse(
+        'snowchat://user/snow00000000000000000000000000000abc');
+    DeeplinkHandler.instance.handleForTest(link);
+    expect(h.queue.pending?.path, startsWith('/add-friend?id='));
+    h.queue.discard();
+    DeeplinkHandler.instance.handleForTest(link);
+    expect(h.queue.pending, isNull);
+  });
+
+  testWidgets('the waiting screen asks for a new start on resume and on the '
+      'protected-data event only', (tester) async {
+    final events = StreamController<bool>();
+    addTearDown(events.close);
+    var retries = 0;
+    await tester.pumpWidget(MaterialApp(
+      home: StartupWaitingScreen(
+        protectedDataAvailable: events.stream,
+        onRetry: () => retries++,
+      ),
+    ));
+    expect(find.textContaining('Unlock your device'), findsOneWidget);
+    expect(retries, 0);
+    events.add(false);
+    await tester.pump();
+    expect(retries, 0);
+    events.add(true);
+    await tester.pump();
+    expect(retries, 1);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pump();
+    expect(retries, 2);
+  });
+}

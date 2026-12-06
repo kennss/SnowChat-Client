@@ -5,7 +5,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-04-07
-/// @lastUpdated 2026-11-22 (no message_deleted handler: the server sends no such event any more — its
+/// @lastUpdated 2026-11-30 (no force_prekey_upload handling (Vuln 2 Stage B) — the server no longer sends it). Earlier 2026-11-22 (no message_deleted handler: the server sends no such event any more — its
 ///              unsend route is gone; a peer's delete-for-everyone is the sealed unsend control the
 ///              message queue applies — so the router takes no message / attachment DAO or ref).
 ///              Earlier 2026-11-22 (no RetryHandler: the server relays no retry requests any more — Part 3 E;
@@ -19,7 +19,6 @@
 ///  - _handleIncomingEnvelope(): Forward envelope to MessageQueue
 ///  - _handleConnectionChange(): Re-fetch pending messages on reconnect + prekey replenishment (P1-B)
 ///  - _handlePrekeysLow(): Server notified prekeys are depleted — trigger immediate replenishment (P1-B)
-///  - _handleForcePrekeyUpload(): Vuln 2 Stage B — server requests Ed25519 verify key re-upload
 
 import 'dart:async';
 
@@ -40,11 +39,6 @@ class GlobalMessageRouter {
   /// Phase 10 P1-B: Server emits `prekeys_low` when one-time prekeys are
   /// nearly exhausted. We listen here and trigger immediate replenishment.
   StreamSubscription<void>? _prekeysLowSub;
-
-  /// Vuln 2 Stage B: server emits `force_prekey_upload` when our device row
-  /// is missing identityKeyEd25519 (legacy registration before Phase 5).
-  /// Trigger uploadPreKeys() so the server gets the verify key.
-  StreamSubscription<Map<String, dynamic>>? _forcePrekeyUploadSub;
 
   bool _started = false;
 
@@ -67,10 +61,6 @@ class GlobalMessageRouter {
     // Phase 10 P1-B: Replenish prekeys when server signals low count.
     _prekeysLowSub = _socketManager.onPrekeysLow.listen((_) => _handlePrekeysLow());
 
-    // Vuln 2 Stage B: server requested Ed25519 re-upload (missing on a device).
-    _forcePrekeyUploadSub =
-        _socketManager.onForcePrekeyUpload.listen(_handleForcePrekeyUpload);
-
     debugPrint('[GlobalMessageRouter] started');
 
     // If we are already connected at startup, kick off an initial fetch.
@@ -84,11 +74,9 @@ class GlobalMessageRouter {
     _envelopeSub?.cancel();
     _connectionSub?.cancel();
     _prekeysLowSub?.cancel();
-    _forcePrekeyUploadSub?.cancel();
     _envelopeSub = null;
     _connectionSub = null;
     _prekeysLowSub = null;
-    _forcePrekeyUploadSub = null;
     _started = false;
   }
 
@@ -127,20 +115,6 @@ class GlobalMessageRouter {
     debugPrint('[GlobalMessageRouter] prekeys_low event — triggering replenishment');
     _sessionMgr.checkPreKeyCount().catchError((e) {
       debugPrint('[GlobalMessageRouter] prekey replenishment failed: $e');
-    });
-  }
-
-  /// Vuln 2 Stage B — server-side `KeyDistributionService.fetchPreKeyBundle`
-  /// found a device row missing identityKeyEd25519 and asked us to re-upload.
-  /// `uploadPreKeys()` is in-flight-guarded so duplicate emits collapse to a
-  /// single network roundtrip; safe to invoke unconditionally on every event.
-  void _handleForcePrekeyUpload(Map<String, dynamic> data) {
-    final reason = data['reason'] as String? ?? 'unknown';
-    debugPrint('[GlobalMessageRouter] force_prekey_upload received '
-        '(reason=$reason) — triggering uploadPreKeys');
-    _sessionMgr.uploadPreKeys().catchError((e) {
-      debugPrint('[GlobalMessageRouter] uploadPreKeys after '
-          'force_prekey_upload failed (will retry on socket reconnect): $e');
     });
   }
 }

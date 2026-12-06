@@ -10,7 +10,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-11-13
-/// @lastUpdated 2026-11-20 (the Sender Key manager is v4 only — the case of a v3 manager is gone
+/// @lastUpdated 2026-12-01 (Hangul test data written as escapes). Earlier 2026-11-20 (the Sender Key manager is v4 only — the case of a v3 manager is gone
 ///              with it)
 ///
 /// @functions
@@ -156,7 +156,7 @@ Map<String, dynamic> _buildVectors() {
   final signingSeed = _sha('sender signing seed');
   final signingPub = Uint8List.fromList(
       ed.SigningKey(seed: signingSeed).verifyKey.asTypedList);
-  const text = '눈이 온다 ❄ snow';
+  const text = '\u{B208}\u{C774} \u{C628}\u{B2E4} ❄ snow'; // Korean "it is snowing"
   final plaintext = _text(text);
   final messageNonce = _bytes('message nonce', 24);
   final contentNonce = _bytes('content nonce', 24);
@@ -820,14 +820,14 @@ void main() {
 
     test('a member reads what another member said', () {
       final stamp = alice.stamp();
-      final opened = open(alice.say('눈이 온다', stamp: stamp));
+      final opened = open(alice.say('\u{B208}\u{C774} \u{C628}\u{B2E4}', stamp: stamp)); // Korean "it is snowing"
 
       expect(opened.kind, gv2KindContent);
       expect(opened.stamp.senderSnowId, alice.person.snowId);
       expect(opened.stamp.senderDeviceId, _deviceA);
       expect(opened.stamp.messageId, stamp.messageId);
       expect(opened.stamp.revision, 3);
-      expect(bob.read(opened), '눈이 온다');
+      expect(bob.read(opened), '\u{B208}\u{C774} \u{C628}\u{B2E4}'); // Korean "it is snowing"
       expect(bob.read(open(alice.say('again'))), 'again');
     });
 

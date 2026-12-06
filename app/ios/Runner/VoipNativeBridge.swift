@@ -1,43 +1,37 @@
 //
 // @file        VoipNativeBridge.swift
-// @description MethodChannel `snowchat/voip_native` — bidirectional bridge
-//              between Dart and CallAcceptCoordinator.
+// @description MethodChannel `snowchat/voip_native` — the bridge between Dart
+//              and the native VoIP pieces (iOS).
 //
-//              Native → Dart (one-way invokeMethod from coordinator):
-//                "voipAcceptedEnvelopes": { nonce, envelopes }
+//              Native → Dart (invokeMethod):
+//                "audioSessionActivated"   : { sampleRate } — CallKit didActivate (backup path)
+//                "audioSessionDeactivated" : {}             — telemetry only
+//                "systemReset"             : {}             — CallKit providerDidReset
 //
 //              Dart → Native (incoming MethodCall):
-//                "setBaseUrl"   : { url }   — push resolved API base. Required
-//                                            before fetch can run.
-//                "drainPending" : {}        — request immediate drain of any
-//                                            queued envelopes (idempotent).
-//                "ack"          : { nonce } — Dart confirmed accept handed
-//                                            off to call_provider; coordinator
-//                                            removes nonce from pendingByNonce
-//                                            (already happened in drain, but
-//                                            keep for symmetry with future
-//                                            socket path).
-//
-//              Drain channel and inbound channel share the same name so
-//              VoipNativeBridge.attach is the single attach point —
-//              CallAcceptCoordinator.attachMessenger uses the SAME channel.
+//                "pushCallIds"                  : {} → { nonce: callId } — the call id each
+//                                                 PushKit window's push carried (SC-36),
+//                                                 "" when it carried none
+//                "replayLastActivationIfRecent" : {} — plugin replay of didActivate
+//                "replayLastAcceptIfRecent"     : {} — plugin replay of the CXAnswerCallAction
 //
 // @author      Kennt Kim
 // @company     Calida Lab
 // @created     2026-04-30
-// @lastUpdated 2026-05-02 (Phase 8.2 v2.2 — replay invocation forwarding:
-//              Dart MethodChannel → handle() → SwiftFlutterCallkitIncomingPlugin
-//              .replayLastActivationIfRecent / .replayLastAcceptIfRecent.
-//              Path A (EventChannel direct subscribe in CallService) was removed
-//              because EventChannel.receiveBroadcastStream() is single-subscriber
-//              at the native onListen layer — having two subscribers causes the
-//              second to overwrite the first sink, killing CallKitManager's
-//              event reception. Plugin events now reach Dart only through the
-//              plugin's own EventChannel listener (CallKitManager).
+// @lastUpdated 2026-12-01 (SC-48: the native accept fetch is gone — no setBaseUrl / drainPending /
+//              ack, no CallAcceptCoordinator messenger; SC-36: pushCallIds returns
+//              VoipPushBridge's in-memory nonce → call id map). Earlier 2026-05-02 (Phase 8.2 v2.2 —
+//              replay invocation forwarding: Dart MethodChannel → handle() →
+//              SwiftFlutterCallkitIncomingPlugin.replayLastActivationIfRecent /
+//              .replayLastAcceptIfRecent. Path A (EventChannel direct subscribe in CallService) was
+//              removed because EventChannel.receiveBroadcastStream() is single-subscriber at the
+//              native onListen layer — having two subscribers causes the second to overwrite the
+//              first sink, killing CallKitManager's event reception. Plugin events now reach Dart
+//              only through the plugin's own EventChannel listener (CallKitManager).)
 //
 // @functions
 //  - register(messenger): attach inbound handler
-//  - handle(call, result): dispatch setBaseUrl | drainPending | ack
+//  - handle(call, result): dispatch pushCallIds | replayLastActivationIfRecent | replayLastAcceptIfRecent
 //  - notifyAudioSessionActivated(sampleRate): native → Dart audio activate event
 //  - notifyAudioSessionDeactivated(): native → Dart audio deactivate event
 //  - notifySystemReset(): native → Dart CallKit providerDidReset cleanup signal
@@ -60,9 +54,6 @@ import flutter_callkit_incoming
             VoipNativeBridge.handle(call: call, result: result)
         }
         channel = ch
-        // Also hand the messenger to CallAcceptCoordinator so it can use the
-        // SAME channel for native→Dart drain.
-        CallAcceptCoordinator.attachMessenger(messenger)
     }
 
     // MARK: – Phase 8.2 v2.1 — Audio session CallKit delegation (path B)
@@ -100,29 +91,11 @@ import flutter_callkit_incoming
 
     private static func handle(call: FlutterMethodCall, result: @escaping FlutterResult) {
         switch call.method {
-        case "setBaseUrl":
-            guard let args = call.arguments as? [String: Any],
-                  let url = args["url"] as? String, !url.isEmpty else {
-                result(FlutterError(code: "BAD_ARG", message: "url missing", details: nil))
-                return
-            }
-            CallAcceptCoordinator.setBaseUrl(url)
-            result(nil)
-        case "drainPending":
-            // No-op — internal coordinator drains automatically on attach +
-            // on fetch completion. Provided so Dart can request a drain
-            // proactively after a hot-restart that lost the previous channel.
-            result(nil)
-        case "ack":
-            guard let args = call.arguments as? [String: Any],
-                  let nonce = args["nonce"] as? String, !nonce.isEmpty else {
-                result(FlutterError(code: "BAD_ARG", message: "nonce missing", details: nil))
-                return
-            }
-            // Idempotent — coordinator already cleaned this nonce on drain.
-            // Kept for future socket-path symmetry.
-            _ = nonce
-            result(nil)
+        case "pushCallIds":
+            // SC-36: which call each PushKit window belongs to. Platform
+            // channel handlers run on the main thread, like every writer of
+            // the map.
+            result(VoipPushBridge.pushCallIds())
         case "replayLastActivationIfRecent":
             // Phase 8.2 v2.2 — forward to plugin. CallService used to invoke the
             // plugin's MethodChannel directly via path A's EventChannel subscribe;

@@ -1,16 +1,16 @@
 /// @file        secure_storage.dart
 /// @description flutter_secure_storage wrapper. Secure storage backed by iOS Keychain / Android EncryptedSharedPreferences.
-///              Phase E-2 v3.1: a small allowlist of keys (auth_token,
-///              auth_refresh_token, device_id) is routed through the iOS-only
-///              `snowchat/keychain_relaxed` MethodChannel so they're stored
-///              under kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly. This
-///              lets the native CallAcceptCoordinator read them in the
-///              post-CallKit-accept window where the device may still be
-///              locked at the WhenUnlocked level.
+///              Every key, on iOS, is kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+///              (KeychainAccessibility.first_unlock_this_device).
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-03-29
-/// @lastUpdated 2026-11-29 (notification_content — how much a local notification shows; absent = the
+/// @lastUpdated 2026-12-01 (SC-48: no relaxed-key routing — the iOS `snowchat/keychain_relaxed`
+///              channel is gone with the native accept fetch that needed it; those keys were
+///              written with the same service, account and accessibility the plugin uses, so the
+///              plugin reads them as they are). Earlier 2026-12-01 (read receipts / typing indicators / link previews are persisted — SC-44 §3.1).
+///              Earlier 2026-12-01 (protectedDataAvailabilityChanges(): iOS protected-data events, the cue for
+///              app startup to read the keychain again after a BFU wait — SC-37). Earlier 2026-11-29 (notification_content — how much a local notification shows; absent = the
 ///              default for this device, notification_content.dart). Earlier 2026-11-23 (call_show_caller_name — whether system call screens show the
 ///              caller's name; absent = on). Earlier 2026-11-22 (the PIN API (storePin / getPin / verifyPin / hasPin, unsalted SHA-256) moved to
 ///              PasscodeStore — salted Argon2id; auto-lock delay and biometric lock persisted).
@@ -26,6 +26,7 @@
 ///  - SecureStorageService.containsKey(): check whether a key exists
 ///  - SecureStorageService.deleteAll(): delete everything
 ///  - SecureStorageService.readAll(): read everything
+///  - SecureStorageService.protectedDataAvailabilityChanges(): iOS protected-data events (null elsewhere)
 ///  - SecureStorageService.storeAutoLockSeconds() / getAutoLockSeconds(): app auto-lock delay
 ///  - SecureStorageService.storeBiometricLock() / getBiometricLock(): biometric unlock on/off
 ///  - SecureStorageService.storeCallShowCallerName() / getCallShowCallerName(): caller name on
@@ -41,42 +42,15 @@
 import 'dart:io' show Platform;
 
 import 'package:flutter/foundation.dart';
-import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
 import '../notifications/notification_content.dart';
 
 /// Wrapper around flutter_secure_storage.
-/// iOS: Keychain (kSecAttrAccessibleWhenUnlockedThisDeviceOnly)
+/// iOS: Keychain (kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly)
 /// Android: EncryptedSharedPreferences (Android Keystore backend)
 class SecureStorageService {
   late final FlutterSecureStorage _storage;
-
-  /// Phase E-2 v3.1 (N-Maj-1): keys we route to a *relaxed*
-  /// (AfterFirstUnlockThisDeviceOnly) keychain class via the
-  /// `snowchat/keychain_relaxed` MethodChannel on iOS. Required so
-  /// CallAcceptCoordinator can read them from native code in the
-  /// post-CallKit-accept window where the device may still be locked at
-  /// the WhenUnlocked level.
-  ///
-  /// auth_refresh_token is in the allowlist (was missing in v2): without
-  /// it, BFU after JWT 1h expiry would refresh-fail → silent re-login
-  /// blocked → user stuck unable to receive calls until next foreground unlock.
-  static const Set<String> _relaxedKeys = {
-    // Phase 11 (2026-05-03): primary token slot. AfterFirstUnlock 필수 —
-    // BG VoIP / lock 상태에서 TokenManager 가 hydrate / refresh 시 read.
-    // 누락 시 device-locked 상태 첫 push 도착 시 silent token-fetch 실패.
-    'auth_tokens_v2',
-    // Legacy slots (kept for one-time migration in TokenManager.hydrateFromStorage).
-    // Hydrate succeeds → bundled v2 envelope written + these deleted.
-    // Keep relaxed accessibility until migration drains.
-    'auth_token',
-    'auth_refresh_token',
-    'device_id',
-  };
-
-  static const MethodChannel _relaxedChannel =
-      MethodChannel('snowchat/keychain_relaxed');
 
   /// Perf measurement: isolate the Keystore MasterKey unwrap cost that happens only on first access.
   bool _firstAccessLogged = false;
@@ -90,8 +64,12 @@ class SecureStorageService {
     );
   }
 
-  bool _isRelaxed(String key) =>
-      Platform.isIOS && _relaxedKeys.contains(key);
+  /// iOS: protected data became available (true) or will become
+  /// unavailable (false) — a cue to read again, not a statement that the
+  /// device is unlocked. Null on other platforms.
+  static Stream<bool>? protectedDataAvailabilityChanges() => Platform.isIOS
+      ? const FlutterSecureStorage().onCupertinoProtectedDataAvailabilityChanged
+      : null;
 
   void _logFirstAccess(String op, int elapsed) {
     if (!_firstAccessLogged) {
@@ -103,12 +81,6 @@ class SecureStorageService {
 
   Future<String?> read(String key) async {
     final sw = Stopwatch()..start();
-    if (_isRelaxed(key)) {
-      final result =
-          await _relaxedChannel.invokeMethod<String?>('read', {'key': key});
-      _logFirstAccess('read:$key(relaxed)', sw.elapsedMilliseconds);
-      return result;
-    }
     final result = await _storage.read(key: key);
     _logFirstAccess('read:$key', sw.elapsedMilliseconds);
     return result;
@@ -116,45 +88,20 @@ class SecureStorageService {
 
   Future<void> write(String key, String value) async {
     final sw = Stopwatch()..start();
-    if (_isRelaxed(key)) {
-      await _relaxedChannel
-          .invokeMethod<void>('write', {'key': key, 'value': value});
-      _logFirstAccess('write:$key(relaxed)', sw.elapsedMilliseconds);
-      return;
-    }
     await _storage.write(key: key, value: value);
     _logFirstAccess('write:$key', sw.elapsedMilliseconds);
   }
 
   Future<void> delete(String key) async {
-    if (_isRelaxed(key)) {
-      await _relaxedChannel.invokeMethod<void>('delete', {'key': key});
-      return;
-    }
     await _storage.delete(key: key);
   }
 
   Future<bool> containsKey(String key) async {
-    if (_isRelaxed(key)) {
-      final v = await _relaxedChannel
-          .invokeMethod<String?>('read', {'key': key});
-      return v != null;
-    }
     return _storage.containsKey(key: key);
   }
 
   Future<void> deleteAll() async {
     await _storage.deleteAll();
-    if (Platform.isIOS) {
-      // Phase E-2 v3.1: also wipe the relaxed channel entries (they live in
-      // the same keychain service but are written through SecItemAdd with a
-      // different accessibility, so they aren't in _storage's namespace cache).
-      for (final key in _relaxedKeys) {
-        try {
-          await _relaxedChannel.invokeMethod<void>('delete', {'key': key});
-        } catch (_) {/* best-effort */}
-      }
-    }
   }
 
   Future<Map<String, String>> readAll() async {
@@ -168,6 +115,10 @@ class SecureStorageService {
   static const _callAlwaysRelayKey = 'call_always_relay';
   static const _callRequirePinKey = 'call_require_pin';
   static const _callShowCallerNameKey = 'call_show_caller_name';
+  // SC-44 §3.1: the privacy switches that used to live in memory only.
+  static const _readReceiptsKey = 'setting_read_receipts';
+  static const _typingIndicatorsKey = 'setting_typing_indicators';
+  static const _linkPreviewsKey = 'setting_link_previews';
   static const _autoLockSecondsKey = 'app_auto_lock_seconds';
   static const _biometricLockKey = 'app_biometric_lock';
   static const _notificationContentKey = 'notification_content';
@@ -233,6 +184,22 @@ class SecureStorageService {
     final stored = await read(_callShowCallerNameKey);
     return stored != 'false';
   }
+
+  /// SC-44 §3.1: send read receipts (and show the peer's). Default on: only a
+  /// stored 'false' turns it off. Throws when the store cannot be read — the
+  /// caller treats that as off.
+  Future<void> storeReadReceipts(bool enabled) => write(_readReceiptsKey, enabled ? 'true' : 'false');
+  Future<bool> getReadReceipts() async => await read(_readReceiptsKey) != 'false';
+
+  /// SC-44 §3.1: send and show typing indicators. Default on; throws when the
+  /// store cannot be read.
+  Future<void> storeTypingIndicators(bool enabled) => write(_typingIndicatorsKey, enabled ? 'true' : 'false');
+  Future<bool> getTypingIndicators() async => await read(_typingIndicatorsKey) != 'false';
+
+  /// SC-44 §3.1: build link previews when sending (SC-39). Default off: only
+  /// a stored 'true' turns it on; throws when the store cannot be read.
+  Future<void> storeLinkPreviews(bool enabled) => write(_linkPreviewsKey, enabled ? 'true' : 'false');
+  Future<bool> getLinkPreviews() async => await read(_linkPreviewsKey) == 'true';
 
   /// How long the app may stay in the background before it locks again
   /// (seconds; 0 = at once). Null when never set (the default applies).

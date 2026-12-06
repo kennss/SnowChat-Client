@@ -3,7 +3,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-04-14
-/// @lastUpdated 2026-04-26 (header + inline English translation; added GPS location filtering, metadata-based search)
+/// @lastUpdated 2026-12-01 (Korean keywords, regex and place names written as escapes, comments English). Earlier 2026-04-26 (header + inline English translation; added GPS location filtering, metadata-based search)
 
 import 'dart:math';
 
@@ -163,7 +163,7 @@ class PhotoTool extends BaseTool {
 
   // ── Location keyword extraction ──
 
-  /// Extract location keyword from query (e.g. "발리에서 찍은" → "발리")
+  /// Extract location keyword from query (e.g. Korean "taken in Bali" → "Bali")
   String? _extractLocation(String query) {
     if (query.isEmpty) return null;
     final lower = query.toLowerCase();
@@ -173,8 +173,8 @@ class PhotoTool extends BaseTool {
         .firstMatch(query);
     if (enMatch != null) return enMatch.group(1)!.trim();
 
-    // Korean pattern: "발리에서", "도쿄에서", "파리에서"
-    final koMatch = RegExp(r'(\S+?)(?:에서|에|의|가|를|을)').firstMatch(lower);
+    // Korean pattern: "in Bali", "in Tokyo", "in Paris" (place name + Korean particle)
+    final koMatch = RegExp(r'(\S+?)(?:\uC5D0\uC11C|\uC5D0|\uC758|\uAC00|\uB97C|\uC744)').firstMatch(lower); // Korean particles: "in/at" | "to" | "of" | subject | object | object
     if (koMatch != null) {
       final loc = koMatch.group(1)!;
       if (_knownLocations.keys.any((k) => k.contains(loc) || loc.contains(k))) {
@@ -218,12 +218,12 @@ class PhotoTool extends BaseTool {
     final lower = input.toLowerCase().trim();
     final now = DateTime.now();
 
-    if (lower == 'today' || lower == '오늘') return DateTime(now.year, now.month, now.day);
-    if (lower == 'yesterday' || lower == '어제') {
+    if (lower == 'today' || lower == '\u{C624}\u{B298}') return DateTime(now.year, now.month, now.day); // "today"
+    if (lower == 'yesterday' || lower == '\u{C5B4}\u{C81C}') { // "yesterday"
       final y = now.subtract(const Duration(days: 1));
       return DateTime(y.year, y.month, y.day);
     }
-    if (lower.startsWith('last week') || lower == '지난주') {
+    if (lower.startsWith('last week') || lower == '\u{C9C0}\u{B09C}\u{C8FC}') { // "last week"
       return now.subtract(const Duration(days: 7));
     }
 
@@ -238,50 +238,50 @@ class PhotoTool extends BaseTool {
 /// Major travel destinations/cities → (latitude, longitude, search radius km)
 const _knownLocations = <String, (double, double, double)>{
   // Asia
-  '발리': (-8.41, 115.19, 80),
+  '\u{BC1C}\u{B9AC}': (-8.41, 115.19, 80), // "Bali"
   'bali': (-8.41, 115.19, 80),
-  '도쿄': (35.68, 139.69, 50),
+  '\u{B3C4}\u{CFC4}': (35.68, 139.69, 50), // "Tokyo"
   'tokyo': (35.68, 139.69, 50),
-  '오사카': (34.69, 135.50, 40),
+  '\u{C624}\u{C0AC}\u{CE74}': (34.69, 135.50, 40), // "Osaka"
   'osaka': (34.69, 135.50, 40),
-  '방콕': (13.76, 100.50, 50),
+  '\u{BC29}\u{CF55}': (13.76, 100.50, 50), // "Bangkok"
   'bangkok': (13.76, 100.50, 50),
-  '싱가포르': (1.35, 103.82, 30),
+  '\u{C2F1}\u{AC00}\u{D3EC}\u{B974}': (1.35, 103.82, 30), // "Singapore"
   'singapore': (1.35, 103.82, 30),
-  '홍콩': (22.32, 114.17, 30),
+  '\u{D64D}\u{CF69}': (22.32, 114.17, 30), // "Hong Kong"
   'hong kong': (22.32, 114.17, 30),
-  '다낭': (16.05, 108.22, 40),
+  '\u{B2E4}\u{B0AD}': (16.05, 108.22, 40), // "Da Nang"
   'da nang': (16.05, 108.22, 40),
-  '타이베이': (25.03, 121.57, 30),
+  '\u{D0C0}\u{C774}\u{BCA0}\u{C774}': (25.03, 121.57, 30), // "Taipei"
   'taipei': (25.03, 121.57, 30),
-  '세부': (10.31, 123.89, 50),
+  '\u{C138}\u{BD80}': (10.31, 123.89, 50), // "Cebu"
   'cebu': (10.31, 123.89, 50),
-  '보라카이': (11.97, 121.93, 20),
+  '\u{BCF4}\u{B77C}\u{CE74}\u{C774}': (11.97, 121.93, 20), // "Boracay"
   'boracay': (11.97, 121.93, 20),
   // Korea
-  '서울': (37.57, 126.98, 30),
+  '\u{C11C}\u{C6B8}': (37.57, 126.98, 30), // "Seoul"
   'seoul': (37.57, 126.98, 30),
-  '부산': (35.18, 129.08, 30),
+  '\u{BD80}\u{C0B0}': (35.18, 129.08, 30), // "Busan"
   'busan': (35.18, 129.08, 30),
-  '제주': (33.50, 126.53, 40),
+  '\u{C81C}\u{C8FC}': (33.50, 126.53, 40), // "Jeju"
   'jeju': (33.50, 126.53, 40),
-  '강남': (37.50, 127.03, 5),
-  '이태원': (37.53, 126.99, 3),
-  '홍대': (37.56, 126.92, 3),
+  '\u{AC15}\u{B0A8}': (37.50, 127.03, 5), // "Gangnam"
+  '\u{C774}\u{D0DC}\u{C6D0}': (37.53, 126.99, 3), // "Itaewon"
+  '\u{D64D}\u{B300}': (37.56, 126.92, 3), // "Hongdae"
   // Americas/Europe
-  '뉴욕': (40.71, -74.01, 40),
+  '\u{B274}\u{C695}': (40.71, -74.01, 40), // "New York"
   'new york': (40.71, -74.01, 40),
-  '파리': (48.86, 2.35, 30),
+  '\u{D30C}\u{B9AC}': (48.86, 2.35, 30), // "Paris"
   'paris': (48.86, 2.35, 30),
-  '런던': (51.51, -0.13, 40),
+  '\u{B7F0}\u{B358}': (51.51, -0.13, 40), // "London"
   'london': (51.51, -0.13, 40),
-  '로마': (41.90, 12.50, 30),
+  '\u{B85C}\u{B9C8}': (41.90, 12.50, 30), // "Rome"
   'rome': (41.90, 12.50, 30),
-  '하와이': (20.80, -156.33, 100),
+  '\u{D558}\u{C640}\u{C774}': (20.80, -156.33, 100), // "Hawaii"
   'hawaii': (20.80, -156.33, 100),
-  '괌': (13.44, 144.79, 30),
+  '\u{AD0C}': (13.44, 144.79, 30), // "Guam"
   'guam': (13.44, 144.79, 30),
-  '사이판': (15.19, 145.75, 20),
+  '\u{C0AC}\u{C774}\u{D310}': (15.19, 145.75, 20), // "Saipan"
   'saipan': (15.19, 145.75, 20),
   'la': (34.05, -118.24, 50),
   'los angeles': (34.05, -118.24, 50),

@@ -20,7 +20,9 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-11-21
-/// @lastUpdated 2026-11-29 (A-15: no server status events and no wire id; the delivered case is the
+/// @lastUpdated 2026-12-01 (SC-39: a link preview that fits goes with the message and stays in its row; one that
+///              would make the message too large is left out — the message goes; a failed message is sent again
+///              with the preview its row keeps). Earlier 2026-12-01 (SC-40: a message too large to seal fails at once). Earlier 2026-11-29 (A-15: no server status events and no wire id; the delivered case is the
 ///              peer receipt's DAO guard). Earlier 2026-11-22 (review fixes: the delivered mark from status events, the bounded wait for a
 ///              certificate, a contact_removed replacing an unsent contact_added, dropPeer). Earlier
 ///              2026-11-22 (onRecipientChecked: a send taken, a USER_NOT_FOUND refusal — for
@@ -45,6 +47,7 @@ import 'package:snowchat/core/contacts/contact_notice.dart';
 import 'package:snowchat/core/contacts/name_cert_service.dart';
 import 'package:snowchat/core/crypto/encrypted_message_handler.dart';
 import 'package:snowchat/core/crypto/identity_binding_exception.dart';
+import 'package:snowchat/core/link_preview/link_preview.dart';
 import 'package:snowchat/core/messaging/direct_outbox.dart';
 import 'package:snowchat/core/storage/database.dart';
 import 'package:snowchat/features/chat/models/message.dart';
@@ -56,8 +59,9 @@ import '../contacts/name_cert_support.dart';
 class _Sent {
   _Sent(this.messageId, this.peer, this.type, this.text, this.metadata, this.ttl,
       this.replyToId, this.onAck,
-      {this.nameCert, this.payload, this.control});
+      {this.nameCert, this.payload, this.control, this.linkPreview});
   final String? nameCert;
+  final LinkPreview? linkPreview;
   final Map<String, dynamic>? payload;
   final bool? control;
   final String messageId;
@@ -96,10 +100,11 @@ class _Handler extends Fake implements EncryptedMessageHandler {
     String? replyToPreview,
     String? replyToSenderId,
     String? nameCert,
+    LinkPreview? linkPreview,
     Function(dynamic)? onAck,
   }) async {
     final s = _Sent(clientMessageId, recipientId, type, text, metadata, ttlSeconds,
-        replyToId, onAck, nameCert: nameCert);
+        replyToId, onAck, nameCert: nameCert, linkPreview: linkPreview);
     sent.add(s);
     final a = answer(s);
     if (a is Exception) throw a;
@@ -215,6 +220,15 @@ void main() {
 
   Future<String?> status(String id) async =>
       (await db.messageDao.getMessageById(id))?.outgoingStatus;
+
+  test('SC-40: a message too large to seal fails at once — no job, nothing sent', () async {
+    await stored('big', _alice);
+    await outbox.enqueueText(messageId: 'big', peer: _alice, text: 'a' * 70000);
+    expect(await status('big'), 'failed');
+    expect(await db.directOutboxDao.allJobs(), isEmpty);
+    await outbox.drain();
+    expect(handler.sent, isEmpty);
+  });
 
   test('queued offline, nothing leaves; on connect each peer goes in order, '
       'settled under the server id', () async {
@@ -386,6 +400,68 @@ void main() {
     expect(await status('srv_m1'), 'sent');
     // Only a failed message can be sent again.
     expect(await outbox.retry('srv_m1'), isFalse);
+  });
+
+  group('SC-39 link previews', () {
+    const url = 'https://example.com/a';
+    final preview = LinkPreview(url: url, title: 'A page', description: 'About it');
+
+    Future<Map<String, dynamic>?> metadataOf(String id) async {
+      final raw = (await db.messageDao.getMessageById(id))?.metadata;
+      return raw == null ? null : jsonDecode(raw) as Map<String, dynamic>;
+    }
+
+    test('a preview that fits goes with the message and stays in its row (no pad)', () async {
+      const text = 'look $url';
+      await stored('m1', _alice, text: text);
+      await outbox.enqueueText(messageId: 'm1', peer: _alice, text: text, linkPreview: preview);
+      final kept = (await metadataOf('m1'))![linkPreviewMetadataKey] as Map;
+      expect(kept['url'], url);
+      expect(kept.containsKey('pad'), isFalse);
+      await outbox.drain();
+      expect(handler.sent.single.linkPreview?.url, url);
+      expect(handler.sent.single.linkPreview?.title, 'A page');
+      expect(LinkPreview.fromMetadata(await metadataOf('srv_m1'), text)?.url, url);
+    });
+
+    test('a message that fits only without its preview goes without it', () async {
+      // The longest text that fits without a preview, less a little: with
+      // the preview's 24,576 bytes it no longer fits.
+      var lo = 0;
+      var hi = maxSealedPlaintextBytes;
+      while (lo < hi) {
+        final mid = (lo + hi + 1) ~/ 2;
+        if (sealedMessageFits(text: '$url ${'a' * mid}', type: MessageType.text)) {
+          lo = mid;
+        } else {
+          hi = mid - 1;
+        }
+      }
+      final text = '$url ${'a' * (lo - 100)}';
+      expect(sealedMessageFits(text: text, type: MessageType.text, linkPreview: preview), isFalse);
+      await stored('m1', _alice, text: text);
+      await outbox.enqueueText(messageId: 'm1', peer: _alice, text: text, linkPreview: preview);
+      expect(await status('m1'), 'sending');
+      expect(await metadataOf('m1'), isNull);
+      await outbox.drain();
+      expect(handler.sent.single.text, text);
+      expect(handler.sent.single.linkPreview, isNull);
+    });
+
+    test('a failed message is sent again with the preview its row keeps', () async {
+      const text = 'again $url';
+      await stored('m1', _alice, text: text);
+      handler.answer = (s) => {'error': {'code': 'USER_NOT_FOUND'}};
+      await outbox.enqueueText(messageId: 'm1', peer: _alice, text: text, linkPreview: preview);
+      await outbox.drain();
+      expect(await status('m1'), 'failed');
+
+      handler.answer = (s) => {'messageId': 'srv_${s.messageId}'};
+      expect(await outbox.retry('m1'), isTrue);
+      await outbox.drain();
+      expect(handler.sent.last.linkPreview?.url, url);
+      expect(handler.sent.last.linkPreview?.description, 'About it');
+    });
   });
 
   test('a message deleted before it left is dropped, not sent', () async {

@@ -8,7 +8,8 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-11-29
-/// @lastUpdated 2026-11-29
+/// @lastUpdated 2026-12-01 (SC-37: "seen at once" is the full viewing predicate — the helper's route
+///              is uncovered and the app shows content; set for the read-at-once case)
 ///
 /// @functions
 ///  - _Handler: decrypts every envelope to the message the test set
@@ -188,7 +189,10 @@ void main() {
       () async {
     final viewing = MarkReadHelper(
         conversationId: _peer, messageDao: db.messageDao, myId: _me)
-      ..activate();
+      ..activate()
+      // On screen: its route uncovered, the app resumed and unlocked.
+      ..attachRoute(() => true);
+    MarkReadHelper.screenShowsContentForTest = () => true;
     try {
       handler.next = from(_peer, 'seen at once', cid: 'msg_v');
       await deliver('srv_v');
@@ -197,6 +201,7 @@ void main() {
       expect(receipts, isEmpty, reason: 'read includes delivered');
     } finally {
       viewing.deactivate();
+      MarkReadHelper.screenShowsContentForTest = null;
     }
   });
 

@@ -1,18 +1,18 @@
 //
 // @file        LlamaBridge.swift
-// @description llama.cpp ↔ Flutter MethodChannel 브릿지 (LlamaSwift SPM).
-//              Gemma 4 E2B GGUF 모델을 로드하고 스트리밍 추론을 수행.
-//              Android의 LiteRtLmBridge.kt와 동일한 채널 인터페이스.
+// @description llama.cpp ↔ Flutter MethodChannel bridge (LlamaSwift SPM).
+//              Loads the Gemma 4 E2B GGUF model and runs streaming inference.
+//              Same channel interface as Android's LiteRtLmBridge.kt.
 // @author      Kennt Kim
 // @company     Calida Lab
 // @created     2026-04-17
-// @lastUpdated 2026-04-18
+// @lastUpdated 2026-12-01 (comments translated to English). Earlier 2026-04-18
 //
 // @functions
-//  - initialize(): llama.cpp 모델 로드
-//  - sendMessage(): 스트리밍 추론 (EventChannel)
-//  - resetConversation(): 컨텍스트 초기화
-//  - dispose(): 리소스 해제
+//  - initialize(): load the llama.cpp model
+//  - sendMessage(): streaming inference (EventChannel)
+//  - resetConversation(): reset the context
+//  - dispose(): release resources
 //
 
 import Flutter
@@ -153,7 +153,7 @@ class LlamaBridge: NSObject {
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             guard let self = self else { return }
 
-            // KV 캐시 클리어 — 이전 대화 컨텍스트 제거
+            // Clear the KV cache — remove the previous conversation context
             let mem = llama_get_memory(ctx)
             llama_memory_clear(mem, true)
 
@@ -166,7 +166,7 @@ class LlamaBridge: NSObject {
                 return
             }
 
-            // 토큰화
+            // Tokenize
             let promptTokens = self.tokenize(vocab: vocab, text: prompt)
             if promptTokens.isEmpty {
                 self.isBusy = false
@@ -230,7 +230,7 @@ class LlamaBridge: NSObject {
 
                     fullResponse += tokenText
 
-                    // <end_of_turn> 감지 — 토큰 분할 대응 (append 후 체크)
+                    // Detect <end_of_turn> — handles a split token (checked after append)
                     if fullResponse.contains("<end_of_turn>") {
                         fullResponse = fullResponse.replacingOccurrences(of: "<end_of_turn>", with: "")
                         break

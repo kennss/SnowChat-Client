@@ -10,7 +10,10 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-04-26
-/// @lastUpdated 2026-11-22 (showFriendRequest is gone: a friend request is a sealed contact notice
+/// @lastUpdated 2026-12-01 (SC-37: no banner while the app lock covers the app or the app is over the
+///              keyguard (AppLockView — the message queue posts the OS notification instead); a
+///              tap goes to the navigation queue (PendingNavigation, push), which opens the chat only
+///              while the app may show it). Earlier 2026-11-22 (showFriendRequest is gone: a friend request is a sealed contact notice
 ///              and its foreground notice is NotificationService.showFriendNotification).
 ///              Earlier 2026-04-28 (showFriendRequest — an in-app banner for a friend request)
 ///
@@ -21,11 +24,11 @@ library;
 
 import 'dart:async';
 
-import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
-import 'package:go_router/go_router.dart';
 
+import '../../app/pending_navigation.dart';
 import '../../app/router.dart' show rootNavigatorKey;
+import '../../core/security/app_lock.dart';
 import '../../features/chat/providers/mark_read_helper.dart';
 import '../widgets/message_banner.dart';
 
@@ -41,6 +44,8 @@ class MessageBannerService {
 
   /// Show banner for an incoming message. Caller passes the conversation /
   /// sender / preview. Service handles:
+  ///  - skip while the app lock covers the app or the app is over the
+  ///    keyguard (SC-37: nothing of a conversation on screen)
   ///  - skip if user is currently viewing that conversation (silent)
   ///  - skip if root navigator / overlay is unavailable (early boot,
   ///    splash, etc.)
@@ -48,6 +53,12 @@ class MessageBannerService {
   ///  - auto-dismiss after [_autoDismissDuration]
   ///  - tap → navigate to /chat/<conversationId>
   void maybeShow(BannerMessageData data) {
+    // Guard 0: nothing of a conversation shows under the lock or over the
+    // keyguard; the OS notification takes the banner's place.
+    if (AppLockView.contentHidden) {
+      _dismissCurrent();
+      return;
+    }
     // Guard 1: silently drop if user is in that chat (already visible).
     if (MarkReadHelper.isConversationActive(data.conversationId)) {
       return;
@@ -84,12 +95,10 @@ class MessageBannerService {
   }
 
   void _navigateTo(String conversationId) {
-    final ctx = rootNavigatorKey.currentContext;
-    if (ctx == null) return;
-    try {
-      ctx.push('/chat/$conversationId');
-    } catch (e) {
-      debugPrint('[MessageBanner] navigate failed: $e');
-    }
+    _dismissCurrent();
+    PendingNavigation.submitExternal(PendingNavItem(
+      path: '/chat/$conversationId',
+      mode: PendingNavMode.push,
+    ));
   }
 }

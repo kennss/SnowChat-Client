@@ -8,7 +8,12 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-04-07
-/// @lastUpdated 2026-11-29 (A-15: a stored 1:1 message — and a repeat of one — goes to the delivery
+/// @lastUpdated 2026-12-01 (comments translated to English; SC-38 §1.3-5: a duplicate prekey message is acknowledged and dropped — no retry, placeholder
+///              or reset; SC-44 §3.1: a peer's read receipt is not shown while read receipts are off; SC-43 §2.5: a failed decrypt resets only with an account this user chose (recoverAfterFailedDecrypt),
+///              any other's sessions are archived locally and nothing is sent; SC-40 §2.2-6: the 1:1 fetch follows `more` while a page brings ids not seen in the round).
+///              Earlier 2026-12-01 (SC-37: a 1:1 message that is not seen gets the OS notification while the
+///              app is in the background OR the app lock covers it — the in-app banner is not
+///              shown under the lock). Earlier 2026-11-29 (A-15: a stored 1:1 message — and a repeat of one — goes to the delivery
 ///              receipt batcher (deliveryReceipts, wired by providers: a sealed delivery receipt to
 ///              its sender, only to accounts this user chose; not when a read receipt goes at once);
 ///              a peer's delivery receipt flips this user's messages to that peer from sent to
@@ -53,7 +58,7 @@
 ///              is consumed without a chat row). Earlier 2026-11-12 (a received GMK is stored as an unverified candidate —
 ///              GroupMetadataCrypto.offerCandidate — instead of overwriting the active key;
 ///              any 1:1 peer could previously replace the GMK of any group id).
-///              Earlier 2026-11-11 (at-rest level 1: received attachments are written via AttachmentStorage.ensureDirectory() (iOS backup-excluded, CompleteUnlessOpen)). Earlier 2026-11-10 (B-2 Identity Binding v1: the identity dead-letter is replaced by the Signal-style policy — an IdentityKeyChangedException (legacy peer the user had verified) is NOT ACKed and NOT retried in-process: the server keeps the envelope and redelivers it on the next fetchPending after the user re-verifies (M2: an in-memory held set skips redelivered ids without decrypting until releaseHeldForPeer()); an IdentityBindingInvalidException (forged / downgraded / replayed binding) is terminal: ACK, no retry request, no session reset. User-visible notices come from VerifiedIdentityStore events. SKDM/GMK decrypts pass the envelope deviceId and never cache it before a verified decrypt; GMK no longer swallows the two identity failures). Earlier 2026-09-04 (sealed delete-chat: _processSealedControl dispatches inner type 'delete_chat' to the new onPeerDeletedChat callback (wired by ConversationListNotifier), so a peer's room deletion applied while this device was offline is honoured on the next queue drain). Earlier 2026-08-12 (bug #34 residue: added `groupsSynced` (wired by ConversationListNotifier.loadFromServer) — the sealed 1:1 receive path now passes trustServerCuidRows: groupsSynced so a pre-302 mis-typed group row cannot capture a queued 1:1 during the cold-start window before the heal runs; _insertDecryptionFailedPlaceholder's sender_key branch now retypeToGroup()s on the proof (and sets groupId) instead of relying on findOrCreate, which returns an existing mis-typed row untouched). Earlier 2026-08-06 (conversation-preview sync: added onGroupMessageDecoded callback — fired in _processGroupMessage after decrypt so the in-memory Chats-list group preview gets the real plaintext (the live wire listener only had a null-text "[New message]" placeholder → "No messages yet" until restart). Added onConversationPreviewStale callback — fired from _applyUnsend per affected conversation so an unsent last message's preview is recomputed instead of lingering. Earlier 2026-07-15 (sealed unsend: _processSealedControl dispatches inner type 'delete' → _applyUnsend physically removes rows, guarded by senderSnowchatId match (can't delete others' messages) + 5-min window. Sealed read receipt: _processSealedControl() consumes wire type 'sealed_control' — applies outgoingStatus='read' via markOutgoingAsRead, ACKs, never inserts; defense-in-depth _isReadReceipt skip in _processSealedMessage before the drift insert; live-read receipts now sealed E2EE instead of plaintext message_read). Earlier 2026-05-14 (sealed routing 정공법: decrypted.conversationId is the sender's server-CUID — meaningless to the receiver and the source of phantom rows when both canonical + foreign-id rows coexist post-dedupe. Stop trusting it; always resolve by findDirectByParticipant, deterministic snow-id fallback when no row yet.)
+///              Earlier 2026-11-11 (at-rest level 1: received attachments are written via AttachmentStorage.ensureDirectory() (iOS backup-excluded, CompleteUnlessOpen)). Earlier 2026-11-10 (B-2 Identity Binding v1: the identity dead-letter is replaced by the Signal-style policy — an IdentityKeyChangedException (legacy peer the user had verified) is NOT ACKed and NOT retried in-process: the server keeps the envelope and redelivers it on the next fetchPending after the user re-verifies (M2: an in-memory held set skips redelivered ids without decrypting until releaseHeldForPeer()); an IdentityBindingInvalidException (forged / downgraded / replayed binding) is terminal: ACK, no retry request, no session reset. User-visible notices come from VerifiedIdentityStore events. SKDM/GMK decrypts pass the envelope deviceId and never cache it before a verified decrypt; GMK no longer swallows the two identity failures). Earlier 2026-09-04 (sealed delete-chat: _processSealedControl dispatches inner type 'delete_chat' to the new onPeerDeletedChat callback (wired by ConversationListNotifier), so a peer's room deletion applied while this device was offline is honoured on the next queue drain). Earlier 2026-08-12 (bug #34 residue: added `groupsSynced` (wired by ConversationListNotifier.loadFromServer) — the sealed 1:1 receive path now passes trustServerCuidRows: groupsSynced so a pre-302 mis-typed group row cannot capture a queued 1:1 during the cold-start window before the heal runs; _insertDecryptionFailedPlaceholder's sender_key branch now retypeToGroup()s on the proof (and sets groupId) instead of relying on findOrCreate, which returns an existing mis-typed row untouched). Earlier 2026-08-06 (conversation-preview sync: added onGroupMessageDecoded callback — fired in _processGroupMessage after decrypt so the in-memory Chats-list group preview gets the real plaintext (the live wire listener only had a null-text "[New message]" placeholder → "No messages yet" until restart). Added onConversationPreviewStale callback — fired from _applyUnsend per affected conversation so an unsent last message's preview is recomputed instead of lingering. Earlier 2026-07-15 (sealed unsend: _processSealedControl dispatches inner type 'delete' → _applyUnsend physically removes rows, guarded by senderSnowchatId match (can't delete others' messages) + 5-min window. Sealed read receipt: _processSealedControl() consumes wire type 'sealed_control' — applies outgoingStatus='read' via markOutgoingAsRead, ACKs, never inserts; defense-in-depth _isReadReceipt skip in _processSealedMessage before the drift insert; live-read receipts now sealed E2EE instead of plaintext message_read). Earlier 2026-05-14 (sealed routing, the right way: decrypted.conversationId is the sender's server-CUID — meaningless to the receiver and the source of phantom rows when both canonical + foreign-id rows coexist post-dedupe. Stop trusting it; always resolve by findDirectByParticipant, deterministic snow-id fallback when no row yet.)
 ///
 /// @functions
 ///  - MessageQueue: Single-worker FIFO queue for incoming message envelopes
@@ -86,10 +91,13 @@ import 'package:flutter/widgets.dart' show WidgetsBinding, AppLifecycleState;
 import 'package:path_provider/path_provider.dart';
 
 import '../blocking/block_list.dart' show BlockedSenderException;
+import '../security/app_lock.dart' show AppLockView;
 import '../../features/chat/models/message.dart' show Message, MessageType;
 import '../../features/chat/providers/expiring_message_manager.dart';
+import '../privacy/privacy_switches.dart';
 import '../../features/chat/providers/mark_read_helper.dart';
 import '../crypto/encrypted_message_handler.dart';
+import '../crypto/signal_protocol_service.dart' show DuplicatePreKeyMessageException;
 import '../crypto/file_encryptor.dart';
 import '../crypto/identity_binding_exception.dart';
 import '../crypto/signal_session_manager.dart';
@@ -393,6 +401,7 @@ class MessageQueue {
         // brings the next page. (No parameter of its own for that: the
         // access log must not tell a group fetch from any other.) 1:1 rows
         // that come again meanwhile are recognised by enqueue().
+        _seenThisRound.clear();
         for (var round = 0; round < _maxFetchRounds; round++) {
           if (!await _fetchOnce()) break;
         }
@@ -445,6 +454,14 @@ class MessageQueue {
     });
 
     debugPrint('[DIAG:Queue] fetchPending: server returned ${list.length} messages');
+    // SC-40 §2.2-6: the 1:1 page is cut by bytes; `more` asks for another
+    // fetch. It is followed only while a page brings rows not seen in this
+    // fetch round — an empty page or one with no new id ends it (rows that are
+    // never acknowledged would otherwise come back for ever).
+    final ids = list.map((m) => (m['id'] ?? m['messageId'])?.toString()).whereType<String>().toSet();
+    final freshIds = ids.difference(_seenThisRound);
+    _seenThisRound.addAll(ids);
+    final directMore = data['more'] == true && freshIds.isNotEmpty;
     for (final env in list) {
       final id = env['id'] ?? env['messageId'];
       final type = env['type'];
@@ -455,8 +472,11 @@ class MessageQueue {
     // so that callers can read drift state immediately after.
     await waitForIdle();
     debugPrint('[DIAG:Queue] fetchPending: completed (worker idle)');
-    return gv2Acknowledged && data['gv2More'] == true;
+    return directMore || (gv2Acknowledged && data['gv2More'] == true);
   }
+
+  /// 1:1 row ids already fetched in the current fetch round (§2.2-6).
+  final Set<String> _seenThisRound = {};
 
   // ---------------------------------------------------------------------------
   // Worker
@@ -560,6 +580,16 @@ class MessageQueue {
               '(${rejected.reason.name}) — ACK, no retry');
           _enqueueAck(messageId);
         } catch (e, st) {
+          // SC-38 §1.3-5: a prekey message whose base key already made a state
+          // that cannot open it — a replay, or a copy after the ratchet moved
+          // on. Dropped for good: acknowledged, no retry, no placeholder, no
+          // session reset (a replayer must not be able to drive our sessions).
+          if (e is SealedDecryptException && e.cause is DuplicatePreKeyMessageException) {
+            _deadLetters.add(messageId);
+            debugPrint('[DIAG:Queue] $messageId duplicate prekey message — ACK, dropped');
+            _enqueueAck(messageId);
+            continue;
+          }
           item.retryCount++;
           // Phase 8.7 Bug C: detect 1:1 ratchet corruption and trigger an
           // automatic session reset on the second retry. The error string
@@ -590,8 +620,9 @@ class MessageQueue {
                   'detected for ${logRef(senderSnow)} → triggering session reset');
               // Fire-and-forget reset; the next retry attempt will hit a
               // freshly established X3DH session.
-              unawaited(_sessionMgr.resetSession(senderSnow).catchError((err) {
+              unawaited(_sessionMgr.recoverAfterFailedDecrypt(senderSnow).catchError((Object err) {
                 debugPrint('[DIAG:Queue] $messageId session reset FAILED: $err');
+                return false;
               }));
             }
           }
@@ -808,6 +839,8 @@ class MessageQueue {
     final readIds =
         rawIds is List ? rawIds.whereType<String>().toList() : <String>[];
     if (readIds.isEmpty) return;
+    // SC-44 §3.1 / D8: with read receipts off, the peer's are not shown either.
+    if (!await PrivacySwitches.readReceipts()) return;
     // A 1:1 room's id is the peer's snowId: only this user's messages to
     // the receipt's authenticated sender are flipped.
     final updated = await _messageDao.markOutgoingAsRead(
@@ -1268,10 +1301,12 @@ class MessageQueue {
       timestamp,
     );
 
-    // OS-level notification only when the app is NOT in the foreground.
-    // The in-app banner above already covers the FG case; firing both
-    // produces the duplicate "banner + toast" the user observed.
-    if (!isViewing && !_isAppInForeground()) {
+    // OS-level notification when the app is NOT in the foreground, or when
+    // the app lock covers it (SC-37: no banner under the lock — the OS
+    // notification, worded by the A-16 level, takes its place). Otherwise
+    // the in-app banner above covers the FG case; firing both produces the
+    // duplicate "banner + toast" the user observed.
+    if (!isViewing && (!_isAppInForeground() || AppLockView.contentHidden)) {
       NotificationService().showMessageNotification(
         senderName: resolvedSenderName,
         preview: _notificationPreview(decrypted),
@@ -1507,7 +1542,9 @@ class MessageQueue {
       String messageId, String? authedSender) async {
     if (authedSender == null || authedSender.isEmpty) return;
     try {
-      await _sessionMgr.archiveAndResetSession(authedSender);
+      // SC-43 §2.5: an account this user did not choose gets nothing back —
+      // its sessions are only archived locally.
+      await _sessionMgr.recoverAfterFailedDecrypt(authedSender);
       debugPrint('[DIAG:Queue] $messageId session reset after a failed decrypt');
     } catch (e) {
       // Must not block the ACK path.

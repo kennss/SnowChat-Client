@@ -3,13 +3,22 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-04-01
-/// @lastUpdated 2026-11-22 (no account or conversation id in a log line — logRef). Earlier 2026-07-15 (read receipts now sealed E2EE: _markRead sends via EncryptedMessageHandler.sendSealedReadReceipt using directPeerResolver (null → group → suppressed); dropped plaintext SocketManager.sendReadReceipt). Earlier 2026-04-26 (header + inline English translation; previous: 2026-04-01)
+/// @lastUpdated 2026-12-01 (SC-37: "viewing" is one predicate — isConversationActive is true only
+///              while a ChatScreen of the conversation is mounted, its route is uncovered (only
+///              popups above it — attachRoute), the app is resumed, the lock is open and the app is
+///              not over the keyguard; markIfViewing() / markViewingAsRead() for the four mark-read
+///              triggers: unlock, resume, the covering route popped, keyguard overlay ended).
+///              Earlier 2026-11-22 (no account or conversation id in a log line — logRef). Earlier 2026-07-15 (read receipts now sealed E2EE: _markRead sends via EncryptedMessageHandler.sendSealedReadReceipt using directPeerResolver (null → group → suppressed); dropped plaintext SocketManager.sendReadReceipt). Earlier 2026-04-26 (header + inline English translation; previous: 2026-04-01)
 ///
 /// @functions
 ///  - MarkReadHelper: Signal-pattern read processing (drift DB + debounce + Sticky Thread)
-///  - isConversationActive(): check whether a specific conversation is currently open (static)
+///  - isConversationActive(): whether a conversation is on screen and seen now (static, SC-37)
+///  - markViewingAsRead(): mark-read every conversation that is seen now (static; unlock, resume,
+///    keyguard overlay ended)
 ///  - activate(): called on chat-room entry (ChatScreen.initState)
+///  - attachRoute(): the screen's "my route is uncovered" check (ChatScreen)
 ///  - deactivate(): called on chat-room exit (ChatScreen.dispose)
+///  - markIfViewing(): mark all as read when the conversation is seen now (entry, didPopNext)
 ///  - markAllVisibleAsRead(): mark all as read on chat-room entry
 ///  - onViewportChanged(): mark visible messages as read on scroll (200ms debounce)
 ///  - dispose(): resource cleanup
@@ -17,7 +26,9 @@
 import 'dart:async';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/widgets.dart' show AppLifecycleState, WidgetsBinding;
 import '../../../core/crypto/encrypted_message_handler.dart';
+import '../../../core/security/app_lock.dart';
 import '../../../core/storage/daos/message_dao.dart';
 import '../../../core/storage/database.dart';
 import 'expiring_message_manager.dart';
@@ -45,16 +56,51 @@ class MarkReadHelper {
   static const _debounceDelay = Duration(milliseconds: 200);
 
   // --- Global active conversation tracking (Sticky Thread) ---
-  // Static Set tracks which conversations are currently open.
-  // Used by MessageRepository to decide read=true vs read=false on insert.
-  static final _activeConversations = <String>{};
+  // The mounted chat screens' helpers, per conversation. Used by the message
+  // queue, the group sink, the Chats list, MessageRepository and the banner
+  // to decide read=true vs read=false, receipts, timers and banners.
+  static final Map<String, Set<MarkReadHelper>> _mounted = {};
 
-  /// Check if a conversation is currently being viewed by the user.
-  static bool isConversationActive(String id) =>
-      _activeConversations.contains(id);
+  /// Whether the app shows conversation content now: resumed, the lock
+  /// open, not over the keyguard (SC-37). Replaced in tests only.
+  static bool Function() _screenShowsContent = _appShowsContent;
+
+  static bool _appShowsContent() =>
+      WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed &&
+      !AppLockView.contentHidden;
+
+  @visibleForTesting
+  static set screenShowsContentForTest(bool Function()? check) =>
+      _screenShowsContent = check ?? _appShowsContent;
+
+  /// Whether the user sees [id] now (SC-37): its ChatScreen is mounted, that
+  /// route is uncovered (only popups above it), the app is resumed, the lock
+  /// is open and the app is not over the keyguard. Anything else: the
+  /// message stays unread, no read receipt, no disappearing timer.
+  static bool isConversationActive(String id) {
+    final helpers = _mounted[id];
+    if (helpers == null || helpers.isEmpty) return false;
+    if (!_screenShowsContent()) return false;
+    return helpers.any((h) => h._uncovered?.call() ?? false);
+  }
+
+  /// One of the mark-read triggers fired (unlock, resume, keyguard overlay
+  /// ended): every conversation seen now is marked read, with its receipts
+  /// and timers.
+  static void markViewingAsRead() {
+    for (final helpers in _mounted.values.toList()) {
+      for (final helper in helpers.toList()) {
+        helper.markIfViewing();
+      }
+    }
+  }
 
   /// Debug: expose active set for logging.
-  static String get debugActiveSet => _activeConversations.toString();
+  static String get debugActiveSet => _mounted.keys.toString();
+
+  /// The screen's check that its route is uncovered; null until attached
+  /// (counts as covered).
+  bool Function()? _uncovered;
 
   Timer? _debounceTimer;
   int _latestVisibleTimestamp = 0;
@@ -76,14 +122,29 @@ class MarkReadHelper {
 
   /// Called in ChatScreen.initState. Marks this conversation as actively viewed.
   void activate() {
-    _activeConversations.add(conversationId);
+    _mounted.putIfAbsent(conversationId, () => <MarkReadHelper>{}).add(this);
     debugPrint('[MarkReadHelper] Activated: ${logRef(conversationId)}');
   }
 
   /// Called in ChatScreen.dispose. Marks this conversation as no longer viewed.
   void deactivate() {
-    _activeConversations.remove(conversationId);
+    final helpers = _mounted[conversationId];
+    helpers?.remove(this);
+    if (helpers != null && helpers.isEmpty) _mounted.remove(conversationId);
     debugPrint('[MarkReadHelper] Deactivated: ${logRef(conversationId)}');
+  }
+
+  /// The screen's "my route is uncovered" check (ChatScreen, from its
+  /// ModalRoute and the root navigator's ViewingRouteObserver).
+  void attachRoute(bool Function() uncovered) {
+    _uncovered = uncovered;
+  }
+
+  /// Mark all as read when this conversation is seen now (entry, and the
+  /// route that covered it was popped).
+  void markIfViewing() {
+    if (_disposed) return;
+    if (isConversationActive(conversationId)) markAllVisibleAsRead();
   }
 
   /// Mark all messages as read on chat room entry.

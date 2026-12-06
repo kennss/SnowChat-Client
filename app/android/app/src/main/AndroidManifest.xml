@@ -19,7 +19,7 @@
     <uses-permission android:name="android.permission.CAMERA"/>
     <uses-feature android:name="android.hardware.camera" android:required="false"/>
 
-    <!-- Phase 10: AI 에이전틱 도구 권한 -->
+    <!-- Phase 10: AI agentic tool permissions -->
     <uses-permission android:name="android.permission.READ_CALENDAR"/>
     <uses-permission android:name="android.permission.WRITE_CALENDAR"/>
     <uses-permission android:name="android.permission.READ_CONTACTS"/>
@@ -34,14 +34,14 @@
     <uses-permission android:name="android.permission.PACKAGE_USAGE_STATS" tools:ignore="ProtectedPermissions"/>
     <uses-permission android:name="android.permission.SET_ALARM"/>
 
-    <!-- Phase 8.2 VoIP — WebRTC 음성 통화 -->
+    <!-- Phase 8.2 VoIP — WebRTC voice calls -->
     <uses-permission android:name="android.permission.RECORD_AUDIO"/>
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS"/>
     <uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30"/>
-    <!-- Android 14+ AppOps RECORD_AUDIO 강화 대응 — Phase E 에서 foregroundServiceType=microphone으로 실제 런치 -->
+    <!-- Handles the stricter Android 14+ AppOps RECORD_AUDIO — actually launched with foregroundServiceType=microphone in Phase E -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE"/>
-    <!-- Android 9+ telecom ConnectionService (Self-Managed, includesCallsInRecents=false 해당 없음) -->
+    <!-- Android 9+ telecom ConnectionService (Self-Managed, includesCallsInRecents=false does not apply) -->
     <uses-permission android:name="android.permission.MANAGE_OWN_CALLS"/>
     <uses-permission android:name="android.permission.WAKE_LOCK"/>
     <!-- Android 10+ full-screen incoming-call UI over the lock screen. On
@@ -69,21 +69,21 @@
              is no way to render /call in a separate Activity without a
              native Foreground Service rewrite — out of scope for now.
 
-             So MainActivity is once again the call host. The keyguard-bypass
-             attributes here are scoped to the call path by Dart-side route
-             logic: /call is the only route pushed via the Accept flow, and
-             when it ends with the keyguard still locked we run
-             SystemNavigator.pop() to finish this Activity instead of
-             popping into the underlying chat route. That post-call
-             finish closes the only meaningful security gap of this setup.
+             So MainActivity is the call host. SC-37 (2026-12-01): it is NOT
+             shown over the keyguard by this manifest (no showWhenLocked /
+             turnScreenOn — the incoming-call Activities turn the screen on).
+             MainActivity calls setShowWhenLocked itself, only for a call: a
+             user accept proven in this process (KeyguardCallGrant, recorded
+             by the fork's TransparentActivity) or a call Dart reports under
+             way (D15). Dart's app lock covers everything but the call screen
+             while the app is over the keyguard, and a call that ends there
+             finishes the Activity (SystemNavigator.pop()).
         -->
         <activity
             android:name=".MainActivity"
             android:exported="true"
             android:launchMode="singleTask"
             android:taskAffinity=""
-            android:showWhenLocked="true"
-            android:turnScreenOn="true"
             android:theme="@style/LaunchTheme"
             android:configChanges="orientation|keyboardHidden|keyboard|screenSize|smallestScreenSize|locale|layoutDirection|fontScale|screenLayout|density|uiMode"
             android:hardwareAccelerated="true"
@@ -96,6 +96,13 @@
               android:name="io.flutter.embedding.android.NormalTheme"
               android:resource="@style/NormalTheme"
               />
+            <!-- SC-37: Flutter's own deep linking is off — it handed a link to
+                 the router past the app lock. app_links reads the launch and
+                 new intents itself and gives them to the navigation queue. -->
+            <meta-data
+              android:name="flutter_deeplinking_enabled"
+              android:value="false"
+              />
             <intent-filter>
                 <action android:name="android.intent.action.MAIN"/>
                 <category android:name="android.intent.category.LAUNCHER"/>
@@ -104,12 +111,12 @@
                  Phase 1 first-contact deeplinks (custom scheme):
                    - snowchat://invite/<code>  → community join
                    - snowchat://user/<id>      → friend add (A shares their own id)
-                 BROWSABLE 없으면 외부 메신저(카톡 등)에서 클릭한 링크가 못 들어옴.
-                 DEFAULT 없으면 OS 가 자동 분기 시 후보에서 제외.
-                 host 뒤 path 는 와일드카드 — code/id 자체는 router 에서 파싱.
+                 Without BROWSABLE, a link tapped in an outside messenger (KakaoTalk etc.) cannot get in.
+                 Without DEFAULT, the OS leaves us out of the candidates when it routes automatically.
+                 The path after the host is a wildcard — the code/id itself is parsed in the router.
                  Both snowchat hosts pooled here (invite, user) so the scheme
-                 resolves for either; the router (_rewriteDeeplink) + DeeplinkHandler
-                 disambiguate by host.
+                 resolves for either; DeeplinkHandler disambiguates by host and
+                 hands the path to the navigation queue (SC-37).
                  Phase 2 = https://snowchat.calidalab.ai/{invite,u}/* (autoVerify=true).
             -->
             <intent-filter android:autoVerify="false">

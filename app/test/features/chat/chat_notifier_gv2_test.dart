@@ -15,7 +15,8 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-11-20
-/// @lastUpdated 2026-11-22 (a settled 1:1 message is not shown twice). Earlier 2026-11-22 (no status-event case: the chat no longer listens to them). Earlier 2026-11-21 (P5.6: a refused file leaves no plaintext copy; P5.6: a failed clear / leave / end leaves the disappearing-message timers running). Earlier 2026-11-21 (onUserWrote: a 1:1 message the user writes vouches for its peer). Earlier 2026-11-20 (v1 groups removed: the chat has no message_deleted listener of its own)
+/// @lastUpdated 2026-12-06 (SC-58: in a 1:1, typing_stop goes out only after a typing_start did — nothing with the switch
+///              off, nothing for a start whose switch read resolved after the stop). Earlier 2026-12-01 (SC-39: the fakes take the link preview argument). Earlier 2026-11-22 (a settled 1:1 message is not shown twice). Earlier 2026-11-22 (no status-event case: the chat no longer listens to them). Earlier 2026-11-21 (P5.6: a refused file leaves no plaintext copy; P5.6: a failed clear / leave / end leaves the disappearing-message timers running). Earlier 2026-11-21 (onUserWrote: a 1:1 message the user writes vouches for its peer). Earlier 2026-11-20 (v1 groups removed: the chat has no message_deleted listener of its own)
 ///
 /// @functions
 ///  - main(): the cases above
@@ -32,9 +33,12 @@ import 'package:drift/native.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:snowchat/core/group_v2/gv2_messaging.dart' show Gv2NotSendable;
+import 'package:snowchat/core/link_preview/link_preview.dart';
 import 'package:snowchat/core/messaging/direct_outbox.dart';
 import 'package:snowchat/core/network/file_service.dart';
 import 'package:snowchat/core/network/socket_manager.dart';
+import 'package:snowchat/core/privacy/privacy_switches.dart';
+import 'package:snowchat/core/storage/secure_storage.dart';
 import 'package:snowchat/core/storage/database.dart' hide Conversation;
 import 'package:snowchat/features/chat/models/message.dart';
 import 'package:snowchat/features/chat/providers/chat_provider.dart';
@@ -80,6 +84,14 @@ class _Socket extends Fake implements sio.Socket {
   void dispose() {}
 }
 
+/// The stored typing-indicators switch, as PrivacySwitches reads it.
+class _TypingSwitch extends Fake implements SecureStorageService {
+  _TypingSwitch(this.on);
+  final bool on;
+  @override
+  Future<bool> getTypingIndicators() async => on;
+}
+
 class _Manager extends Fake implements sio_manager.Manager {
   final _Socket owner;
   _Manager(this.owner);
@@ -103,6 +115,7 @@ class _Outbox extends Fake implements DirectOutbox {
     String? replyToId,
     String? replyToPreview,
     String? replyToSenderId,
+    LinkPreview? linkPreview,
   }) async =>
       texts.add(messageId);
 }
@@ -168,6 +181,7 @@ class _Actions implements Gv2ChatActions {
     String? replyToId,
     String? replyToPreview,
     String? replyToSenderId,
+    LinkPreview? linkPreview,
     Object? attachment,
   }) async {
     calls.add('send');
@@ -515,6 +529,61 @@ void main() {
     ]);
     await pumpEventQueue();
     expect(chat.state.messages.map((m) => m.id), ['cmserver2']);
+  });
+
+  group('typing in a 1:1 (SC-58)', () {
+    const peer = 'snow0123456789abcdef0123456789abcdef';
+    tearDown(() => PrivacySwitches.storage = SecureStorageService.new);
+
+    Future<void> open1to1({required bool typingOn}) async {
+      PrivacySwitches.storage = () => _TypingSwitch(typingOn);
+      socketManager = SocketManager();
+      socket = _Socket();
+      socketManager.attachForTest(socket);
+      socket.handlers['connect']!(null);
+      repo = _Repo(const [])
+        ..groupId = null
+        ..recipientId = peer;
+      chat = ChatNotifier(
+        peer,
+        repository: repo,
+        markReadHelper: _MarkRead(),
+        socketManager: socketManager,
+        mySnowId: _me,
+      );
+      await pumpEventQueue();
+    }
+
+    List<String> typingEvents() => socket.emitted.where((e) => e.startsWith('typing')).toList();
+
+    test('with the switch off nothing is sent — no start, no stop', () async {
+      await open1to1(typingOn: false);
+      chat.onUserTyping();
+      await pumpEventQueue();
+      chat.onUserStoppedTyping();
+      await chat.sendMessage('hi'); // a send stops typing too
+      await pumpEventQueue();
+      expect(typingEvents(), isEmpty);
+    });
+
+    test('with the switch on a stop follows the start, once', () async {
+      await open1to1(typingOn: true);
+      chat.onUserTyping();
+      await pumpEventQueue();
+      expect(typingEvents(), ['typing_start']);
+      chat.onUserStoppedTyping();
+      chat.onUserStoppedTyping();
+      await pumpEventQueue();
+      expect(typingEvents(), ['typing_start', 'typing_stop']);
+    });
+
+    test('a start whose switch read resolves after the stop is not sent', () async {
+      await open1to1(typingOn: true);
+      chat.onUserTyping();
+      chat.onUserStoppedTyping(); // before the switch read resolved
+      await pumpEventQueue();
+      expect(typingEvents(), isEmpty);
+    });
   });
 
   group('vouching', () {

@@ -1,7 +1,7 @@
 name: snowchat
 description: E2EE Messenger
 publish_to: 'none'
-version: 1.0.0+1009
+version: 1.0.0+1010
 
 environment:
   sdk: ^3.11.0
@@ -62,8 +62,10 @@ dependencies:
   qr_flutter: ^4.1.0
   mobile_scanner: ^7.2.0  # Flutter ≥3.29 OK (Spike S7)
 
-  # Deeplink (snowchat:// invite links — Phase 1, Phase 2 = Universal/App Link)
-  app_links: ^6.3.2
+  # Deeplink (snowchat:// invite links — Phase 1, Phase 2 = Universal/App Link).
+  # 7.0.x: UIScene support (iOS cold-start links without Flutter's own deep
+  # linking, SC-37). Not 7.1+: it needs Flutter 3.44 and AGP 9.
+  app_links: '>=7.0.0 <7.1.0'
 
   # UI
   shimmer: ^3.0.0

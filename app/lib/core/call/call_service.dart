@@ -6,7 +6,17 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-04-17
-/// @lastUpdated 2026-11-30 (ICE restart that can reconnect: only the offerer restarts (both sides
+/// @lastUpdated 2026-12-01 (comments translated to English). Earlier 2026-12-01 (SC-36 / SC-51 / SC-43: a call signal counts only from the call's peer —
+///              once bound (_remoteSnowchatId), any other sender's signal is dropped (an invite
+///              gets the busy path); the offerer applies no offer; before an invite binds the
+///              call, rtc_offers wait in a per-sender buffer (4 senders, the latest each, 60 s;
+///              unvouched senders evicted first); an unbound call_end only closes the system
+///              call windows of that call id (narrowed Fix B — UnboundCallEnd, no _cleanup),
+///              decided from CallKitManager.systemCallWindows; remote events are handled one at
+///              a time (remoteEventsSettled); the fingerprint key is the bound peer's, pinned at
+///              the first check; the answer goes to the bound peer; busy and recently-ended
+///              replies only to a known peer; ice_candidate handling removed; no full call id in
+///              a log line). Earlier 2026-11-30 (comment: the call id matches the UUID-only nonce form). Earlier 2026-11-30 (ICE restart that can reconnect: only the offerer restarts (both sides
 ///              used to, and the two offers collided); a restart SDP is sent after its candidates
 ///              are gathered (trickle is off — the restart offer used to carry none, and the
 ///              answer returned before gathering); each restart SDP is made with freshly issued
@@ -53,27 +63,27 @@
 ///              override params so the terminal CallServiceEvent carries the
 ///              correct callId/remoteSnowchatId even though _cleanup wipes the
 ///              fields beforehand. Solves user-reported "Galaxy keeps ringing
-///              after iPhone cancels + missed-call message 0건" matrix that
-///              only reproduces on lock / swipe-dismiss). Earlier 2026-05-03 (v213: _startRingtone 에 audio_session 명시 setup
-///              (Playback category + setActive(true)). v212 에서 누락된
-///              부분 — audioplayers 가 default category (SoloAmbient) 로
-///              silent 재생되던 회귀 (CLAUDE.md §2.7). 사용자 매트릭스
-///              "v212 빌드 후 화면 OK 벨 0" log 분석 결과 ringing 페이즈
-///              audio assertion 0건 확인. Earlier v212: re-add iOS FG-only
+///              after iPhone cancels + missed-call message: 0" matrix that
+///              only reproduces on lock / swipe-dismiss). Earlier 2026-05-03 (v213: explicit audio_session setup in _startRingtone
+///              (Playback category + setActive(true)). The part missed in v212 —
+///              a regression where audioplayers played silently on the default
+///              category (SoloAmbient) (CLAUDE.md §2.7). User matrix
+///              "after the v212 build, screen OK, ring 0" — log analysis confirmed the ringing phase
+///              had 0 audio assertions. Earlier v212: re-add iOS FG-only
 ///              in-app ringtone fallback.
 ///              v207 strip-all-ringtone was correct for BG/Lock (cold-launch
-///              audio priority race) but iOS FG 의 PushKit CallKit banner
-///              는 system ringtone 을 안정적으로 안 들려줌 (사용자 매트릭스:
-///              "FG 수신 화면 OK but 벨 안 울림"). lifecycle.resumed +
-///              Platform.isIOS gate 로 BG/Lock race 회피. Earlier v207:
+///              audio priority race) but the iOS FG PushKit CallKit banner
+///              does not reliably play the system ringtone (user matrix:
+///              "FG incoming screen OK but no ring"). lifecycle.resumed +
+///              Platform.isIOS gate avoids the BG/Lock race. Earlier v207:
 ///              handleIncomingInvite removes our-side iOS
 ///              ringtone (_configureAudioSessionForRingtone + _startRingtone).
 ///              Phase E-2 v3.1 PushKit/CallKit owns the system ringtone now —
-///              our Dart-side path was 임시 코드 and triggered OSStatus
+///              our Dart-side path was temporary code and triggered OSStatus
 ///              560557684 (insufficient priority) when audio_session.setActive
 ///              fired before CallKit accept granted ownership in BG cold-launch
 ///              window. Throw cascaded to cleanup(ended) and the call died
-///              before user could see CallKit UI (매트릭스 "BG 3초 후 안 뜸").
+///              before user could see CallKit UI (matrix "BG: does not show after 3 s").
 ///              v206 server iOS-always-push made this race observable. v205:
 ///              pre-warm RTCAudioSession singleton before
 ///              CallKit fires didActivate by acquiring the local stream first
@@ -100,7 +110,7 @@
 ///              speaker) instead of _configureAudioSession (PlayAndRecord +
 ///              VoiceChat). VoiceChat routes ringtone to earpiece + applies
 ///              voice processing → user perceives ringtone as silent because
-///              phone is on table/in pocket (matrix test 2 회귀 발견).
+///              phone is on table/in pocket (regression found in matrix test 2).
 ///              acceptCall continues with playAndRecord+voiceChat for WebRTC.
 ///              Trade-off: Playback honors iOS Silent Switch (intended OS
 ///              behavior). Earlier v202: _generateCallId switched from raw
@@ -115,7 +125,7 @@
 ///              lost the priority contest → exception bubbled up to
 ///              acceptPendingVoipCallWithEnvelopes' catch → endCall(nonce) →
 ///              CallKit dismissed → user perceived the chronic
-///              "수신 스와이프하고 꺼짐" pattern (~50% intermittent).
+///              "swiped to answer and it died" pattern (~50% intermittent).
 ///              CallKit activates the session for us via
 ///              provider:didActivateAudioSession: once the Ringtone tears
 ///              down, so swallowing here is safe. Earlier v199:
@@ -132,6 +142,11 @@
 ///  - CallService._sendCallEndUnawaited(): call_end without waiting for the ack
 ///  - CallService._scheduleIncomingTimeout() / _cancelIncomingTimeout(): callee ring timeout
 ///  - CallService.toggleMute() / toggleSpeaker()
+///  - CallService._enqueueRemoteEvent() / remoteEventsSettled(): one remote event at a time
+///  - CallService._dispatchRemoteEvent(): the binding rules (bound peer / unbound) — SC-36
+///  - CallService._bufferOffer() / _takeOfferSlot(): per-sender offer buffer before the invite binds
+///  - CallService._handleUnboundEnd(): narrowed Fix B — closes only the windows of that call id
+///  - CallService.isCallPeer(snowId): the bound peer of an outgoing / connecting / active call
 ///  - CallService.handleRemote*(): dispatch CallSignaling incoming events
 ///  - CallService._fingerprintSignatureField(sdp): fpSig of an SDP this device sends, or null (SC-10)
 ///  - CallService._endOnLocalSigningFailed(callId): end the call when this device cannot sign
@@ -143,11 +158,13 @@
 ///  - CallService._endOnIceRecoveryExhausted(): end the call and tell the peer (call_end failed)
 ///  - CallService._armIceGather() / _waitForIceGatherAndGetLocalSdp(): one gathering round per SDP sent
 ///  - CallService.attachCallForTest(): test seam — a call on a peer connection from peerConnectionFactory
+///  - CallService.bufferedOfferOf(sender): test seam — the offer buffered for a sender
 ///  - CallService._cleanup(): memory wipe (§23.4.5) + assert verification
 ///  - CallService._startRingback() / _stopRingback() / _playBusyTone() (Phase J §26)
 ///  - CallService._startRingtone() / _stopRingtone() (v212, iOS FG fallback)
 
 import 'dart:async';
+import 'dart:collection' show Queue;
 import 'dart:io' show Platform;
 import 'dart:math';
 
@@ -207,6 +224,40 @@ class CallSasEvent {
   final String sas;
 }
 
+/// SC-36 narrowed Fix B: a call_end arrived while no call is bound here.
+/// CallNotifier closes [windowIds] — the system call windows of [callId]
+/// that no bound call owns (ringing, or accepted with the invite not yet
+/// read) — and inserts the missed-call row when [missedCall] (a window
+/// matched, or the sender is an account this user vouched for). Nothing else
+/// of the app's state changes.
+class UnboundCallEnd {
+  const UnboundCallEnd({
+    required this.callId,
+    required this.senderSnowchatId,
+    required this.windowIds,
+    required this.missedCall,
+    this.senderDisplayName,
+  });
+
+  final String callId;
+  final String senderSnowchatId;
+
+  /// The name this device knows for the sender (never one it sent).
+  final String? senderDisplayName;
+  final List<String> windowIds;
+  final bool missedCall;
+}
+
+/// A buffered rtc_offer of one sender (see CallService._bufferOffer).
+class _BufferedOffer {
+  _BufferedOffer(this.event, this.known, this.expiry);
+  final CallSignalingEvent event;
+
+  /// The sender is an account this user vouched for: evicted last.
+  final bool known;
+  final Timer expiry;
+}
+
 /// WebRTC P2P voice call manager.
 ///
 /// Owned by CallNotifier; state transitions happen only in CallNotifier.
@@ -220,14 +271,18 @@ class CallService {
     Future<Uint8List?> Function(String snowId)? peerFingerprintKey,
     String? Function(String snowId)? peerName,
     PeerConnectionFactory? peerConnectionFactory,
+    Future<bool> Function(String snowId)? isVouched,
+    Future<List<SystemCallWindow>> Function()? systemCallWindows,
   })  : _peerName = peerName,
+        _isVouched = isVouched,
+        _systemCallWindows = systemCallWindows ?? callKit?.systemCallWindows,
         _peerConnectionFactory = peerConnectionFactory ?? createPeerConnection,
         _signaling = signaling,
         _turnManager = turnManager,
         _callKit = callKit,
         _fingerprintSigningSeed = fingerprintSigningSeed,
         _peerFingerprintKey = peerFingerprintKey {
-    _signalingSub = _signaling.onSignalingEvent.listen(_dispatchRemoteEvent);
+    _signalingSub = _signaling.onSignalingEvent.listen(_enqueueRemoteEvent);
     // v2.5 (2026-05-03): _subscribeToAudioSessionEvents removed. The previous
     // design registered a setMethodCallHandler on `snowchat/voip_native`,
     // colliding with VoipNativeBridge's handler — whichever provider
@@ -261,6 +316,14 @@ class CallService {
   /// event returns). Null: the UI shows the short snowId. The name a caller
   /// puts in its invite is never used.
   final String? Function(String snowId)? _peerName;
+
+  /// SC-43 §2.5-1: whether this user vouched for an account
+  /// (SignalProtocolService.isVouched). Null, or a failed read: not vouched.
+  final Future<bool> Function(String snowId)? _isVouched;
+
+  /// SC-36: the system call windows on screen, read from the plugin each time
+  /// (CallKitManager.systemCallWindows). Null (tests without CallKit): none.
+  final Future<List<SystemCallWindow>> Function()? _systemCallWindows;
   // v204 (2026-05-03): outbound CallKit registration. Null on Android (uses
   // ConnectionService Self-Managed via the same plugin internally) and in
   // tests. When non-null, startCall on iOS triggers CXStartCallAction so
@@ -290,10 +353,10 @@ class CallService {
   StreamSubscription<void>? _bridgeSystemResetSub;
 
   // Monitoring metrics (24h rolling counter, daily report).
-  // 모두 < 1% of total call accepts 가 합격 기준 (§5 acceptance).
+  // Pass criterion: all of them < 1% of total call accepts (§5 acceptance).
   int _diagAudioPriorityRaceCount = 0;        // v200 -12983 swallow trigger
   int _diagAudioSessionTimeoutCount = 0;      // 2s Completer timeout
-  int _diagFailOpenAcceptCount = 0;           // Completer null (race A 잔존 진단)
+  int _diagFailOpenAcceptCount = 0;           // Completer null (diagnosing a leftover race A)
 
   late final StreamSubscription<CallSignalingEvent> _signalingSub;
   // sync: true — see CallSignaling._eventController. Mirroring on this side so
@@ -302,8 +365,13 @@ class CallService {
   // downstream code reading state.status after _emit can race.
   final _eventController = StreamController<CallServiceEvent>.broadcast(sync: true);
   final _sasController = StreamController<CallSasEvent>.broadcast(sync: true);
+  final _unboundEndController =
+      StreamController<UnboundCallEnd>.broadcast(sync: true);
 
   Stream<CallServiceEvent> get events => _eventController.stream;
+
+  /// SC-36 narrowed Fix B — see [UnboundCallEnd].
+  Stream<UnboundCallEnd> get unboundEnds => _unboundEndController.stream;
 
   /// Emitted when Safety Number computation finishes — right after both rtc_offer/answer SDPs are obtained.
   Stream<CallSasEvent> get sasEvents => _sasController.stream;
@@ -374,15 +442,15 @@ class CallService {
   static const Duration iceGatherTimeout = Duration(seconds: 5);
 
   /// 2026-05-04 fix: caller outgoing answer timeout (RFC 3261 Timer B = 32s).
-  /// startCall 시 30s 타이머. 진짜 recipient answer (call_answer / rtc_answer)
-  /// 도착 시 cancel. 만료 시 자동 _cleanup(reason='timeout') → caller 무한
-  /// ring 차단.
+  /// 30s timer at startCall. Cancelled when the real recipient answer (call_answer / rtc_answer)
+  /// arrives. On expiry, automatic _cleanup(reason='timeout') → blocks the caller's endless
+  /// ring.
   ///
-  /// NOTE: 처음 v229 fix 는 startCall 의 offer 송신 직후 (line ~437) cancel
-  /// 했는데 이건 잘못 — 그 시점은 recipient 답 받기 전 caller 가 자기
-  /// SDP offer 보낸 직후 (optimistic connecting 전이) 라 timer 가 영영
-  /// 안 fire. 사용자 보고 (Galaxy → 5554 decline 후 45s+ ring) 의 root
-  /// cause. 진짜 answer 도착 시점 (`_handleRemoteAnswer`) 으로 옮김.
+  /// NOTE: the first v229 fix cancelled right after startCall's offer send (line ~437)
+  /// — that was wrong: that point is right after the caller sent its own
+  /// SDP offer, before the recipient answered (optimistic connecting transition), so the timer
+  /// never fired. The root cause of the user report (Galaxy → 5554 decline, then 45s+ ring).
+  /// Moved to the point the real answer arrives (`_handleRemoteAnswer`).
   Timer? _outgoingTimer;
   bool _answerReceived = false;
 
@@ -399,14 +467,15 @@ class CallService {
   static const Duration incomingRingTimeout = Duration(seconds: 65);
   Timer? _incomingTimer;
 
-  // Fix B revised (2026-05-06) — cold-start anti-replay set.
+  // Anti-replay set (Fix B 2026-05-06, narrowed 2026-12-01 — SC-36).
   //
-  // When the cold-fallback path of _handleRemoteEnd runs, we record the
-  // event's inner callId here. handleIncomingInvite + every other
-  // _handleRemote* callId-mismatch path consults this set up front: a hit
-  // means the call was already torn down via fallback, so any late-arriving
-  // invite/offer/answer/ICE for the same callId must be silently rejected
-  // (not turned into a fresh CallKit raise / late state mutation).
+  // Every call id that ended here — a bound call's end, or the narrowed Fix B
+  // closing the windows of an unbound call id — is recorded. handleIncomingInvite
+  // and the offer / answer paths consult this set up front: a hit means the
+  // call is over, so any late-arriving invite / offer / answer for the same
+  // call id is rejected (not turned into a fresh CallKit raise / late state
+  // mutation — e.g. a resumed accept injecting the invite of a window the
+  // narrowed Fix B just closed).
   //
   // Necessary because the retry_receipt mechanism (call_signaling.dart catch
   // path) can, in principle, deliver an invite for the same call AFTER call_end
@@ -442,12 +511,34 @@ class CallService {
     return _recentlyEndedCallIds.contains(callId);
   }
 
-  // [Pre-accept offer buffer — 2026-04-19]
+  // [Pre-accept offer buffer — 2026-04-19, per sender since 2026-12-01 (SC-36)]
   // The caller's startCall sends an rtc_offer right after the invite. On the receiver side _pc
   // isn't created until the user accepts (acceptCall → _createPeerConnection), so silently
   // dropping an offer that arrives in between means setRemoteDescription is never called and
   // ICE never starts. Buffer the offer and process it at the end of acceptCall.
-  CallSignalingEvent? _pendingOffer;
+  // An offer can also come before its invite (push cold start + socket reconnect). One slot
+  // per sender (the latest offer), at most [offerBufferSenders] senders, each slot
+  // [offerBufferTtl]; when full, a sender this user did not vouch for loses its slot first,
+  // the oldest first. When an invite binds the call, only its sender's slot is kept; accept
+  // replays only the bound peer's slot. Any other account's offer can never reach the call.
+  static const int offerBufferSenders = 4;
+  static const Duration offerBufferTtl = Duration(seconds: 60);
+  final Map<String, _BufferedOffer> _offerBuffer = {};
+
+  // SC-36: remote events are handled one at a time, in arrival order — the
+  // narrowed Fix B awaits the system window list, and a later event must not
+  // overtake it. When nothing is queued an event runs at once (synchronously
+  // up to its first await), so an injected invite still sets the incoming
+  // state before injectEnvelope returns.
+  final Queue<CallSignalingEvent> _remoteQueue = Queue<CallSignalingEvent>();
+  bool _draining = false;
+  Completer<void>? _drained;
+
+  // SC-36: the bound peer's Ed25519 key for the fingerprint check, looked up
+  // at the first check and kept for the call (cleared in _cleanup). Not at
+  // binding time: a pre-warm / ensureSession may still update the peer's
+  // bound record (a reinstall) before the first SDP arrives.
+  Future<Uint8List?>? _peerKey;
 
   // Phase J (Phase 8.2 §26): caller-side ringback / busy tone playback management.
   // Ringback is caller side only — callee uses the CallKit system ring on Android.
@@ -466,6 +557,16 @@ class CallService {
   String? get remoteDisplayName => _remoteDisplayName;
   bool get isMuted => _muted;
   bool get isSpeakerOn => _speakerOn;
+
+  /// SC-43 §2.5-1: [snowId] is the bound peer of the call this device is in
+  /// (outgoing, connecting or active — a call that only rings does not
+  /// count). CallSignaling asks it before an automatic recovery.
+  bool isCallPeer(String snowId) {
+    if (_remoteSnowchatId != snowId) return false;
+    return _status == CallServiceStatus.outgoing ||
+        _status == CallServiceStatus.connecting ||
+        _status == CallServiceStatus.active;
+  }
 
   // ---------------------------------------------------------------------------
   // Caller side
@@ -493,9 +594,9 @@ class CallService {
         systemCallName: systemCallName,
       );
     } on _CallCancelledException catch (e) {
-      // 2026-05-04 fix: state race audit. _cleanup 가 setup 중간에 발화한
-      // 케이스 — orphan resources (mic stream / PC) 는 이미 정리됨.
-      // 호출자에게 silent 처리.
+      // 2026-05-04 fix: state race audit. The case where _cleanup fired in the middle of
+      // setup — the orphan resources (mic stream / PC) are already cleaned up.
+      // Handled silently for the caller.
       debugPrint('[CallService] startCall cancelled mid-setup: ${e.reason}');
     }
   }
@@ -515,19 +616,21 @@ class CallService {
     _remoteDisplayName = remoteDisplayName;
     _alwaysRelay = alwaysRelay;
     _isOfferer = true;
+    // The offerer applies no offer (SC-36): nothing buffered is of use.
+    _clearOfferBuffer();
     _emit(CallServiceStatus.outgoing);
 
     // 2026-05-04 — Pre-warm Signal Double Ratchet for long-idle peers.
-    // 사용자 보고 (양 device 10min+ idle 후 첫 통화): recipient 의 stale
-    // ratchet 으로 invite envelope decrypt fail → CallKit 미표시 +
-    // caller 무한 ring (이전엔 30s timeout fix). 정공법: 1h+ idle 면
-    // sender 측에서 archive_reset force → 다음 invite 가 prekey-message
-    // (X3DH bootstrap) 형식으로 송신 → recipient 가 stale session 무시하고
-    // fresh bootstrap → 첫 시도 부터 정상 decrypt.
+    // User report (first call after both devices were idle 10min+): the recipient's stale
+    // ratchet fails to decrypt the invite envelope → CallKit not shown +
+    // caller rings forever (earlier the 30s timeout fix). The right way: if idle 1h+,
+    // force archive_reset on the sender side → the next invite is sent as a prekey-message
+    // (X3DH bootstrap) → the recipient ignores the stale session and does a
+    // fresh bootstrap → decrypts fine from the very first attempt.
     //
-    // Cost: prekey bundle fetch + X3DH ~ 1-2s. 1h 미만 활동 시엔 영향 0
-    // (lastEncryptTimestamp 가 최근). cooldown 5min 안엔 force 도 cooldown
-    // skip 되지만 startCall 의 1h threshold 가 자동 제어.
+    // Cost: prekey bundle fetch + X3DH ~ 1-2s. Zero impact with activity under 1h
+    // (lastEncryptTimestamp is recent). Within the 5min cooldown even force is cooldown-
+    // skipped, but startCall's 1h threshold controls it automatically.
     final lastSent =
         _signaling.sessionManager.lastEncryptTimestamp(recipientSnowchatId);
     final idleAge = lastSent == null
@@ -546,11 +649,11 @@ class CallService {
     }
 
     // 2026-05-04 fix: outgoing answer timeout (RFC 3261 Timer B = 32s).
-    // 사용자 보고 — recipient 가 decline/accept 했어도 sealed_call_signaling
-    // 가 server 에 도달 못 하는 race (long-idle 후 첫 시도, socket
-    // disconnect, encryption fail 등) 에서 caller 영원히 ring. Safety net
-    // 으로 30s answer 안 오면 자동 ended. _emit(connecting/active) 시점에
-    // timer cancel — 정상 path 영향 0.
+    // User report — even when the recipient declined/accepted, in the race where sealed_call_signaling
+    // never reaches the server (first attempt after long idle, socket
+    // disconnect, encryption fail, etc.) the caller rings forever. As a safety net,
+    // auto-ended if no answer comes within 30s. Timer cancelled at _emit(connecting/active)
+    // — zero impact on the normal path.
     _scheduleOutgoingTimeout();
 
     // v205 (2026-05-03): pre-warm WebRTC + RTCAudioSession singleton BEFORE
@@ -576,7 +679,7 @@ class CallService {
     // wasn't driving it. AURemoteIO ran in a degraded mode where mic capture
     // and output routing silently failed — caller and callee both heard zero
     // audio even though WebRTC reported Connected. Symptom matched the
-    // user-reported "iPhone→Galaxy 화면 동기는 되는데 양방향 무음" pattern.
+    // user-reported "iPhone→Galaxy screens are in sync but silent both ways" pattern.
     //
     // Fix: CallKit.startOutgoing → CXStartCallAction →
     // provider:didActivate:audioSession: → ClientPriority=PhoneCall →
@@ -671,9 +774,9 @@ class CallService {
       },
     );
 
-    // _emit(connecting) 은 caller 측 optimistic transition (offer 보냈으니
-    // 곧 answer 올 것이다). 실제 recipient answer 는 _handleRemoteAnswer
-    // 에서 처리 — outgoing timeout cancel 도 거기로.
+    // _emit(connecting) is the caller-side optimistic transition (we sent the offer, so
+    // the answer will come soon). The real recipient answer is handled in _handleRemoteAnswer
+    // — the outgoing timeout cancel goes there too.
     _emit(CallServiceStatus.connecting);
 
     // Phase J (§26): ringback — caller hears the "ring" tone until callee answers / ICE completes.
@@ -727,14 +830,15 @@ class CallService {
     // invite (caller retry after we already gave up + cleaned up) MUST NOT
     // raise a fresh CallKit. Send call_end back so caller stops ringing too,
     // and abort. 60s window matches server-side voip:active_push TTL.
+    // SC-43 §2.5-6: the reply goes only to an account this user vouched for
+    // (the call's peer is already wiped — core/call/CLAUDE.md §5.2).
     if (_isRecentlyEnded(callId)) {
-      debugPrint('[CallService] handleIncomingInvite REJECTED — '
-          'callId=$callId in _recentlyEndedCallIds (replay after fallback). '
-          'Replying call_end to caller.');
-      unawaited(_signaling.sendSealedSignaling(
-        recipientSnowchatId: callerSnowchatId,
-        eventType: 'call_end',
-        innerPayload: {'callId': callId, 'reason': 'ended'},
+      debugPrint('[CallService] invite for a call that already ended — rejected');
+      unawaited(_replyEndIfKnown(
+        callerSnowchatId,
+        callId,
+        reason: 'ended',
+        boundPeerCounts: false,
       ));
       return;
     }
@@ -744,15 +848,18 @@ class CallService {
     // path + socket relay). The second arrival must NOT fall through to the
     // `_status != idle` busy branch — that would teardown the in-flight call.
     if (_status == CallServiceStatus.incoming && _callId == callId) {
-      debugPrint('[DIAG:CallService] handleIncomingInvite dedup callId=$callId');
+      debugPrint('[CallService] invite dedup — the same call already rings');
       return;
     }
     if (_status != CallServiceStatus.idle) {
-      // Busy — decline immediately (§9.3)
-      unawaited(_signaling.sendSealedSignaling(
-        recipientSnowchatId: callerSnowchatId,
-        eventType: 'call_end',
-        innerPayload: {'callId': callId, 'reason': 'busy'},
+      // Busy (§9.3) — told only to a known peer (SC-43 §2.5-6): the call's
+      // own peer or an account this user vouched for. Any other account's
+      // invite is dropped without a word ("in a call" is a presence signal).
+      unawaited(_replyEndIfKnown(
+        callerSnowchatId,
+        callId,
+        reason: 'busy',
+        boundPeerCounts: true,
       ));
       return;
     }
@@ -760,30 +867,32 @@ class CallService {
     _remoteSnowchatId = callerSnowchatId;
     _remoteDisplayName = callerDisplayName;
     _alwaysRelay = remoteWantsRelay;
+    // SC-36: the call is bound to its caller — only its buffered offer stays.
+    _keepOfferSlotOnly(callerSnowchatId);
     _emit(CallServiceStatus.incoming);
     _scheduleIncomingTimeout(callId);
     // v207 (2026-05-03) — receiver-side ringtone deleted on both platforms.
     // CallKit (iOS, via PushKit Phase E-2 v3.1) and ConnectionService Self-
     // Managed (Android) own the system ringtone now. Our Dart-side ringtone
-    // was Phase E-2 이전 임시 코드인데, v206 의 iOS-always-push 와 짝이 맞지
-    // 않아 회귀 유발: PushKit 으로 cold-launch 된 BG process 에서
-    // _configureAudioSessionForRingtone → audio_session.setActive(true) 가
-    // CallKit accept 전에 ownership 없이 호출되어 OSStatus 560557684
+    // was temporary code from before Phase E-2, and it did not pair with v206's iOS-always-push,
+    // causing a regression: in a BG process cold-launched by PushKit,
+    // _configureAudioSessionForRingtone → audio_session.setActive(true) was
+    // called without ownership before CallKit accept → OSStatus 560557684
     // (insufficient priority) throw → unhandled inside unawaited block →
-    // Dart isolate 가 cleanup(ended) cascade → state=incoming → ended 직행 →
-    // CallKit UI 사라짐 (사용자 매트릭스: "BG 3초 후 발신 → 안 뜸").
+    // Dart isolate cascades cleanup(ended) → state=incoming → straight to ended →
+    // CallKit UI disappears (user matrix: "BG, call after 3 s → does not show").
     //
-    // 정공법: 우리 측 ringtone 호출 자체를 제거. Phase E-2 v3.1 검증 (2026-
-    // 05-02 memory project_voip_pushkit_blocked.md) 후 모든 iOS 사용자가
-    // PushKit token 등록 상태이므로 회귀 위험 0. acceptCall 의 audio session
-    // 설정 흐름은 변경 없음 (CallKit accept → didActivate → completer await).
+    // The right way: remove our own ringtone call entirely. After Phase E-2 v3.1 verification (2026-
+    // 05-02 memory project_voip_pushkit_blocked.md) every iOS user is
+    // registered with a PushKit token, so zero regression risk. acceptCall's audio session
+    // setup flow is unchanged (CallKit accept → didActivate → completer await).
     //
-    // v212 (2026-05-03): iOS FG 만 ringtone 부활. PushKit CallKit 의 FG
-    // banner 는 system ringtone 안정적으로 안 들려줌 (사용자 매트릭스: "FG
-    // 수신 화면 OK but 벨 안 울림"). lifecycle.resumed gate 로 BG cold-
-    // launch 의 OSStatus 560557684 race 회피 (FG 라 audio session ownership
-    // 가능). audio_session 명시 setup 안 함 — audioplayers default category
-    // (SoloAmbient/Ambient) 가 silent switch 만 존중하면 speaker 출력 정상.
+    // v212 (2026-05-03): ringtone revived for iOS FG only. The FG banner of PushKit CallKit
+    // does not reliably play the system ringtone (user matrix: "FG
+    // incoming screen OK but no ring"). The lifecycle.resumed gate avoids the BG cold-
+    // launch OSStatus 560557684 race (FG, so audio session ownership is
+    // possible). No explicit audio_session setup — as long as audioplayers' default category
+    // (SoloAmbient/Ambient) only respects the silent switch, speaker output is fine.
     if (!kIsWeb && Platform.isIOS) {
       final lifecycle = WidgetsBinding.instance.lifecycleState;
       if (lifecycle == AppLifecycleState.resumed) {
@@ -797,16 +906,15 @@ class CallService {
     try {
       await _acceptCallImpl(localAlwaysRelay: localAlwaysRelay);
     } on _CallCancelledException catch (e) {
-      // 2026-05-04 fix: state race audit. cleanup 가 accept 중간 발화 →
-      // orphan resources 정리됨 → silent return.
+      // 2026-05-04 fix: state race audit. cleanup fires in the middle of accept →
+      // orphan resources cleaned up → silent return.
       debugPrint('[CallService] acceptCall cancelled mid-setup: ${e.reason}');
     }
   }
 
   Future<void> _acceptCallImpl({required bool localAlwaysRelay}) async {
-    // [DIAG-VOIP-2026-04-19] For tracing acceptCall step timing. Remove after diagnosis.
     final sw = Stopwatch()..start();
-    debugPrint('[DIAG:CallService] acceptCall ENTER');
+    debugPrint('[CallService] acceptCall ENTER');
     if (_status != CallServiceStatus.incoming) {
       throw StateError('No incoming call to accept');
     }
@@ -817,25 +925,25 @@ class CallService {
 
     // Phase 8.2 v2.1 — Audio session CallKit delegation.
     //
-    // 변경 전: await _configureAudioSession();
-    //   → AVAudioSession.setActive(true) 직접 호출 → CallKit ActivationContext 가
-    //     아직 PhoneCall priority 부여 전 → callservicesd Ringtone interrupt 거부 →
-    //     -12983 → audio activate fail → 첫 accept 무시 ("두 번 탭" UX bug).
+    // Before: await _configureAudioSession();
+    //   → calls AVAudioSession.setActive(true) directly → CallKit ActivationContext has
+    //     not granted PhoneCall priority yet → callservicesd refuses the Ringtone interrupt →
+    //     -12983 → audio activate fail → first accept ignored ("tap twice" UX bug).
     //
-    // 변경 후: AVAudioSession 카테고리/모드는 100% native (CXProviderDelegate.
-    //   provider:performAnswerCallAction:) 에서 setup. 우리는 CallKit 의 didActivate
-    //   콜백을 기다린 후 WebRTC peer connection 시작.
+    // After: AVAudioSession category/mode is set up 100% natively (CXProviderDelegate.
+    //   provider:performAnswerCallAction:). We wait for CallKit's didActivate
+    //   callback, then start the WebRTC peer connection.
     //
     // FAIL-OPEN PATH (intentional contract):
-    //   _audioSessionActivatedCompleter == null 인 경우는 두 가지:
-    //   (a) Race A 잔존 (alias mismatch) — CallNotifier 의 stale guard 가
-    //       prepareAudioSessionAwaiter() 호출 전에 차단됨. Dart state machine 의
-    //       다른 경로 (예: in-app IncomingCallScreen 의 직접 acceptCall 호출) 로
-    //       여기 도달.
-    //   (b) Caller path 의 acceptCall 변형 (현재는 없지만 미래 호환).
-    //   → 두 경우 모두 즉시 진행. flutter_webrtc 가 native 에서 RTCAudioSession
-    //     activate 시 v200 swallow 가 -12983 catch 로 보호. 통화는 connect 됨.
-    //   → 이 경로 발생 빈도를 _diagFailOpenAcceptCount metric 으로 monitor.
+    //   _audioSessionActivatedCompleter == null happens in two cases:
+    //   (a) Leftover race A (alias mismatch) — CallNotifier's stale guard
+    //       blocked before prepareAudioSessionAwaiter() was called. Reached here through
+    //       another path of the Dart state machine (e.g. a direct acceptCall call from
+    //       the in-app IncomingCallScreen).
+    //   (b) A caller-path variant of acceptCall (none today, but for future compat).
+    //   → Both cases proceed immediately. When flutter_webrtc activates RTCAudioSession
+    //     natively, the v200 swallow protects it by catching -12983. The call connects.
+    //   → How often this path happens is monitored with the _diagFailOpenAcceptCount metric.
     if (Platform.isIOS) {
       final completer = _audioSessionActivatedCompleter;
       if (completer != null && !completer.isCompleted) {
@@ -854,7 +962,7 @@ class CallService {
             'relying on flutter_webrtc native + v200 swallow');
       }
     }
-    debugPrint('[DIAG:CallService] acceptCall audioSession ${sw.elapsedMilliseconds}ms');
+    debugPrint('[CallService] acceptCall audioSession ${sw.elapsedMilliseconds}ms');
     try {
       await _acquireLocalStream();
     } on _CallCancelledException {
@@ -870,29 +978,30 @@ class CallService {
       await declineCall(reason: reason);
       return;
     }
-    debugPrint('[DIAG:CallService] acceptCall localStream ${sw.elapsedMilliseconds}ms');
+    debugPrint('[CallService] acceptCall localStream ${sw.elapsedMilliseconds}ms');
 
     final iceServers = await _turnManager.getIceServers();
-    debugPrint('[DIAG:CallService] acceptCall iceServers ${sw.elapsedMilliseconds}ms');
+    debugPrint('[CallService] acceptCall iceServers ${sw.elapsedMilliseconds}ms');
     await _createPeerConnection(iceServers: iceServers, relay: _alwaysRelay);
-    debugPrint('[DIAG:CallService] acceptCall peerConn ${sw.elapsedMilliseconds}ms');
+    debugPrint('[CallService] acceptCall peerConn ${sw.elapsedMilliseconds}ms');
 
     await _signaling.sendSealedSignaling(
       recipientSnowchatId: _remoteSnowchatId!,
       eventType: 'call_answer',
       innerPayload: {'callId': _callId},
     );
-    debugPrint('[DIAG:CallService] acceptCall sentAnswer ${sw.elapsedMilliseconds}ms');
+    debugPrint('[CallService] acceptCall sentAnswer ${sw.elapsedMilliseconds}ms');
 
     _emit(CallServiceStatus.connecting);
-    debugPrint('[DIAG:CallService] acceptCall EXIT ${sw.elapsedMilliseconds}ms');
+    debugPrint('[CallService] acceptCall EXIT ${sw.elapsedMilliseconds}ms');
 
-    // [Pre-accept offer buffer] Process any rtc_offer that arrived before _pc was created.
-    // Usually caller sends invite + offer together, so this is almost always populated.
-    final pending = _pendingOffer;
+    // [Pre-accept offer buffer] Process the bound peer's rtc_offer that arrived before _pc was
+    // created (SC-36: only that peer's slot). Usually the caller sends invite + offer together,
+    // so this is almost always populated.
+    final peer = _remoteSnowchatId;
+    final pending = peer == null ? null : _takeOfferSlot(peer);
     if (pending != null) {
-      _pendingOffer = null;
-      debugPrint('[DIAG:CallService] processing buffered rtc_offer');
+      debugPrint('[CallService] processing the buffered rtc_offer');
       await _handleRemoteOffer(pending);
     }
   }
@@ -915,7 +1024,7 @@ class CallService {
 
   /// End call (user pressed the end button).
   Future<void> endCall() async {
-    debugPrint('[DIAG:CallService] endCall ENTER status=$_status');
+    debugPrint('[CallService] endCall ENTER status=$_status');
     // Fire-and-forget signaling — so _cleanup isn't tied to socket ack timeout.
     // If the peer is offline / socket asleep, ack may not arrive for up to 30s, forcing
     // the user to wait 30s for the 'ended → idle' transition. Ignore end-signal failures —
@@ -923,17 +1032,17 @@ class CallService {
     _sendCallEndUnawaited('ended');
     final sw = Stopwatch()..start();
     await _cleanup(endedReason: 'ended');
-    debugPrint('[DIAG:CallService] endCall cleanup ${sw.elapsedMilliseconds}ms');
+    debugPrint('[CallService] endCall cleanup ${sw.elapsedMilliseconds}ms');
   }
 
   void toggleMute() {
     final audioTrack = _localStream?.getAudioTracks().firstOrNull;
-    debugPrint('[DIAG:CallService] toggleMute audioTrack=${audioTrack != null} '
+    debugPrint('[CallService] toggleMute audioTrack=${audioTrack != null} '
         'currentMuted=$_muted');
     if (audioTrack == null) return;
     _muted = !_muted;
     audioTrack.enabled = !_muted;
-    debugPrint('[DIAG:CallService] toggleMute applied newMuted=$_muted '
+    debugPrint('[CallService] toggleMute applied newMuted=$_muted '
         'trackEnabled=${audioTrack.enabled}');
   }
 
@@ -950,60 +1059,271 @@ class CallService {
   // Remote signaling event dispatch
   // ---------------------------------------------------------------------------
 
-  Future<void> _dispatchRemoteEvent(CallSignalingEvent event) async {
-    // [DIAG-VOIP-2026-04-19] For tracing remote signal dispatch. Remove after diagnosis.
-    final sw = Stopwatch()..start();
-    debugPrint('[DIAG:CallService] dispatchRemote ENTER type=${event.type}');
+  /// Queue a remote event (SC-36: one at a time, in arrival order). When
+  /// nothing is being handled it runs at once.
+  void _enqueueRemoteEvent(CallSignalingEvent event) {
+    _remoteQueue.add(event);
+    if (!_draining) unawaited(_drainRemoteEvents());
+  }
+
+  Future<void> _drainRemoteEvents() async {
+    _draining = true;
     try {
-      switch (event.type) {
-        case 'retry_receipt':
-          // 2026-05-04 Signal Retry Receipt — recipient 가 우리가 보낸
-          // envelope decrypt 실패해서 재전송 요청. CallSignaling 의 sent
-          // cache 에서 hash 로 lookup → fresh session 으로 재암호화 + 재전송.
-          final hash = event.data['envelopeHash'] as String?;
-          if (hash == null || hash.isEmpty) return;
-          await _signaling.handleRetryReceipt(hash, event.senderSnowchatId);
-          return;
+      while (_remoteQueue.isNotEmpty) {
+        await _dispatchRemoteEvent(_remoteQueue.removeFirst());
+      }
+    } finally {
+      _draining = false;
+      final drained = _drained;
+      _drained = null;
+      drained?.complete();
+    }
+  }
 
-        case 'call_invite':
-          final callId = event.data['callId'] as String?;
-          final wantsRelay = event.data['alwaysRelay'] as bool? ?? false;
-          if (callId == null) return;
-          handleIncomingInvite(
-            callId: callId,
-            callerSnowchatId: event.senderSnowchatId,
-            remoteWantsRelay: wantsRelay,
-            // This device's name for the caller — never the invite's.
-            callerDisplayName: _peerName?.call(event.senderSnowchatId),
-          );
-          return;
+  /// Completes once every remote event received so far has been handled —
+  /// an accept that injected envelopes reads the call state after it.
+  Future<void> remoteEventsSettled() {
+    if (!_draining) return Future<void>.value();
+    return (_drained ??= Completer<void>()).future;
+  }
 
-        case 'call_answer':
-          // Callee accepted — waiting for our offer to arrive at them (already sent in startCall).
-          // Remote will now respond with rtc_answer.
-          return;
-
-        case 'rtc_offer':
-          await _handleRemoteOffer(event);
-          return;
-
-        case 'rtc_answer':
-          await _handleRemoteAnswer(event);
-          return;
-
-        case 'ice_candidate':
-          await _handleRemoteIceCandidate(event);
-          return;
-
-        case 'call_end':
-          await _handleRemoteEnd(event);
-          return;
+  /// SC-36 / SC-51 dispatch rules (design 2026-11-30-audit-1130-fixes §1.1):
+  ///  - retry_receipt: always (CallSignaling resends only to the account the
+  ///    original envelope went to).
+  ///  - bound (a peer is set): only the peer's signals count; any other
+  ///    sender's are dropped — its call_invite gets the busy path.
+  ///  - unbound: call_invite binds the call to its sender; rtc_offer waits in
+  ///    the per-sender buffer; call_end is the narrowed Fix B; anything else
+  ///    is dropped.
+  Future<void> _dispatchRemoteEvent(CallSignalingEvent event) async {
+    try {
+      if (event.type == 'retry_receipt') {
+        // 2026-05-04 Signal Retry Receipt — the recipient could not decrypt
+        // an envelope we sent and asks for it again: looked up by hash in the
+        // sent cache, re-encrypted on a fresh session and resent.
+        final hash = event.data['envelopeHash'] as String?;
+        if (hash == null || hash.isEmpty) return;
+        await _signaling.handleRetryReceipt(hash, event.senderSnowchatId);
+        return;
+      }
+      final peer = _remoteSnowchatId;
+      if (peer != null) {
+        await _dispatchBound(event, peer);
+      } else {
+        await _dispatchUnbound(event);
       }
     } catch (e) {
       debugPrint('[CallService] dispatch error: ${e.runtimeType}');
-    } finally {
-      debugPrint('[DIAG:CallService] dispatchRemote EXIT type=${event.type} ${sw.elapsedMilliseconds}ms');
     }
+  }
+
+  /// A call is bound to [peer].
+  Future<void> _dispatchBound(CallSignalingEvent event, String peer) async {
+    if (event.senderSnowchatId != peer) {
+      // Another account: no state change, no end, no reply — except its own
+      // invite, which takes the busy path (told only to a known peer).
+      if (event.type == 'call_invite') _onRemoteInvite(event);
+      return;
+    }
+    switch (event.type) {
+      case 'call_invite':
+        _onRemoteInvite(event);
+        return;
+      case 'call_answer':
+        // Callee accepted — its rtc_answer follows (our offer went in startCall).
+        return;
+      case 'rtc_offer':
+        // The offerer never applies an offer, restart or not: only it
+        // restarts ICE, and the first offer is its own.
+        if (_isOfferer) return;
+        await _handleRemoteOffer(event);
+        return;
+      case 'rtc_answer':
+        await _handleRemoteAnswer(event);
+        return;
+      case 'call_end':
+        await _handleRemoteEnd(event);
+        return;
+    }
+  }
+
+  /// No call is bound.
+  Future<void> _dispatchUnbound(CallSignalingEvent event) async {
+    switch (event.type) {
+      case 'call_invite':
+        _onRemoteInvite(event);
+        return;
+      case 'rtc_offer':
+        await _bufferOffer(event);
+        return;
+      case 'call_end':
+        await _handleUnboundEnd(event);
+        return;
+    }
+  }
+
+  void _onRemoteInvite(CallSignalingEvent event) {
+    final callId = event.data['callId'] as String?;
+    final wantsRelay = event.data['alwaysRelay'] as bool? ?? false;
+    if (callId == null) return;
+    handleIncomingInvite(
+      callId: callId,
+      callerSnowchatId: event.senderSnowchatId,
+      remoteWantsRelay: wantsRelay,
+      // This device's name for the caller — never the invite's.
+      callerDisplayName: _peerName?.call(event.senderSnowchatId),
+    );
+  }
+
+  /// Whether this user vouched for [snowId]; a failed read is no.
+  Future<bool> _vouched(String snowId) async {
+    final read = _isVouched;
+    if (read == null) return false;
+    try {
+      return await read(snowId);
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// SC-43 §2.5-6: an automatic call_end ([reason] busy / ended) goes only to
+  /// a known peer — one this user vouched for, or (when [boundPeerCounts])
+  /// the peer of the call bound now. Anyone else is not answered.
+  Future<void> _replyEndIfKnown(
+    String caller,
+    String callId, {
+    required String reason,
+    required bool boundPeerCounts,
+  }) async {
+    final known = (boundPeerCounts && caller == _remoteSnowchatId) ||
+        await _vouched(caller);
+    if (!known) return;
+    try {
+      await _signaling.sendSealedSignaling(
+        recipientSnowchatId: caller,
+        eventType: 'call_end',
+        innerPayload: {'callId': callId, 'reason': reason},
+      );
+    } catch (_) {
+      // Best effort, like every call_end.
+    }
+  }
+
+  /// SC-36: an rtc_offer while no call is bound waits in its sender's slot.
+  Future<void> _bufferOffer(CallSignalingEvent event) async {
+    if (_isRecentlyEnded(event.data['callId'] as String?)) return;
+    final sender = event.senderSnowchatId;
+    final known = await _vouched(sender);
+    // The vouch read awaited: a call bound meanwhile takes the bound rules.
+    final peer = _remoteSnowchatId;
+    if (peer != null) {
+      await _dispatchBound(event, peer);
+      return;
+    }
+    _storeOfferSlot(event, known: known);
+  }
+
+  /// Put [event] in its sender's slot (the latest offer replaces the one
+  /// before), evicting when [offerBufferSenders] senders are held: a sender
+  /// this user did not vouch for first, the oldest first.
+  void _storeOfferSlot(CallSignalingEvent event, {required bool known}) {
+    final sender = event.senderSnowchatId;
+    _offerBuffer.remove(sender)?.expiry.cancel();
+    while (_offerBuffer.length >= offerBufferSenders) {
+      final evict = _offerBuffer.entries
+          .firstWhere((e) => !e.value.known, orElse: () => _offerBuffer.entries.first)
+          .key;
+      _offerBuffer.remove(evict)?.expiry.cancel();
+    }
+    late final _BufferedOffer slot;
+    slot = _BufferedOffer(
+      event,
+      known,
+      Timer(offerBufferTtl, () {
+        if (identical(_offerBuffer[sender], slot)) _offerBuffer.remove(sender);
+      }),
+    );
+    _offerBuffer[sender] = slot;
+  }
+
+  /// The buffered offer of [sender], taken out of the buffer (null: none, or
+  /// its slot expired).
+  CallSignalingEvent? _takeOfferSlot(String sender) {
+    final slot = _offerBuffer.remove(sender);
+    if (slot == null) return null;
+    slot.expiry.cancel();
+    return slot.event;
+  }
+
+  /// Test seam: the offer buffered for [sender], if any (not taken out).
+  @visibleForTesting
+  CallSignalingEvent? bufferedOfferOf(String sender) => _offerBuffer[sender]?.event;
+
+  /// The call is bound to [sender]: every other sender's slot goes.
+  void _keepOfferSlotOnly(String sender) {
+    final others = _offerBuffer.keys.where((k) => k != sender).toList();
+    for (final k in others) {
+      _offerBuffer.remove(k)?.expiry.cancel();
+    }
+  }
+
+  void _clearOfferBuffer() {
+    for (final slot in _offerBuffer.values) {
+      slot.expiry.cancel();
+    }
+    _offerBuffer.clear();
+  }
+
+  /// SC-36 narrowed Fix B. A call_end while no call is bound closes only the
+  /// system call windows of its call id — the ringing window, or an accepted
+  /// one whose invite is not read yet (an iOS cold start reads the invite
+  /// only on accept, and has no cancel push: this is the only way its ring
+  /// stops when the caller gives up). The window list is the plugin's, read
+  /// now (CallKitManager.systemCallWindows) — never the memory of events
+  /// Dart happened to receive. No _cleanup, no state change, no buffer or
+  /// envelope-cache wipe: an end some other account queued for this device
+  /// cannot touch the next call.
+  Future<void> _handleUnboundEnd(CallSignalingEvent event) async {
+    final callId = event.data['callId'];
+    if (callId is! String || callId.isEmpty) return;
+    final sender = event.senderSnowchatId;
+    var windows = const <SystemCallWindow>[];
+    final read = _systemCallWindows;
+    if (read != null) {
+      try {
+        windows = await read();
+      } catch (e) {
+        debugPrint('[CallService] system call windows unreadable: ${e.runtimeType}');
+      }
+    }
+    final target = callId.toLowerCase();
+    final matched = <String>[
+      for (final w in windows)
+        if (w.callId != null && w.callId!.toLowerCase() == target) w.windowId,
+    ];
+    // The missed-call row is separate from the window match: a window the
+    // caller's cancel push already closed still gets its row when the
+    // sender is someone this user vouched for.
+    final missed = matched.isNotEmpty || await _vouched(sender);
+    // Both reads awaited: a call bound meanwhile takes the bound rules.
+    final peer = _remoteSnowchatId;
+    if (peer != null) {
+      await _dispatchBound(event, peer);
+      return;
+    }
+    if (matched.isEmpty && !missed) return;
+    // A resumed accept that injects this call's invite after the window
+    // closed must not bring it back as ringing.
+    if (matched.isNotEmpty) _markRecentlyEnded(callId);
+    debugPrint('[CallService] call_end with no bound call — '
+        '${matched.length} window(s) of that call closed');
+    _unboundEndController.add(UnboundCallEnd(
+      callId: callId,
+      senderSnowchatId: sender,
+      senderDisplayName: _peerName?.call(sender),
+      windowIds: matched,
+      missedCall: missed,
+    ));
   }
 
   Future<void> _handleRemoteOffer(CallSignalingEvent event) async {
@@ -1017,26 +1337,21 @@ class CallService {
     // via TestFlight v198: rtc_offer arrived 4s before user Accept, was discarded here, and
     // the call connected media-less because no remote SDP ever reached the peer connection.
     final eventCallId = event.data['callId'] as String?;
-    // Fix B revised (2026-05-06) — anti-replay: late offer for an already-ended
-    // call (e.g. caller-side retry after our cold fallback) must not pollute
-    // _pendingOffer or hit the active peer connection.
+    // Anti-replay: a late offer for an already-ended call must not reach the
+    // offer buffer or the active peer connection.
     if (_isRecentlyEnded(eventCallId)) {
-      debugPrint('[CallService] rtc_offer ignored — '
-          'callId=$eventCallId in _recentlyEndedCallIds');
+      debugPrint('[CallService] rtc_offer ignored — that call already ended');
       return;
     }
     if (_callId != null && eventCallId != _callId) {
-      debugPrint('[CallService] rtc_offer ignored — callId mismatch '
-          '(current=$_callId, incoming=$eventCallId)');
+      debugPrint('[CallService] rtc_offer ignored — another call id');
       return;
     }
     if (_pc == null) {
-      // _pc not yet exists = user hasn't pressed acceptCall yet, OR call_invite hasn't been
-      // injected yet. Buffer and process at the end of acceptCall. Concurrent calls are
-      // blocked (§9.3), so a single buffer slot is OK.
-      debugPrint('[CallService] rtc_offer arrived before peer connection — buffering '
-          '(currentCallId=$_callId, eventCallId=$eventCallId)');
-      _pendingOffer = event;
+      // _pc does not exist yet = the user hasn't pressed accept. Buffered in the
+      // peer's slot (SC-36) and processed at the end of acceptCall.
+      debugPrint('[CallService] rtc_offer arrived before the peer connection — buffered');
+      _storeOfferSlot(event, known: true);
       return;
     }
     final sdp = event.data['sdp'] as String?;
@@ -1079,8 +1394,12 @@ class CallService {
       await _endOnLocalSigningFailed(_callId);
       return;
     }
+    // SC-36: the answer goes to the bound peer — never to whoever sent the
+    // offer (the dispatcher only lets the peer's offers through anyway).
+    final peer = _remoteSnowchatId;
+    if (peer == null || _callId != eventCallId) return;
     await _signaling.sendSealedSignaling(
-      recipientSnowchatId: event.senderSnowchatId,
+      recipientSnowchatId: peer,
       eventType: 'rtc_answer',
       innerPayload: {
         'callId': _callId,
@@ -1095,21 +1414,19 @@ class CallService {
     // call's answer would be injected into the current pc.
     final eventCallId = event.data['callId'] as String?;
     if (_isRecentlyEnded(eventCallId)) {
-      debugPrint('[CallService] rtc_answer ignored — '
-          'callId=$eventCallId in _recentlyEndedCallIds');
+      debugPrint('[CallService] rtc_answer ignored — that call already ended');
       return;
     }
     if (_callId == null || eventCallId != _callId) {
-      debugPrint('[CallService] rtc_answer ignored — callId mismatch '
-          '(current=$_callId, incoming=$eventCallId)');
+      debugPrint('[CallService] rtc_answer ignored — another call id');
       return;
     }
     if (_pc == null) return;
     final sdp = event.data['sdp'] as String?;
     if (sdp == null) return;
-    // 2026-05-04 fix: 진짜 recipient answer 도착 — outgoing timeout cancel.
-    // 이 시점이 RFC 3261 의 200 OK + ACK 수신 의미. 이 후 ICE 협상 중
-    // (connecting → active) — timeout 더 안 필요.
+    // 2026-05-04 fix: the real recipient answer arrived — outgoing timeout cancel.
+    // This point means receiving the RFC 3261 200 OK + ACK. After this, during ICE negotiation
+    // (connecting → active) — no timeout needed any more.
     // SC-10: a signed fingerprint must be the peer's — else the call ends.
     if (!await _remoteFingerprintAccepted(event, sdp)) {
       await _endOnFingerprintRejected(eventCallId);
@@ -1150,20 +1467,26 @@ class CallService {
   }
 
   /// SC-10: whether the DTLS fingerprint of a received [sdp] may be used —
-  /// only when its signature (mandatory) verifies under the peer's
-  /// account-bound key (CallVerification.checkRemote); an SDP without one
-  /// ends the call as `failed`.
+  /// only when its signature (mandatory, strict Ed25519 — SC-51) verifies
+  /// under the account-bound key of the call's BOUND peer (SC-36: not of
+  /// whoever sent the event); an SDP without one ends the call as `failed`.
+  /// The key is looked up at the first check and pinned for the call: only a
+  /// newer binding the peer's account key signed could change the record.
   Future<bool> _remoteFingerprintAccepted(
     CallSignalingEvent event,
     String sdp,
   ) async {
     final keyOf = _peerFingerprintKey;
+    final peer = _remoteSnowchatId;
     final check = await CallVerification.checkRemote(
       fpSig: event.data['fpSig'],
       callId: event.data['callId'],
       sdp: sdp,
-      peerKey: () async =>
-          keyOf == null ? null : await keyOf(event.senderSnowchatId),
+      peerKey: () {
+        if (keyOf == null || peer == null) return Future<Uint8List?>.value();
+        return _peerKey ??= Future<Uint8List?>.sync(() => keyOf(peer))
+            .catchError((Object _) => null);
+      },
     );
     return check == RemoteFingerprintCheck.verified;
   }
@@ -1204,89 +1527,20 @@ class CallService {
     }
   }
 
-  Future<void> _handleRemoteIceCandidate(CallSignalingEvent event) async {
-    // [callId guard — 2026-04-21] Prevent another call's ICE candidate from polluting the
-    // current pc's ICE state and confusing connectivity checks.
-    final eventCallId = event.data['callId'] as String?;
-    if (_isRecentlyEnded(eventCallId)) {
-      debugPrint('[CallService] ice_candidate ignored — '
-          'callId=$eventCallId in _recentlyEndedCallIds');
-      return;
-    }
-    if (_callId == null || eventCallId != _callId) {
-      debugPrint('[CallService] ice_candidate ignored — callId mismatch '
-          '(current=$_callId, incoming=$eventCallId)');
-      return;
-    }
-    if (_pc == null) return;
-    final cand = event.data['candidate'] as String?;
-    final sdpMid = event.data['sdpMid'] as String?;
-    final sdpMLineIndex = event.data['sdpMLineIndex'] as int?;
-    if (cand == null) return;
-    await _pc!.addCandidate(RTCIceCandidate(cand, sdpMid, sdpMLineIndex));
-  }
-
+  /// call_end from the bound peer (the dispatcher drops everyone else's).
   Future<void> _handleRemoteEnd(CallSignalingEvent event) async {
-    // [callId guard — 2026-04-21] Defend against another call's call_end mistakenly ending
-    // the current active call. Separates from 3rd-caller paths like busy responses.
+    // [callId guard — 2026-04-21] An end for another call id of the same
+    // peer does not end this one.
     final eventCallId = event.data['callId'] as String?;
     final reason = event.data['reason'] as String? ?? 'ended';
-
-    // Fix B revised (2026-05-06) — cold-start fallback path.
-    //
-    // _callId == null means handleIncomingInvite never ran on this isolate.
-    // Most common cause: long-idle ratchet desync caused the invite envelope
-    // to fail decrypt; the catch block sent retry_receipt but call_invite is
-    // excluded from _sentCache (call_signaling.dart:215, +233 regression
-    // guard) so caller could not resend. The BG isolate (Android FCM) /
-    // PushKit handler (iOS) raised CallKit independently, so the user is
-    // staring at a ringing UI driven by a Telecom Connection that the main
-    // isolate has zero state for.
-    //
-    // Without this fallback the call_end is silently dropped (the original
-    // guard return), so the Telecom Connection lingers RINGING until the
-    // plugin's 30s ringer timeout, AND the missed-call system message never
-    // inserts (CallNotifier ended-branch gates on prevStatus == incoming
-    // which only sets when _emit(incoming) runs — handleIncomingInvite
-    // never reached _emit because decrypt failed upstream).
-    //
-    // Fallback contract:
-    //   1. Populate _callId / _remoteSnowchatId from the event so _cleanup's
-    //      pre-emit capture (override path below) sees them.
-    //   2. Mark _recentlyEndedCallIds so any late-arriving invite/offer for
-    //      the SAME callId (e.g. caller-side retry that landed after we
-    //      gave up) is rejected at handleIncomingInvite.
-    //   3. Run _cleanup with reason='cold_fallback'. CallNotifier branches
-    //      on this reason to bypass the prevStatus gate when inserting the
-    //      missed-call message + broadcasting endCall to candidate id set.
-    if (_callId == null) {
-      if (eventCallId == null || eventCallId.isEmpty) {
-        debugPrint('[CallService] call_end fallback skipped — '
-            'event.callId missing, no Connection id to dismiss');
-        return;
-      }
-      debugPrint('[CallService] call_end COLD FALLBACK — '
-          'populating _callId=$eventCallId from event '
-          '(invite never decrypted on this isolate)');
-      _callId = eventCallId;
-      _remoteSnowchatId = event.senderSnowchatId;
-      // _remoteDisplayName left null — we don't have it (would need a
-      // separate user lookup; CallNotifier's missed-call insert path
-      // tolerates null peerName and renders the snow ID prefix instead).
-      _markRecentlyEnded(eventCallId);
-      await _cleanup(endedReason: 'cold_fallback');
+    final current = _callId;
+    if (current == null || eventCallId != current) {
+      debugPrint('[CallService] call_end ignored — another call id');
       return;
     }
-
-    if (eventCallId != _callId) {
-      debugPrint('[CallService] call_end ignored — callId mismatch '
-          '(current=$_callId, incoming=$eventCallId)');
-      return;
-    }
-    // Normal path — record callId before cleanup wipes it so the anti-replay
-    // set covers a late retry-resend of the same call_end (or any other
-    // signal carrying the same callId).
-    if (_callId != null) _markRecentlyEnded(_callId!);
+    // Record the call id before cleanup wipes it so the anti-replay set
+    // covers a late resend of the same call's signals.
+    _markRecentlyEnded(current);
     await _cleanup(endedReason: reason);
   }
 
@@ -1320,9 +1574,9 @@ class CallService {
         {'DtlsSrtpKeyAgreement': true},
       ],
     });
-    // 2026-05-04 fix: abort-check. _cleanup 가 await 도중 발화 했으면
-    // 새로 만든 PC 는 orphan — close() 안 하면 ICE candidate 계속 수집 +
-    // network/memory leak. fire-and-forget close (cleanup 패턴과 동일).
+    // 2026-05-04 fix: abort-check. If _cleanup fired during the await,
+    // the newly created PC is an orphan — without close() it keeps gathering ICE candidates +
+    // network/memory leak. fire-and-forget close (same as the cleanup pattern).
     if (_callId == null) {
       debugPrint('[CallService] _createPeerConnection — call cancelled mid-await, '
           'closing orphan PC');
@@ -1428,11 +1682,11 @@ class CallService {
     _outgoingTimer?.cancel();
     _answerReceived = false;
     _outgoingTimer = Timer(const Duration(seconds: 30), () {
-      // 진짜 recipient answer 안 도착 + call 진행중 (ended/idle 아님) →
-      // signaling 누수 시나리오. cleanup 으로 caller 측 종료.
-      // _status == outgoing 체크 안 함 — caller 는 offer 보내자마자
-      // optimistic connecting 으로 전이하지만 실제 answer 는 아직 못 받았
-      // 을 수 있음. _answerReceived flag 로 판정.
+      // The real recipient answer did not arrive + call in progress (not ended/idle) →
+      // signaling-leak scenario. Ends the caller side via cleanup.
+      // No _status == outgoing check — the caller transitions to optimistic
+      // connecting as soon as it sends the offer, but may not have received the
+      // actual answer yet. Judged by the _answerReceived flag.
       if (!_answerReceived &&
           _status != CallServiceStatus.idle &&
           _status != CallServiceStatus.ended) {
@@ -1498,9 +1752,9 @@ class CallService {
       'audio': true,
       'video': false,
     });
-    // 2026-05-04 fix: abort-check. _cleanup 가 await 도중 발화 (`_callId =
-    // null`) 했으면 새로 acquire 한 stream 은 orphan — 정리 안 하면 마이크
-    // LED indicator 가 계속 hot 상태 (privacy + battery leak). 즉시 stop.
+    // 2026-05-04 fix: abort-check. If _cleanup fired during the await (`_callId =
+    // null`), the newly acquired stream is an orphan — if not cleaned up, the mic
+    // LED indicator stays hot (privacy + battery leak). Stop immediately.
     if (_callId == null) {
       debugPrint('[CallService] _acquireLocalStream — call cancelled mid-await, '
           'stopping orphan stream');
@@ -1535,7 +1789,7 @@ class CallService {
     // the Ringtone tears down, so swallowing the throw is safe. Without this
     // guard the exception propagates: acceptCall → acceptPendingVoipCall*
     // catch → endCall(nonce) — dismissing the call the user just answered
-    // (the chronic "수신 스와이프하고 꺼짐" pattern, intermittent ~50%).
+    // (the chronic "swiped to answer and it died" pattern, intermittent ~50%).
     // Mirrors the existing tolerance pattern in _startRingback (≈line 944).
     try {
       await session.setActive(true);
@@ -1689,20 +1943,14 @@ class CallService {
   // ---------------------------------------------------------------------------
 
   Future<void> _cleanup({String? endedReason}) async {
-    debugPrint('[DIAG:CallService] _cleanup ENTER reason=$endedReason');
+    debugPrint('[CallService] _cleanup ENTER reason=$endedReason');
     final sw = Stopwatch()..start();
 
-    // Fix B revised (2026-05-06) — capture for terminal _emit before wipe.
-    // CallNotifier's ended branch needs callId / remoteSnowchatId to:
-    //   - broadcast _callKitManager.endCall to the right Telecom Connection id
-    //   - insert the missed-call message addressed to the right peer
-    // The previous "wipe-then-emit" order silently zeroed these out for the
-    // cold-fallback path (which has no prior _emit(incoming) to seed
-    // state.callId / state.remoteSnowchatId on the CallNotifier side).
-    // Captured for ALL ended emits — pre-existing flows already had the
-    // values populated in `state.*` by prior emits, so passing them again
-    // via override is a no-op for the FG/normal path; CallNotifier's
-    // endingIds set deduplicates.
+    // Capture for the terminal _emit before the wipe (2026-05-06): CallNotifier's
+    // ended branch needs callId / remoteSnowchatId to end the right system call
+    // windows and to address the missed-call message. For the normal paths the
+    // values are already in `state.*` from earlier emits; passing them again is
+    // a no-op there.
     final capturedCallId = _callId;
     final capturedRemoteSnow = _remoteSnowchatId;
     final capturedRemoteName = _remoteDisplayName;
@@ -1740,7 +1988,7 @@ class CallService {
         } catch (_) {}
       });
     }
-    debugPrint('[DIAG:CallService] _cleanup tracksScheduled ${sw.elapsedMilliseconds}ms');
+    debugPrint('[CallService] _cleanup tracksScheduled ${sw.elapsedMilliseconds}ms');
 
     // [2026-04-19] _pc.close() sometimes hangs on iOS at the native layer — main isolate's
     // await never resolves during ICE / DTLS teardown → end button has no UI response.
@@ -1772,9 +2020,10 @@ class CallService {
       _iceGatheringCompleter!.complete();
     }
     _iceGatheringCompleter = null;
-    _pendingOffer = null;
+    _clearOfferBuffer();
+    _peerKey = null;
     _ringbackPlayer = null;
-    debugPrint('[DIAG:CallService] _cleanup wiped ${sw.elapsedMilliseconds}ms');
+    debugPrint('[CallService] _cleanup wiped ${sw.elapsedMilliseconds}ms');
 
     // audio session also fire-and-forget + timeout — on iOS setActive(false) sometimes drags
     // due to routing negotiation with other audio clients.
@@ -1811,7 +2060,7 @@ class CallService {
     assert(_ringbackPlayer == null);
 
     _status = CallServiceStatus.idle;
-    debugPrint('[DIAG:CallService] _cleanup EXIT ${sw.elapsedMilliseconds}ms');
+    debugPrint('[CallService] _cleanup EXIT ${sw.elapsedMilliseconds}ms');
   }
 
   void _emit(
@@ -1849,16 +2098,9 @@ class CallService {
     _status = status;
     _eventController.add(CallServiceEvent(
       status: status,
-      // Fix B revised (2026-05-06) — terminal 'ended' emit must carry the
-      // callId/remoteSnowchatId the call WAS using so CallNotifier's ended
-      // branch can broadcast endCall to the right Telecom Connection id and
-      // insert the missed-call message addressed to the right peer.
-      // _cleanup wipes _callId / _remoteSnowchatId BEFORE calling _emit, so
-      // without override params the ended event would always carry nulls
-      // (existing behavior — CallNotifier currently relies on `state.callId`
-      // / `state.remoteSnowchatId` from a prior incoming/connecting emit).
-      // The cold-fallback path has no prior incoming emit, so it must be
-      // able to carry the values directly via the override.
+      // The terminal 'ended' emit carries the callId / remoteSnowchatId the
+      // call WAS using (2026-05-06): _cleanup wipes the fields BEFORE calling
+      // _emit, so the values come through the override parameters.
       callId: overrideCallId ?? _callId,
       remoteSnowchatId: overrideRemoteSnowchatId ?? _remoteSnowchatId,
       remoteDisplayName: overrideRemoteDisplayName ?? _remoteDisplayName,
@@ -1871,14 +2113,13 @@ class CallService {
   /// v202 (2026-05-01): switched from raw 32-hex to UUID format so the same id
   /// can flow into the iOS CallKit / Android ConnectionService layers without
   /// hitting `UUID(uuidString:)` parse failures (the chronic
-  /// "수신 스와이프하고 꺼짐" / "발신 endCall → process dies" class). Server
+  /// "swiped to answer and it died" / "outgoing endCall → process dies" class). Server
   /// + signaling envelopes treat the field as opaque, so on-the-wire compat is
   /// preserved across v201↔v202 in-flight calls (32-hex and UUID both pass as
   /// strings; only the CallKit layer cares about the format and only ever sees
   /// fresh ids generated by this function).
   ///
-  /// Aligns with Phase 8.2 §27 nonce widening pattern (UUID-36 + base64url-43)
-  /// and lets `CallKitManager.startOutgoing()` register caller-side calls via
+  /// Same UUID form as the server's VoIP nonce (routes/calls.ts) and lets `CallKitManager.startOutgoing()` register caller-side calls via
   /// CallKit (currently no-op because the v201 UUID guard rejects 32-hex).
   String _generateCallId() {
     final rng = Random.secure();
@@ -1962,14 +2203,14 @@ class CallService {
     if (_callId == null) return; // late-fire guard (mirrors _startRingback)
     if (_ringtonePlayer != null) return;
     try {
-      // v213 (2026-05-03): audio session 명시 setup. v212 에서 누락 →
-      // audioplayers 가 default category (SoloAmbient) 로 silent 재생되던
-      // 회귀 fix. CLAUDE.md §2.7 가 정확히 이걸 경고: "iOS 는 정의되지 않은
-      // session category 에서 audioplayers silenced". Playback category +
-      // setActive(true) 로 ringtone 정상 출력. silent switch 존중 (iOS
-      // 표준 ringtone 동작). FG 라 priority race 없음 (BG cold-launch
-      // OSStatus 560557684 회피는 handleIncomingInvite 의 lifecycle gate
-      // 가 담당).
+      // v213 (2026-05-03): explicit audio session setup. Missing in v212 →
+      // fixes the regression where audioplayers played silently on the default category
+      // (SoloAmbient). CLAUDE.md §2.7 warns about exactly this: "iOS silences
+      // audioplayers in an undefined session category". Playback category +
+      // setActive(true) gives normal ringtone output. Respects the silent switch (iOS
+      // standard ringtone behavior). FG, so no priority race (avoiding the BG cold-launch
+      // OSStatus 560557684 is the job of handleIncomingInvite's lifecycle
+      // gate).
       try {
         final session = await AudioSession.instance;
         await session.configure(const AudioSessionConfiguration(
@@ -2010,15 +2251,15 @@ class CallService {
   /// block `_cleanup`. Fits within CallNotifier's 3s `ended → idle` delay.
   Future<void> _playBusyTone() async {
     if (_busyPlayer != null) {
-      debugPrint('[DIAG:CallService] _playBusyTone skipped (already playing)');
+      debugPrint('[CallService] _playBusyTone skipped (already playing)');
       return;
     }
-    debugPrint('[DIAG:CallService] _playBusyTone ENTER');
+    debugPrint('[CallService] _playBusyTone ENTER');
     try {
       final player = AudioPlayer();
       _busyPlayer = player;
       await player.play(AssetSource('audio/busy.wav'));
-      debugPrint('[DIAG:CallService] _playBusyTone play dispatched');
+      debugPrint('[CallService] _playBusyTone play dispatched');
       // Stop after 3s — busy.wav is a 2s cushion loop. Generous timing for caller UX.
       Future<void>.delayed(const Duration(seconds: 3), () async {
         try {
@@ -2030,7 +2271,7 @@ class CallService {
         if (identical(_busyPlayer, player)) {
           _busyPlayer = null;
         }
-        debugPrint('[DIAG:CallService] _playBusyTone disposed');
+        debugPrint('[CallService] _playBusyTone disposed');
       });
     } catch (e) {
       debugPrint('[CallService] _playBusyTone failed: ${e.runtimeType}: $e');
@@ -2144,8 +2385,10 @@ class CallService {
     }
     _recentlyEndedExpirers.clear();
     _recentlyEndedCallIds.clear();
+    _remoteQueue.clear();
     await _eventController.close();
     await _sasController.close();
+    await _unboundEndController.close();
     await _cleanup();
     // Phase J: also fully clean up any pending busy tone player.
     final busy = _busyPlayer;
@@ -2161,12 +2404,12 @@ class CallService {
   }
 }
 
-/// 2026-05-04 fix: state race audit. startCall / acceptCall 의 async chain
-/// (_acquireLocalStream / _createPeerConnection 등) 도중에 _cleanup 가
-/// 다른 곳 (소켓 disconnect, decline, cleanup-by-end) 에서 fire 되어
-/// `_callId = null` 로 만들면, 새로 생성한 mic stream / PeerConnection 이
-/// orphan 으로 leak. 이 sentinel exception 을 던져서 caller 에서 silent
-/// catch + 정리. 정리 자체는 throw 직전에 (track.stop / pc.close) 수행됨.
+/// 2026-05-04 fix: state race audit. If, during the async chain of startCall / acceptCall
+/// (_acquireLocalStream / _createPeerConnection etc.), _cleanup gets fired
+/// from elsewhere (socket disconnect, decline, cleanup-by-end) and sets
+/// `_callId = null`, the newly created mic stream / PeerConnection
+/// leaks as an orphan. Throw this sentinel exception so the caller silently
+/// catches + cleans up. The cleanup itself is done right before the throw (track.stop / pc.close).
 class _CallCancelledException implements Exception {
   const _CallCancelledException(this.reason);
   final String reason;

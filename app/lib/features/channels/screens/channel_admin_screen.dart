@@ -3,7 +3,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-04-06
-/// @lastUpdated 2026-11-23 (no account, conversation or community id in a log line — logRef). Earlier 2026-11-22 (the avatar is fetched with POST /files/fetch through
+/// @lastUpdated 2026-12-01 (comments translated to English). Earlier 2026-11-23 (no account, conversation or community id in a log line — logRef). Earlier 2026-11-22 (the avatar is fetched with POST /files/fetch through
 ///              communityAvatarBytesProvider — the file id is not in a URL). Earlier 2026-11-20 (delete confirmation no longer mentions rooms). Earlier 2026-11-12 (removed the owner-only "Community NFT Fee Share" section with the NFT marketplace feature). Earlier 2026-08-05 ("Channel"→"Community" UI strings; NFT "Community Fee Share" copy left as-is). Earlier 2026-04-26 (header + inline English translation; channel avatar upload/change UI added)
 ///
 /// @functions
@@ -65,15 +65,15 @@ class _ChannelAdminScreenState extends ConsumerState<ChannelAdminScreen> {
   bool _allowMemberInvite = false;
   bool _isSaving = false;
   bool _isUploadingAvatar = false;
-  // upload-on-pick 으로 받은 새 avatar fileId. _saveSettings 에서 PUT body
-  // 의 avatarUrl 로 사용. _avatarFile 보존에 의존하지 않으므로 picker 가
-  // 떠있는 동안 OS 가 액티비티 회수해도 손실되지 않음 (업로드 완료된 fileId
-  // 만 보존).
+  // The new avatar fileId received via upload-on-pick. Used as avatarUrl in the PUT body
+  // in _saveSettings. It does not depend on keeping _avatarFile, so it is not lost even
+  // if the OS reclaims the activity while the picker is up (only the fileId of a finished
+  // upload is kept).
   String? _pendingAvatarUrl;
-  // _initFromDetail 가 매 build 마다 호출되면 사용자가 토글한 직후 setState
-  // 의 rebuild 로 detail 의 stale 값 (서버 동기화 전) 이 즉시 덮어쓰기 →
-  // 토글이 OFF 로 자동 복귀하는 버그 (allowMemberInvite, joinPolicy,
-  // category 모두 동일). 최초 1회만 init 후엔 사용자 입력만 반영.
+  // If _initFromDetail is called on every build, right after the user toggles, the setState
+  // rebuild immediately overwrites it with detail's stale value (before the server sync) →
+  // a bug where the toggle snaps back to OFF on its own (allowMemberInvite, joinPolicy,
+  // category all the same). Init only the first time; after that reflect only user input.
   bool _detailInitialized = false;
   bool _isDeleting = false;
   File? _avatarFile;
@@ -116,9 +116,9 @@ class _ChannelAdminScreenState extends ConsumerState<ChannelAdminScreen> {
   }
 
   void _initFromDetail(Map<String, dynamic> detail) {
-    // Guard: 최초 1회만 stateful 필드 초기화. setState rebuild 마다 호출되면
-    // 사용자 입력 (토글 ON, dropdown 변경 등) 이 즉시 stale server 값으로
-    // 덮여서 UI 가 입력을 받지 않는 것처럼 보임.
+    // Guard: initialize the stateful fields only the first time. If called on every setState rebuild,
+    // user input (toggle ON, dropdown change, etc.) is immediately overwritten with stale server values
+    // and the UI looks like it does not accept input.
     if (_detailInitialized) return;
     _detailInitialized = true;
 
@@ -144,16 +144,16 @@ class _ChannelAdminScreenState extends ConsumerState<ChannelAdminScreen> {
     );
     if (image == null || !mounted) return;
 
-    // 미리보기는 즉시 노출 (네트워크 왕복 전).
+    // Show the preview at once (before the network round trip).
     setState(() {
       _avatarFile = File(image.path);
       _isUploadingAvatar = true;
     });
 
-    // upload-on-pick — 갤러리 picker 가 띄워져 있는 동안 OS 가 main
-    // activity 메모리 회수하면 _avatarFile 손실되어 _saveSettings 시점에
-    // null → upload 0 회 → avatar 미반영 채로 PUT 만 성공 (사용자가 본
-    // "save 가 않됨" 의 진짜 원인). pick 직후 업로드해서 fileId 만 보존.
+    // upload-on-pick — if the OS reclaims the main activity's memory while the gallery picker
+    // is up, _avatarFile is lost, so at _saveSettings time it is
+    // null → 0 uploads → only the PUT succeeds with the avatar not applied (the real cause of
+    // the "save doesn't work" the user saw). Upload right after the pick and keep only the fileId.
     final fileId = await _uploadAvatarBytes(_avatarFile!);
     if (!mounted) return;
     setState(() {
@@ -161,7 +161,7 @@ class _ChannelAdminScreenState extends ConsumerState<ChannelAdminScreen> {
       if (fileId != null) {
         _pendingAvatarUrl = fileId;
       } else {
-        // 업로드 실패 시 미리보기 롤백
+        // Roll back the preview when the upload fails
         _avatarFile = null;
       }
     });
@@ -416,9 +416,9 @@ class _ChannelAdminScreenState extends ConsumerState<ChannelAdminScreen> {
                       color: SnowColors.textTertiary,
                       size: 32,
                     ),
-                  // upload-on-pick 진행 중 — preview 위에 spinner 오버레이.
-                  // 끝나기 전에 Save 누르면 race guard 가 잡지만 시각적
-                  // feedback 으로 명시적 표시.
+                  // upload-on-pick in progress — spinner overlay on top of the preview.
+                  // Pressing Save before it finishes is caught by the race guard, but this
+                  // shows it explicitly as visual feedback.
                   if (_isUploadingAvatar)
                     Container(
                       color: Colors.black.withValues(alpha: 0.4),
@@ -504,7 +504,7 @@ class _ChannelAdminScreenState extends ConsumerState<ChannelAdminScreen> {
           onChanged: (v) {
             setState(() {
               _joinPolicy = v ?? 'OPEN';
-              // INVITE_ONLY 면 멤버 invite 강제 off (서버 enforce 와 동기화).
+              // INVITE_ONLY forces member invite off (in sync with the server's enforcement).
               if (_joinPolicy == 'INVITE_ONLY') {
                 _allowMemberInvite = false;
               }
@@ -513,8 +513,8 @@ class _ChannelAdminScreenState extends ConsumerState<ChannelAdminScreen> {
         ),
         const SizedBox(height: SnowSizes.md),
 
-        // Allow members to invite (Telegram pattern). INVITE_ONLY 채널엔
-        // disabled — 비공개인데 누구나 초대하면 게이트키핑 무력화됨.
+        // Allow members to invite (Telegram pattern). Disabled on INVITE_ONLY
+        // channels — it's private, so if anyone can invite, the gatekeeping is defeated.
         SwitchListTile(
           contentPadding: EdgeInsets.zero,
           title: const Text('Allow members to invite',
@@ -551,7 +551,7 @@ class _ChannelAdminScreenState extends ConsumerState<ChannelAdminScreen> {
   }
 
   Future<void> _saveSettings() async {
-    // upload-on-pick 이 아직 끝나지 않은 상태로 Save 시 race 차단.
+    // Block the race of Save while upload-on-pick has not finished yet.
     if (_isUploadingAvatar) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
@@ -561,7 +561,7 @@ class _ChannelAdminScreenState extends ConsumerState<ChannelAdminScreen> {
     }
     setState(() => _isSaving = true);
 
-    // Avatar 는 _pickAvatar 에서 이미 upload 완료 → fileId 만 사용.
+    // The avatar was already uploaded in _pickAvatar → use only the fileId.
     final newAvatarUrl = _pendingAvatarUrl;
 
     final updateData = <String, dynamic>{
@@ -582,7 +582,7 @@ class _ChannelAdminScreenState extends ConsumerState<ChannelAdminScreen> {
       _currentAvatarUrl = newAvatarUrl;
       _avatarFile = null;
       _pendingAvatarUrl = null;
-      // 다른 화면들의 캐시도 새로 fetch — 채널 list 의 avatarUrl 동기화.
+      // Re-fetch the other screens' caches too — syncs the avatarUrl in the channel list.
       ref.invalidate(myChannelsProvider);
       ref.invalidate(_adminDetailProvider(widget.channelId));
     }

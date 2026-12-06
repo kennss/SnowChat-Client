@@ -7,7 +7,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-11-30
-/// @lastUpdated 2026-11-30
+/// @lastUpdated 2026-12-01 (the download page is a build setting, not the server's site — SC-49). Earlier 2026-11-30
 ///
 /// @functions
 ///  - _Adapter: HttpClientAdapter that records the request and returns a fixed answer
@@ -122,10 +122,10 @@ void main() {
       expect(isSocketUpgradeRequired('jwt expired: INVALID_TOKEN'), isFalse);
       expect(isSocketUpgradeRequired(null), isFalse);
     });
-    test('download page is the website of the server, #download', () {
-      final uri = downloadPageUri();
-      expect(uri.fragment, 'download');
-      expect(uri.path, '/');
+    test('the download page comes only from the release build (SC-49) — none in a test build', () {
+      expect(downloadPageUri(), isNull);
+      expect(() => assertReleaseDownloadInfo(isAndroid: true), returnsNormally,
+          reason: 'not a release build: nothing to enforce');
     });
   });
 

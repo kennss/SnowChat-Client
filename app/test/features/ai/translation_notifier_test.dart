@@ -5,7 +5,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-11-11
-/// @lastUpdated 2026-11-11
+/// @lastUpdated 2026-12-01 (Hangul test data written as escapes). Earlier 2026-11-11
 ///
 /// @functions
 ///  - main(): sequential processing, stale-target drop, settled no-retry,
@@ -57,13 +57,13 @@ void main() {
     expect(svc.calls, 1);
 
     for (var i = 0; i < 3; i++) {
-      svc.pending[i].complete('번역 $i');
+      svc.pending[i].complete('\u{BC88}\u{C5ED} $i'); // "translation $i"
       await _settle();
     }
     expect(svc.calls, 3);
     expect(svc.maxInFlight, 1);
     expect(n.debugState.keys, containsAll(['m1', 'm2', 'm3']));
-    expect(n.debugState['m3']!.translatedText, '번역 2');
+    expect(n.debugState['m3']!.translatedText, '\u{BC88}\u{C5ED} 2'); // "translation 2"
     n.dispose();
   });
 
@@ -75,7 +75,7 @@ void main() {
     expect(n.debugState['m1']!.isLoading, isTrue);
 
     n.updateTarget('Japanese');
-    svc.pending.single.complete('안녕하세요');
+    svc.pending.single.complete('\u{C548}\u{B155}\u{D558}\u{C138}\u{C694}'); // "hello"
     await _settle();
     expect(n.debugState.containsKey('m1'), isFalse,
         reason: 'a Korean result must not be stored after switching to Japanese');

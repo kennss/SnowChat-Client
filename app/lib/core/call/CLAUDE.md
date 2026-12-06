@@ -234,7 +234,7 @@ data: {
 // ✓ 필수 — nonce + expiresAt 만
 data: {
   type: 'incoming_call',
-  nonce,                           // 32-byte base64url, Redis key
+  nonce,                           // random UUID, Redis key
   expiresAt: String(Date.now() + 60_000),
 }
 ```
@@ -373,9 +373,19 @@ await _callSignaling.sendSealedSignaling(
 - `call_end` — 종료
 - `rtc_offer` — SDP offer
 - `rtc_answer` — SDP answer
-- `ice_candidate` — ICE 후보
-- `call_busy` — 통화 중
-- `call_ringing` — 벨소리 시작
+- `retry_receipt` — 복호 실패한 봉투의 재전송 요청(아는 상대에게만, §3.3.1)
+
+(trickle ICE가 꺼져 있어 `ice_candidate`는 보내지도 받지도 않는다. `call_busy`·`call_ringing`은 없다 — "통화 중"은 `call_end` reason `busy`.)
+
+### 3.3.1 신호는 통화 상대에게 묶인다 (SC-36·SC-51·SC-43, 2026-12-01)
+
+- **묶임**: 거는 쪽은 `startCall`, 받는 쪽은 초대(`call_invite`)가 `CallService._remoteSnowchatId`를 정한다. 묶인 동안 다른 계정의 신호는 버린다(상태 변화·종료·응답 없음). 다른 계정의 초대만 busy 경로 — busy `call_end`는 아는 상대(vouch한 계정 또는 지금 통화의 상대)에게만.
+- **거는 쪽은 어떤 offer도 적용하지 않는다**(재시작 표시가 있든 없든). answer는 묶인 상대에게만 보낸다. 지문 서명은 묶인 상대의 키로, 첫 검증 때 고정해 통화 끝까지 쓴다(엄격한 Ed25519).
+- **묶이지 않은 동안**: `rtc_offer`는 보낸 사람별 버퍼(4명, 사람마다 최신 1개, 60초; vouch하지 않은 사람의 칸부터 버림), 초대로 묶이면 그 사람 칸만 남는다. `call_end`는 **좁힌 Fix B** — 플러그인의 창 목록(`CallKitManager.systemCallWindows`: Android는 창 id = callId, iOS는 PushKit nonce → callId를 `VoipPushBridge`가 프로세스 메모리에 쥠)에서 그 callId의 창만 닫는다. `_cleanup`·상태 변화·버퍼 정리 없음. 부재중 행은 창이 맞았거나 보낸 사람을 vouch했을 때.
+- 원격 이벤트는 한 번에 하나씩, 도착 순서로 처리한다(`remoteEventsSettled`).
+- **앱이 닫은 창은 거절이 아니다**: `CallNotifier._closeSystemWindow`로 닫은 창의 ENDED·DECLINE 이벤트는 버린다. 사용자가 누른 거절만 `call_end(declined)`, 울림 시한 종료는 vouch한 상대에게만. 포크 iOS `endCall`은 넘겨받은 id의 통화만(모르는 id는 no-op), Android `endCall`·`endAllCalls`는 ENDED.
+- **복호 실패 복구**: `SignalSessionManager.recoverAfterFailedDecrypt(knownPeer: CallService.isCallPeer)` — 아는 상대에게만, 쿨다운·기기 전체 분당 6번, 리셋이 실제로 돌았을 때만 `retry_receipt`. 최근 끝난 callId의 초대에 대한 `call_end`도 vouch한 상대에게만.
+- 설계: `Documentation/TO-DO/2026-11-30-audit-1130-fixes-design.md` §1.1·§2.5.
 
 서버 측 단일 이벤트 `sealed_call_signaling`만 존재하며, 이벤트 타입은 봉투 내부. 평문으로 전달되는 것은 **수신자 ID (`recipientSnowchatId`)** 뿐 (라우팅 필수).
 
@@ -724,7 +734,7 @@ grep -rnE "_startRingtone\(\)|_startRingback\(\)" app/lib/core/call/  # ⚠ 호�
 # 2. iOS PushKit token Optional drop 방지 (§25.7 함정 #1)
 grep -rn "SwiftFlutterCallkitIncomingPlugin.sharedInstance?.setDevicePushTokenVoIP" app/ios/Runner/  # ⚠ AppDelegate didInitializeImplicitFlutterEngine 시점 확인
 # 3. nonce 형식 호환 widening 회귀 방지 (§25.7 함정 #2)
-grep -n "_noncePattern" app/lib/core/call/voip_push_handler.dart     # ⚠ base64url{43} | UUID 36 양쪽 매칭 regex 유지
+grep -n "_noncePattern" app/lib/core/call/voip_push_handler.dart     # ⚠ UUID 36만 (2026-11-30부터 서버도 UUID만 — base64url{43} 되살리지 말 것)
 # 4. Firebase swizzle 비활성 유지 (§25.7 함정 #4)
 grep -n "FirebaseAppDelegateProxyEnabled" app/ios/Runner/Info.plist  # ⚠ <false/> 유지 (true 또는 누락 시 PushKit 가로챔)
 # 5. APNs production/sandbox env 일관성 (§25.7 함정 #5)
@@ -856,4 +866,6 @@ Phase E (PushKit/CallKit/ConnectionService)
 | 2026-11-29 | W-14 — `sealed_call_signaling` ack가 받는 사람 상태를 말하지 않는다: 받아들인 신호는 모두 `{accepted: true}`(접속·오프라인·백그라운드·차단 같은 모양), 오류는 입력·한도(A-13)·없는 snowId만. ack는 입력 검사·한도·받는 사람 조회 직후, 차단 확인·푸시·큐·중계 전에 보낸다 — ack 시점이 푸시 여부를 말하지 않는다. 소켓마다 두 줄(받아들이기·보내기)로 거는 쪽 신호 순서를 지킨다. 앱 `SendResult`는 accepted / error(옛 서버의 relayed·offline도 accepted). 설계: `Documentation/TO-DO/2026-11-29-w14-call-signal-ack-design.md`. |
 | 2026-11-29 | A-8 — 통화 중계를 고를 수 있다: `TURN_PROVIDER` = `cloudflare`(기본, 지금 운영) 또는 `self`(coturn `use-auth-secret`, `TURN_URLS`·`TURN_SHARED_SECRET` — 서버가 TURN REST API 자격증명을 만든다, 사용자 이름 = 만료 시각:무작위 값). 설정 오류·운영에서 미설정이면 서버가 시작하지 않는다. 앱 변경 없음(응답 모양 `{iceServers, ttl}` 그대로). 서버 `services/TurnService.ts`, 설계 `Documentation/TO-DO/2026-11-29-a8-front-service-web-logs-turn-design.md`. |
 | 2026-11-30 | §9.5 ICE 재시작 개정 — 재시작 offer에 후보가 없었고(trickle off인데 모으기를 안 기다림, answer도 이전 라운드 Complete를 보고 바로 보냄), 양쪽이 다 재시작해 glare로 실패했다. 거는 쪽만 재시작, 재시작 SDP는 새 TURN 자격 증명(`TurnCredentialManager.invalidate` — 아무도 안 부르던 것) + 모은 뒤 전송, 다 쓰면 `call_end failed`. 설계: `Documentation/TO-DO/2026-11-30-turn-refresh-ice-restart-design.md`. |
+| 2026-11-30 | 옛 경로 삭제(`Documentation/TO-DO/2026-11-30-legacy-paths-removal-design.md` L4) — VoIP nonce는 UUID만: 서버 `routes/calls.ts`와 앱 `_noncePattern`·`_voipNoncePattern`에서 43자 base64url(2026-04-29 전 생성기)을 뺐다. §2.6.1·§10 갱신. |
+| 2026-12-01 | SC-36·SC-51·SC-43·SC-48·SC-08 — §3.3.1 신설(신호를 통화 상대에 묶기, 좁힌 Fix B, 앱이 닫은 창, 아는 상대에게만 자동 응답). §3.3 이벤트 목록에서 `ice_candidate`·`call_busy`·`call_ringing` 삭제. iOS 네이티브 수락 fetch 삭제(`CallAcceptCoordinator`는 fulfil·백그라운드 태스크·watchdog만, 410은 Dart가 창을 닫음). `diagLog`·`snowchat/diag_log` 삭제(릴리즈 logcat에 nonce가 남던 길). 설계 `Documentation/TO-DO/2026-11-30-audit-1130-fixes-design.md`. |
 | 2026-11-23 | **`includesCallsInRecents` 위반 수정**(§7.1·§7.3·§10) — iOS의 어느 경로도 값을 넘기지 않았고 포크 기본값이 `true`여서 통화가 Phone 앱 최근 기록에 남았다. PushKit dict·모든 `IOSParams`에 `false` 명시, 포크 `Call.swift` 기본값 `false`, 포크 Dart `IOSParams`에 필드 추가. **시스템 통화 화면의 이름 설정**(§2.6.1, 오너 결정, 기본 켜짐) — 모든 창은 익명으로 띄우고, 메인 isolate가 복호한 뒤 켜져 있으면 기기의 이름으로 `updateCallerName`(포크 새 메서드: iOS `CXCallUpdate.localizedCallerName`, Android Telecom 표시 이름·알림·전체 화면, 이름은 메모리에만). 꺼지면 "SnowChat Call"만(Android 메인 isolate 경로 포함). iOS 발신 창도 설정을 따르고 handle은 비운다(snowId 없음). 포크의 Telecom 로그에서 이름 제거. |

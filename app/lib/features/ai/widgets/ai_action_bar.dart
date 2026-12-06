@@ -7,7 +7,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-04-10
-/// @lastUpdated 2026-04-26 (header + inline English translation; in-chat AI tool bar)
+/// @lastUpdated 2026-12-01 (Korean UI strings replaced with English). Earlier 2026-04-26 (header + inline English translation; in-chat AI tool bar)
 ///
 /// @functions
 ///  - AIActionBar: in-chat AI tool ConsumerWidget
@@ -56,17 +56,17 @@ class AIActionBar extends ConsumerWidget {
             mainAxisAlignment: MainAxisAlignment.spaceEvenly,
             children: [
               _ActionButton(
-                label: 'AI 요약',
+                label: 'AI Summary',
                 icon: Icons.summarize_outlined,
                 onTap: () => _summarize(context, ref),
               ),
               _ActionButton(
-                label: 'AI 번역',
+                label: 'AI Translate',
                 icon: Icons.translate,
                 onTap: () => _translate(context, ref),
               ),
               _ActionButton(
-                label: 'AI 답장',
+                label: 'AI Reply',
                 icon: Icons.reply_outlined,
                 onTap: () => _suggestReply(context, ref),
               ),
@@ -114,7 +114,7 @@ class AIActionBar extends ConsumerWidget {
     if (transcript.isEmpty) {
       if (ctx.mounted) {
         ScaffoldMessenger.of(ctx).showSnackBar(
-          const SnackBar(content: Text('요약할 메시지가 없습니다.')),
+          const SnackBar(content: Text('No messages to summarize.')),
         );
       }
       return;
@@ -136,7 +136,7 @@ class AIActionBar extends ConsumerWidget {
     } catch (_) {
       if (ctx.mounted) {
         ScaffoldMessenger.of(ctx).showSnackBar(
-          const SnackBar(content: Text('AI 요약 생성에 실패했습니다.')),
+          const SnackBar(content: Text('AI summary failed.')),
         );
       }
       return;
@@ -161,7 +161,7 @@ class AIActionBar extends ConsumerWidget {
                   Icon(Icons.summarize_outlined,
                       color: Color(0xFF00D2FF), size: 20),
                   SizedBox(width: 8),
-                  Text('AI 요약',
+                  Text('AI Summary',
                       style: TextStyle(
                           color: SnowColors.textPrimary,
                           fontSize: 18,
@@ -174,7 +174,7 @@ class AIActionBar extends ConsumerWidget {
                       color: SnowColors.textPrimary, fontSize: 15)),
               const SizedBox(height: 12),
               const Text(
-                '이 기기에서 생성됨. 서버 전송 없음.',
+                'Generated on this device. Nothing sent to the server.',
                 style: TextStyle(fontSize: 11, color: SnowColors.textTertiary),
               ),
             ],
@@ -216,7 +216,7 @@ class AIActionBar extends ConsumerWidget {
         children: [
           const Padding(
             padding: EdgeInsets.all(16),
-            child: Text('번역 언어 선택',
+            child: Text('Choose translation language',
                 style: TextStyle(
                     color: SnowColors.textPrimary,
                     fontSize: 16,
@@ -270,7 +270,7 @@ class AIActionBar extends ConsumerWidget {
     } catch (_) {
       if (ctx.mounted) {
         ScaffoldMessenger.of(ctx).showSnackBar(
-          const SnackBar(content: Text('AI 번역에 실패했습니다.')),
+          const SnackBar(content: Text('AI translation failed.')),
         );
       }
       return;
@@ -293,7 +293,7 @@ class AIActionBar extends ConsumerWidget {
                   const Icon(Icons.translate,
                       color: Color(0xFF00D2FF), size: 20),
                   const SizedBox(width: 8),
-                  Text('$targetLang 번역',
+                  Text('$targetLang translation',
                       style: const TextStyle(
                           color: SnowColors.textPrimary,
                           fontSize: 18,
@@ -306,7 +306,7 @@ class AIActionBar extends ConsumerWidget {
                       color: SnowColors.textPrimary, fontSize: 15)),
               const SizedBox(height: 12),
               const Text(
-                '이 기기에서 생성됨. 서버 전송 없음.',
+                'Generated on this device. Nothing sent to the server.',
                 style: TextStyle(fontSize: 11, color: SnowColors.textTertiary),
               ),
             ],
@@ -387,14 +387,14 @@ class AIActionBar extends ConsumerWidget {
     } catch (_) {
       if (ctx.mounted) {
         ScaffoldMessenger.of(ctx).showSnackBar(
-          const SnackBar(content: Text('AI 답장 제안에 실패했습니다.')),
+          const SnackBar(content: Text('AI reply suggestion failed.')),
         );
       }
       return;
     }
     if (ctx.mounted && allBlocked) {
       ScaffoldMessenger.of(ctx).showSnackBar(
-        const SnackBar(content: Text('AI suggestion 거부됨 (의심 패턴 감지)')),
+        const SnackBar(content: Text('AI suggestion rejected (suspicious pattern detected)')),
       );
       return;
     }
@@ -415,7 +415,7 @@ class AIActionBar extends ConsumerWidget {
                   Icon(Icons.reply_outlined,
                       color: Color(0xFF00D2FF), size: 20),
                   SizedBox(width: 8),
-                  Text('AI 답장 제안',
+                  Text('AI Reply Suggestions',
                       style: TextStyle(
                           color: SnowColors.textPrimary,
                           fontSize: 18,
@@ -437,7 +437,7 @@ class AIActionBar extends ConsumerWidget {
             const Padding(
               padding: EdgeInsets.only(bottom: 12),
               child: Text(
-                '이 기기에서 생성됨. 서버 전송 없음.',
+                'Generated on this device. Nothing sent to the server.',
                 style: TextStyle(fontSize: 11, color: SnowColors.textTertiary),
               ),
             ),

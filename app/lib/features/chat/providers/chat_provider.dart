@@ -3,7 +3,12 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-03-29
-/// @lastUpdated 2026-11-23 (no conversation id in an exception message — logRef). Earlier 2026-11-22 (a sent 1:1 message showed twice — drift moves the row to the server id when the outbox settles, and the merge kept the local "sending" copy forever; now only messages drift never held are kept from memory). Earlier 2026-11-22 (no account or conversation id in a log line — logRef). Earlier 2026-11-22 (no socket status handling here: the sent / delivered marks of a 1:1
+/// @lastUpdated 2026-12-06 (SC-58: typing_stop is sent only after this burst's typing_start went out — with the
+///              switch off nothing is sent, the stop included; a start whose switch read resolves after the stop is dropped).
+///              Earlier 2026-12-01 (comments translated to English; SC-39 §2.1: sendMessage takes the link preview the composer had ready — never waited
+///              for — and hands it to the 1:1 outbox or the group send, which leave it out when it does not fit).
+///              Earlier 2026-12-01 (SC-44 §3.1: typing indicators are sent and shown only while the switch is on; SC-22: sendFileMessage / sendVoiceMessage delete the picker's or recorder's copy once it is
+///              kept or the send was given up — ShareTempFiles.deleteIfTemporary). Earlier 2026-11-23 (no conversation id in an exception message — logRef). Earlier 2026-11-22 (a sent 1:1 message showed twice — drift moves the row to the server id when the outbox settles, and the merge kept the local "sending" copy forever; now only messages drift never held are kept from memory). Earlier 2026-11-22 (no account or conversation id in a log line — logRef). Earlier 2026-11-22 (no socket status handling here: the sent / delivered marks of a 1:1
 ///              message are written to its row by the 1:1 outbox, which knows the wire id the server's
 ///              status events name — the chat's own handler matched no row and the delivered mark never
 ///              showed). Earlier 2026-11-22 (a 1:1 is cleared / deleted on the server with POST
@@ -26,20 +31,20 @@
 ///              Earlier 2026-11-11 (auto-translate trigger removed from ChatNotifier — the
 ///              immortal chat provider pushed into the per-screen autoDispose translation
 ///              cache, so results were dropped for an empty room or a reopened room;
-///              translationCacheProvider now drives itself). Earlier same day (at-rest level 1: sent file / voice copies go through AttachmentStorage.ensureDirectory() + protectFile() (iOS backup-excluded, CompleteUnlessOpen)). Earlier 2026-11-10 (B-2 §5.7: IdentityBindingInvalidException / IdentityKeyChangedException handled as terminal — logged once, never retried). Earlier 2026-09-04 (sealed delete-chat: deleteChat() now also sends a sealed_control 'delete_chat' to the peer so an OFFLINE peer loses the room too — ordered AFTER the server DELETE (purgePairRows would wipe a control queued before it) and BEFORE _localCleanup (which wipes the Signal session needed to encrypt it)). Earlier 2026-08-06 (deleteMessageForMe now calls ConversationListNotifier.refreshPreviewAfterDelete(conversationId) after the local delete — covers every sender delete/unsend path (deleteMessageForEveryone routes through it) so unsending the last message advances the Chats-list preview to the surviving newest message instead of lingering the deleted text). Earlier 2026-08-05 (outgoing send (text/file/voice) now persists via MessageRepository.persistOutgoingMessage, which refreshes the drift `conversations` snippet in the same transaction — previously the send path wrote only the message row, so an outgoing-last conversation hydrated from the drift cache as "No messages yet" after restart; status updates still use persistMessage so they don't move the snippet). Earlier 2026-08-03 (F8: clearChat/deleteChat now resolve the shared server CUID via _serverConversationId() (idempotent find-or-create on the peer's snowchatId) before the server DELETE — a snow-id fallback room, created when the peer messages first, 404'd on the CUID-keyed endpoint so the server clear/delete silently no-op'd and Delete's "the other person also loses this conversation" promise broke; deleteChat also tombstones by the CUID so loadFromServer's filter matches). Earlier 2026-07-15 (sealed unsend: deleteMessageForEveryone routes 1:1 delete-for-everyone through EncryptedMessageHandler.sendSealedUnsend (server-opaque) with a client-side 5-min window; group stays on the plaintext server fan-out. Sealed read receipt: wire e2eeHandler + directPeerResolver into MarkReadHelper and e2eeHandler into MessageRepository so read receipts travel E2EE instead of plaintext message_read). Earlier 2026-05-13 (+286: 1:1 sealed sender 활성화. April 13 부터
-///              disabled 상태였지만 두 blocker 가 모두 해소됨 — (a)
-///              production .env 의 persistent SEALED_SENDER_PRIVATE_KEY
-///              박힘 + server "loaded from environment" startup log
-///              확인, (b) sealed→regular fallback 코드 자체가 이미 제거
-///              + chat_provider catch 가 fail mark only + retry_handler
-///              가 fresh session 으로 self-heal (Phase 10 P0-A retry
+///              translationCacheProvider now drives itself). Earlier same day (at-rest level 1: sent file / voice copies go through AttachmentStorage.ensureDirectory() + protectFile() (iOS backup-excluded, CompleteUnlessOpen)). Earlier 2026-11-10 (B-2 §5.7: IdentityBindingInvalidException / IdentityKeyChangedException handled as terminal — logged once, never retried). Earlier 2026-09-04 (sealed delete-chat: deleteChat() now also sends a sealed_control 'delete_chat' to the peer so an OFFLINE peer loses the room too — ordered AFTER the server DELETE (purgePairRows would wipe a control queued before it) and BEFORE _localCleanup (which wipes the Signal session needed to encrypt it)). Earlier 2026-08-06 (deleteMessageForMe now calls ConversationListNotifier.refreshPreviewAfterDelete(conversationId) after the local delete — covers every sender delete/unsend path (deleteMessageForEveryone routes through it) so unsending the last message advances the Chats-list preview to the surviving newest message instead of lingering the deleted text). Earlier 2026-08-05 (outgoing send (text/file/voice) now persists via MessageRepository.persistOutgoingMessage, which refreshes the drift `conversations` snippet in the same transaction — previously the send path wrote only the message row, so an outgoing-last conversation hydrated from the drift cache as "No messages yet" after restart; status updates still use persistMessage so they don't move the snippet). Earlier 2026-08-03 (F8: clearChat/deleteChat now resolve the shared server CUID via _serverConversationId() (idempotent find-or-create on the peer's snowchatId) before the server DELETE — a snow-id fallback room, created when the peer messages first, 404'd on the CUID-keyed endpoint so the server clear/delete silently no-op'd and Delete's "the other person also loses this conversation" promise broke; deleteChat also tombstones by the CUID so loadFromServer's filter matches). Earlier 2026-07-15 (sealed unsend: deleteMessageForEveryone routes 1:1 delete-for-everyone through EncryptedMessageHandler.sendSealedUnsend (server-opaque) with a client-side 5-min window; group stays on the plaintext server fan-out. Sealed read receipt: wire e2eeHandler + directPeerResolver into MarkReadHelper and e2eeHandler into MessageRepository so read receipts travel E2EE instead of plaintext message_read). Earlier 2026-05-13 (+286: 1:1 sealed sender enabled. It had been
+///              disabled since April 13, but both blockers are resolved — (a)
+///              the persistent SEALED_SENDER_PRIVATE_KEY is set in the
+///              production .env + the server "loaded from environment" startup log
+///              confirmed, (b) the sealed→regular fallback code itself is already removed
+///              + the chat_provider catch only marks fail + retry_handler
+///              self-heals with a fresh session (Phase 10 P0-A retry
 ///              + messageSendLog) → "double-encrypt ratchet corruption"
-///              architectural 회피. sendSealedMessage 의 Step 4/5
-///              (cert fetch + IK lookup) 도 encrypt 앞으로 reorder
-///              해서 ratchet advance 후 throw 가능 지점 제거.
-///              Group sealed 은 fan-out 모델 변경 + push UX 정책 필요
-///              → V1.1 으로 분리. Earlier +283 sendVoiceMessage E2EE
-///              패턴; 2026-05-11 Tier 2A disappearing; 2026-04-26
+///              avoided architecturally. Step 4/5 of sendSealedMessage
+///              (cert fetch + IK lookup) are also reordered before encrypt,
+///              removing the points that could throw after the ratchet advanced.
+///              Group sealed needs a fan-out model change + a push UX policy
+///              → split off to V1.1. Earlier +283 sendVoiceMessage E2EE
+///              pattern; 2026-05-11 Tier 2A disappearing; 2026-04-26
 ///              header English.)
 ///  - Phase 1 Step 6: ChatNotifier split (MessageRepository + MarkReadHelper extracted)
 ///
@@ -63,11 +68,13 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../app/providers.dart';
 import '../../../core/network/api_endpoints.dart';
+import '../../../core/privacy/privacy_switches.dart';
 import '../../../core/crypto/verified_identity_store.dart' show VouchSource;
 import '../../../core/crypto/encrypted_message_handler.dart';
 import '../../../core/crypto/file_encryptor.dart';
 import '../../../core/crypto/key_derivation.dart';
 import '../../../core/group_v2/gv2_codec.dart' show gv2IsGroupId;
+import '../../../core/link_preview/link_preview.dart';
 import '../../../core/messaging/direct_outbox.dart';
 import '../../../core/network/socket_manager.dart';
 import '../../../core/storage/database.dart' hide Conversation;
@@ -253,6 +260,13 @@ class ChatNotifier extends StateNotifier<ChatState> {
   final Map<String, Timer> _deletionTimers = {};
   Timer? _typingDebounceTimer;
   DateTime? _lastTypingSent;
+  // SC-58: whether this burst's typing_start actually went out. typing_stop
+  // follows only then — with the switch off nothing is sent, the stop included
+  // (it names the recipient and travels unsealed).
+  bool _typingStartSent = false;
+  // Bumped by every stop: a start whose switch read resolves after the burst
+  // ended belongs to an old burst and is not sent.
+  int _typingBurst = 0;
 
   static const _typingSendInterval = Duration(seconds: 2);
   static const _typingStopDelay = Duration(seconds: 3);
@@ -445,7 +459,9 @@ class ChatNotifier extends StateNotifier<ChatState> {
   // Sending (delegates to repository)
   // ---------------------------------------------------------------------------
 
-  Future<void> sendMessage(String text) async {
+  /// Send [text]. [linkPreview]: the preview the composer had ready when
+  /// the user sent (SC-39 §2.1-4 — never fetched or waited for here).
+  Future<void> sendMessage(String text, {LinkPreview? linkPreview}) async {
     final replyTo = state.replyToMessage;
     clearReplyTo();
 
@@ -465,6 +481,7 @@ class ChatNotifier extends StateNotifier<ChatState> {
           replyToId: replyTo?.id,
           replyToPreview: replyTo?.plaintext,
           replyToSenderId: replyTo?.senderSnowchatId,
+          linkPreview: linkPreview,
         );
         if (ttl != null) _repo.expiringManager?.schedule(id, ttl);
       } catch (e) {
@@ -563,6 +580,7 @@ class ChatNotifier extends StateNotifier<ChatState> {
       replyToId: replyTo?.id,
       replyToPreview: replyTo?.plaintext,
       replyToSenderId: replyTo?.senderSnowchatId,
+      linkPreview: linkPreview,
     );
 
     onUserStoppedTyping();
@@ -584,7 +602,21 @@ class ChatNotifier extends StateNotifier<ChatState> {
   // socket fallback under any condition. See chat_provider's sendMessage
   // fail-fast path when _e2eeHandler is null.
 
+  /// Send a picked file. The picker's copy is deleted once this returns —
+  /// it was copied to its kept place, or the send was given up (SC-22).
   Future<void> sendFileMessage({
+    required String filePath,
+    required String fileName,
+    required String mimeType,
+  }) async {
+    try {
+      await _sendFileMessage(filePath: filePath, fileName: fileName, mimeType: mimeType);
+    } finally {
+      await ShareTempFiles.deleteIfTemporary(filePath);
+    }
+  }
+
+  Future<void> _sendFileMessage({
     required String filePath,
     required String fileName,
     required String mimeType,
@@ -716,7 +748,20 @@ class ChatNotifier extends StateNotifier<ChatState> {
     }
   }
 
+  /// Send a recording. The recorder's file is deleted once this returns —
+  /// it was copied to its kept place, or the send was given up (SC-22).
   Future<void> sendVoiceMessage({
+    required String audioPath,
+    required int durationSeconds,
+  }) async {
+    try {
+      await _sendVoiceMessage(audioPath: audioPath, durationSeconds: durationSeconds);
+    } finally {
+      await ShareTempFiles.deleteIfTemporary(audioPath);
+    }
+  }
+
+  Future<void> _sendVoiceMessage({
     required String audioPath,
     required int durationSeconds,
   }) async {
@@ -1042,7 +1087,14 @@ class ChatNotifier extends StateNotifier<ChatState> {
       final peer = recipientId;
       if (fromSnow == null || peer == null || fromSnow != peer) return;
       final stopped = data['stopped'] as bool? ?? false;
-      _applyRemoteTyping(!stopped);
+      if (stopped) {
+        _applyRemoteTyping(false);
+        return;
+      }
+      // SC-44 §3.1: with typing indicators off, the peer's are not shown.
+      unawaited(PrivacySwitches.typingIndicators().then((on) {
+        if (on) _applyRemoteTyping(true);
+      }));
     });
   }
 
@@ -1076,8 +1128,14 @@ class ChatNotifier extends StateNotifier<ChatState> {
     final now = DateTime.now();
     if (_lastTypingSent == null ||
         now.difference(_lastTypingSent!) >= _typingSendInterval) {
-      sm.sendTyping(recipientSnowchatId: peer);
       _lastTypingSent = now;
+      // SC-44 §3.1: sent only while typing indicators are on.
+      final burst = _typingBurst;
+      unawaited(PrivacySwitches.typingIndicators().then((on) {
+        if (!on || burst != _typingBurst || !sm.isConnected) return;
+        sm.sendTyping(recipientSnowchatId: peer);
+        _typingStartSent = true;
+      }));
     }
 
     _typingDebounceTimer?.cancel();
@@ -1089,6 +1147,10 @@ class ChatNotifier extends StateNotifier<ChatState> {
   void onUserStoppedTyping() {
     _typingDebounceTimer?.cancel();
     _lastTypingSent = null;
+    _typingBurst++;
+    // SC-58: a stop only closes a start that went out — never on its own.
+    if (!_typingStartSent) return;
+    _typingStartSent = false;
     final peer = recipientId;
     if (peer == null) return;
     _socketManager?.stopTyping(recipientSnowchatId: peer);

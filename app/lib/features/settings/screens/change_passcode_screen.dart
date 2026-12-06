@@ -6,7 +6,8 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-11-22
-/// @lastUpdated 2026-11-22
+/// @lastUpdated 2026-12-01 (_save tells the app lock a passcode is set — its cached presence, SC-37).
+///              Earlier 2026-11-22
 ///
 /// @functions
 ///  - ChangePasscodeScreen: the two steps
@@ -20,6 +21,7 @@ import 'package:go_router/go_router.dart';
 
 import '../../../app/keyboard_behavior.dart';
 import '../../../app/providers.dart';
+import '../../../core/security/app_lock.dart';
 import '../../../core/security/passcode.dart';
 import '../../../shared/constants/colors.dart';
 import '../../../shared/constants/sizes.dart';
@@ -94,6 +96,7 @@ class _ChangePasscodeScreenState extends ConsumerState<ChangePasscodeScreen> {
     dismissKeyboard();
     setState(() => _busy = true);
     await ref.read(passcodeStoreProvider).set(_kind, _next.text);
+    ref.read(appLockProvider.notifier).passcodeChanged(hasPasscode: true);
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
       const SnackBar(content: Text('Passcode changed')),

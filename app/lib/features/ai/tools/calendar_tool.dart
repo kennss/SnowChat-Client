@@ -3,7 +3,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-04-14
-/// @lastUpdated 2026-04-26 (header + inline English translation; calendar query/create tool)
+/// @lastUpdated 2026-12-01 (Korean keywords and regex written as escapes, comments English). Earlier 2026-04-26 (header + inline English translation; calendar query/create tool)
 
 import 'package:device_calendar/device_calendar.dart';
 import 'package:permission_handler/permission_handler.dart';
@@ -106,9 +106,9 @@ class CalendarQueryTool extends BaseTool {
     final lower = input.toLowerCase().trim();
     final now = DateTime.now();
 
-    if (lower == 'today' || lower == '오늘') return now;
-    if (lower == 'tomorrow' || lower == '내일') return now.add(const Duration(days: 1));
-    if (lower == 'yesterday' || lower == '어제') return now.subtract(const Duration(days: 1));
+    if (lower == 'today' || lower == '\u{C624}\u{B298}') return now; // "today"
+    if (lower == 'tomorrow' || lower == '\u{B0B4}\u{C77C}') return now.add(const Duration(days: 1)); // "tomorrow"
+    if (lower == 'yesterday' || lower == '\u{C5B4}\u{C81C}') return now.subtract(const Duration(days: 1)); // "yesterday"
 
     try {
       return DateTime.parse(input);
@@ -190,10 +190,10 @@ class CalendarCreateTool extends BaseTool {
       writableCal ??= calendars.first;
       final calendarId = writableCal!.id!;
 
-      // Parse date ("tomorrow", "내일", "2026-04-17", etc.)
+      // Parse date ("tomorrow", Korean "tomorrow", "2026-04-17", etc.)
       final date = _parseDate(dateStr);
 
-      // Parse time ("14:00", "오후 2시", "2pm", etc.)
+      // Parse time ("14:00", Korean "2 o'clock PM", "2pm", etc.)
       final hour = _parseHour(timeStr);
       final minute = _parseMinute(timeStr);
 
@@ -227,11 +227,11 @@ class CalendarCreateTool extends BaseTool {
     final lower = input.toLowerCase().trim();
     final now = DateTime.now();
 
-    if (lower == 'today' || lower == '오늘') return now;
-    if (lower == 'tomorrow' || lower == '내일') return now.add(const Duration(days: 1));
-    if (lower == 'yesterday' || lower == '어제') return now.subtract(const Duration(days: 1));
+    if (lower == 'today' || lower == '\u{C624}\u{B298}') return now; // "today"
+    if (lower == 'tomorrow' || lower == '\u{B0B4}\u{C77C}') return now.add(const Duration(days: 1)); // "tomorrow"
+    if (lower == 'yesterday' || lower == '\u{C5B4}\u{C81C}') return now.subtract(const Duration(days: 1)); // "yesterday"
 
-    // Things like "다음주 월요일" fall back to ISO parsing
+    // Things like "next Monday" (in Korean) fall back to ISO parsing
     try {
       return DateTime.parse(input);
     } catch (_) {
@@ -242,12 +242,12 @@ class CalendarCreateTool extends BaseTool {
   int _parseHour(String time) {
     final lower = time.toLowerCase().trim();
 
-    // "오후 2시", "오전 10시" (Korean PM/AM)
-    final koMatch = RegExp(r'(오전|오후)\s*(\d+)').firstMatch(lower);
+    // "2 o'clock PM", "10 o'clock AM" written in Korean (Korean PM/AM)
+    final koMatch = RegExp(r'(\uC624\uC804|\uC624\uD6C4)\s*(\d+)').firstMatch(lower); // Korean "AM" | "PM", then the hour
     if (koMatch != null) {
       var h = int.parse(koMatch.group(2)!);
-      if (koMatch.group(1) == '오후' && h < 12) h += 12;
-      if (koMatch.group(1) == '오전' && h == 12) h = 0;
+      if (koMatch.group(1) == '\u{C624}\u{D6C4}' && h < 12) h += 12; // "PM"
+      if (koMatch.group(1) == '\u{C624}\u{C804}' && h == 12) h = 0; // "AM"
       return h;
     }
 

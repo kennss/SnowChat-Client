@@ -11,7 +11,11 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-11-13
-/// @lastUpdated 2026-11-21 (P5.6: at most gv2WaitingShownPerGroup "cannot be read" places per group; P5.6: system lines are written in one transaction with the check that the conversation exists — a removed chat got a line after its removal; P5.6: outgoing() — the status of a message of this account, written in the outbox's transaction). Earlier 2026-11-20 (comment: the payload is the 1:1 message object — no v1 rooms)
+/// @lastUpdated 2026-12-01 (SC-39 §2.1: the payload may carry the sender-built link preview — top-level
+///              `linkPreview`, the same fixed-size wire object as a 1:1 message; tryDecode keeps it only when it
+///              passes LinkPreview.accept against the text (otherwise only the preview goes, never the message);
+///              message() stores it in the row's metadata without `pad`, and a `linkPreview` key of the sender's
+///              own metadata never survives). Earlier 2026-11-21 (P5.6: at most gv2WaitingShownPerGroup "cannot be read" places per group; P5.6: system lines are written in one transaction with the check that the conversation exists — a removed chat got a line after its removal; P5.6: outgoing() — the status of a message of this account, written in the outbox's transaction). Earlier 2026-11-20 (comment: the payload is the 1:1 message object — no v1 rooms)
 ///
 /// @functions
 ///  - Gv2AppMessagePayload: the app's message payload (encode / tryDecode)
@@ -33,7 +37,8 @@
 ///      text (string), type ("text" | "file" | "voice"), metadata (object,
 ///      file and voice messages: fileId, fileName, mimeType, size, fileKey,
 ///      contentHash, attachments, duration), ttl (seconds, a disappearing
-///      message), replyToId / replyToPreview / replyToSenderId.
+///      message), replyToId / replyToPreview / replyToSenderId, linkPreview
+///      (a text message: the wire object of LinkPreview — SC-39).
 ///    No timestamp: the envelope header carries the sender's (authenticated)
 ///    time. A payload that is not such an object is not stored.
 ///  - A message is stored under its local message id (64 hex characters).
@@ -71,6 +76,7 @@ import '../group_v2/gv2_codec.dart';
 import '../group_v2/gv2_events.dart';
 import '../group_v2/gv2_messaging.dart';
 import '../group_v2/gv2_store.dart';
+import '../link_preview/link_preview.dart';
 import '../storage/daos/attachment_dao.dart';
 import '../storage/daos/conversation_dao.dart';
 import '../storage/daos/message_dao.dart';
@@ -97,6 +103,9 @@ class Gv2AppMessagePayload {
   final String? replyToPreview;
   final String? replyToSenderId;
 
+  /// The link preview the sender built (a text message only, SC-39).
+  final LinkPreview? linkPreview;
+
   Gv2AppMessagePayload({
     required this.text,
     this.type = 'text',
@@ -105,12 +114,16 @@ class Gv2AppMessagePayload {
     this.replyToId,
     this.replyToPreview,
     this.replyToSenderId,
+    this.linkPreview,
   }) {
     if (!types.contains(type)) {
       throw ArgumentError('gv2 payload: unknown message type');
     }
     if (ttlSeconds < 0 || ttlSeconds > gv2MaxTtlSeconds) {
       throw ArgumentError('gv2 payload: ttl out of range');
+    }
+    if (linkPreview != null && type != 'text') {
+      throw ArgumentError('gv2 payload: a link preview goes with a text message');
     }
   }
 
@@ -124,6 +137,7 @@ class Gv2AppMessagePayload {
         if (replyToId != null) 'replyToId': replyToId,
         if (replyToPreview != null) 'replyToPreview': replyToPreview,
         if (replyToSenderId != null) 'replyToSenderId': replyToSenderId,
+        if (linkPreview != null) linkPreviewWireKey: linkPreview!.toWire(),
       }),
     ),
   );
@@ -131,7 +145,8 @@ class Gv2AppMessagePayload {
   /// The payload in [bytes], or null when they are not one. A field of the
   /// wrong type makes the whole payload unreadable (nothing is guessed);
   /// an unknown message type is read as text, so that a newer build's
-  /// message still shows its text.
+  /// message still shows its text. A link preview that fails the receiver's
+  /// rules (LinkPreview.accept) is left out — the message is read without it.
   static Gv2AppMessagePayload? tryDecode(Uint8List bytes) {
     final Object? json;
     try {
@@ -158,9 +173,10 @@ class Gv2AppMessagePayload {
         (replyToSenderId != null && replyToSenderId is! String)) {
       return null;
     }
+    final readType = types.contains(type) ? type as String : 'text';
     return Gv2AppMessagePayload(
       text: text,
-      type: types.contains(type) ? type as String : 'text',
+      type: readType,
       metadata: metadata == null
           ? null
           : Map<String, dynamic>.from(metadata as Map),
@@ -168,6 +184,7 @@ class Gv2AppMessagePayload {
       replyToId: replyToId as String?,
       replyToPreview: replyToPreview as String?,
       replyToSenderId: replyToSenderId as String?,
+      linkPreview: readType == 'text' ? LinkPreview.accept(json[linkPreviewWireKey], text) : null,
     );
   }
 }
@@ -274,7 +291,8 @@ class Gv2AppMessageSink implements Gv2MessageSink {
     final viewing = _viewing(groupId);
     final now = _nowMs();
     final ttl = payload.ttlSeconds;
-    final metadata = payload.metadata;
+    // The accepted link preview, in the metadata without `pad` (SC-39).
+    final metadata = withLinkPreview(payload.metadata, payload.linkPreview);
     // One message per (sender, time, conversation) fits the table: two of
     // one sender at the same millisecond are stored a millisecond apart.
     final dateSent = await _messages.freeDateSent(

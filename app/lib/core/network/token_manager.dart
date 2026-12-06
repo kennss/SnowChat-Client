@@ -1,33 +1,34 @@
 /// @file        token_manager.dart
-/// @description Phase 11 SSoT — JWT 토큰의 단일 책임 컴포넌트. 모든 access/refresh
-///              경로 (HTTP, Socket.IO, FCM, push token sync) 가 본 클래스의
-///              `ensureFresh()` 를 거친다. Mutex (`_inflight ??= …`) 로 100x
-///              concurrent caller 가 와도 단일 refresh 만 수행. JWT exp claim 을
-///              디코드해 access 만료 5분 전이면 능동 refresh. proactive Timer 는
-///              FG 최적화 (background 진입 시 죽음 — 의존하지 않음 / `WidgetsBinding`
-///              resumed 콜백에서 5분 임박 즉시 ensureFresh).
+/// @description Phase 11 SSoT — the single-responsibility component for JWT tokens. Every access/refresh
+///              path (HTTP, Socket.IO, FCM, push token sync) goes through this class's
+///              `ensureFresh()`. With the mutex (`_inflight ??= …`), even 100x
+///              concurrent callers perform only a single refresh. Decodes the JWT exp claim
+///              and refreshes proactively when the access token is within 5 min of expiry. The proactive Timer is
+///              an FG optimization (dies on entering background — not relied on / the `WidgetsBinding`
+///              resumed callback runs ensureFresh at once when expiry is within 5 min).
 ///
-///              IsolateNameServer 가드: main isolate 만 'main_token_owner' 포트
-///              등록. BG isolate (FCM bg handler 등) 가 `ensureFresh` 호출 시
-///              `StateError` throw — push payload 는 metadata 만 사용해야 함.
+///              IsolateNameServer guard: only the main isolate registers the 'main_token_owner' port.
+///              A BG isolate (FCM bg handler etc.) calling `ensureFresh` gets a
+///              `StateError` thrown — the push payload must use metadata only.
 ///
-///              Storage: secure_storage 의 단일 key `auth_tokens_v2` 에 access +
-///              refresh + accessExpAt + version 을 JSON 한 묶음으로 저장
-///              (atomic). 첫 hydrate 시 legacy slot (`auth_token`,
-///              `auth_refresh_token`) 이 있으면 읽어서 bundled JSON 으로 재저장
-///              + legacy slot 삭제 (one-time migration).
+///              Storage: access + refresh + accessExpAt + version are saved as one JSON bundle
+///              under the single secure_storage key `auth_tokens_v2`
+///              (atomic). On the first hydrate, if legacy slots (`auth_token`,
+///              `auth_refresh_token`) exist, they are read and re-saved as the bundled JSON
+///              + the legacy slots deleted (one-time migration).
 ///
 ///              Events: hydrated / login / refreshed / expiredHard / logout
-///              broadcast 로 노출. UI 는 expiredHard 시 SnackBar + onboarding
-///              navigate. pushTokenAutoSync 는 login || hydrated 만 listen.
+///              exposed as a broadcast. On expiredHard the UI shows a SnackBar + navigates to
+///              onboarding. pushTokenAutoSync listens to login || hydrated only.
 ///
-///              Security: TokenSnapshot.toString() 은 `*REDACTED*` — debugPrint
-///              에 access/refresh full 이 흘러나가지 않도록 강제.
+///              Security: TokenSnapshot.toString() is `*REDACTED*` — enforced so the full
+///              access/refresh never leaks into debugPrint.
 ///
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-05-03
-/// @lastUpdated 2026-11-30 (RefreshUpgradeRequired: the server refused this build — ensureFresh rethrows at once, with no retry, no expiredHard and the tokens kept for the updated app). Earlier 2026-11-29 (A-10 / SC-21: every refresh makes one random attemptId
+/// @lastUpdated 2026-12-01 (comments translated to English; ensureFresh(rejectedAccess:): a token the server refused forces one refresh whatever time it
+///              has left — SC-07 / SC-45). Earlier 2026-11-30 (RefreshUpgradeRequired: the server refused this build — ensureFresh rethrows at once, with no retry, no expiredHard and the tokens kept for the updated app). Earlier 2026-11-29 (A-10 / SC-21: every refresh makes one random attemptId
 ///              (16 bytes, hex) and sends it on each of its retries — RefreshFn
 ///              takes it. The server hands the cached rotation result only to a
 ///              retry of the winning attempt; any other reuse of a rotated
@@ -45,13 +46,13 @@
 /// @functions
 ///  - TokenSnapshot: in-memory immutable JWT pair + exp + version
 ///  - TokenEvent: hydrated / login / refreshed / expiredHard / logout broadcast
-///  - TokenManager.ensureFresh(): mutex-safe refresh entry — 모든 caller 의 단일 진입
-///  - TokenManager.hydrateFromStorage(): cold boot 시 legacy → v2 마이그레이션 포함
-///  - TokenManager.setFromLogin(): authenticate() 결과를 SSoT 에 주입
-///  - TokenManager.clear(): logout / expiredHard 후 wipe + cancel timer
-///  - TokenManager.isMainIsolateOwner(): IsolateNameServer 가드 (BG isolate 차단)
-///  - TokenManager._decodeExpAt(): JWT payload 의 exp claim → DateTime
-///  - TokenManager._scheduleProactive(): exp - now - 0.2 × ttl 시점 Timer
+///  - TokenManager.ensureFresh(): mutex-safe refresh entry — the single entry for every caller
+///  - TokenManager.hydrateFromStorage(): includes the legacy → v2 migration on cold boot
+///  - TokenManager.setFromLogin(): injects the authenticate() result into the SSoT
+///  - TokenManager.clear(): wipe + cancel timer after logout / expiredHard
+///  - TokenManager.isMainIsolateOwner(): IsolateNameServer guard (blocks BG isolates)
+///  - TokenManager._decodeExpAt(): exp claim of the JWT payload → DateTime
+///  - TokenManager._scheduleProactive(): Timer at exp - now - 0.2 × ttl
 ///  - newRefreshAttemptId(): 16 random bytes as lowercase hex — one per refresh
 ///  - RefreshUpgradeRequired: the server refused this build (426) — rethrown at once, tokens kept
 
@@ -387,9 +388,21 @@ class TokenManager {
   ///
   /// CRITICAL: this method MUST stay non-async. Inserting `await` between the
   /// cache check and the `_inflight ??=` assignment opens a race window.
-  Future<TokenSnapshot> ensureFresh({required String reason}) {
+  ///
+  /// SC-07 / SC-45 (design §3.2, §3.8): [rejectedAccess] is the access token
+  /// the server just refused (HTTP 401, socket SESSION_REVOKED or token
+  /// error). While it is still the current one, one refresh is forced
+  /// whatever time it has left — a session can end long before its token
+  /// expires. When the current token is already another one (someone else
+  /// refreshed meanwhile), that one is returned.
+  Future<TokenSnapshot> ensureFresh({required String reason, String? rejectedAccess}) {
     final s = _current;
+    if (s != null && rejectedAccess != null && s.access != rejectedAccess) {
+      return Future.value(s);
+    }
+    final forced = s != null && rejectedAccess != null;
     if (s != null &&
+        !forced &&
         s.accessExpAt.difference(DateTime.now().toUtc()) > _kFreshThreshold) {
       return Future.value(s);
     }

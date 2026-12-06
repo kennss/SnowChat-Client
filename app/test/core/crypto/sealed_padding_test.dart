@@ -10,7 +10,8 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-11-22
-/// @lastUpdated 2026-11-29 (A-15: sendSealedMessage takes no wire id). Earlier 2026-11-29 (A-14: decrypt takes the sealed certificate's identity key — certifiedIdentityKey). Earlier 2026-11-22
+/// @lastUpdated 2026-12-01 (SC-39: a message with a link preview travels in one envelope size whatever the
+///              preview's title language and with or without its image). Earlier 2026-12-01 (SC-40: the largest sealable message — a prekey message with the longest name certificate — stays under 176 KiB). Earlier 2026-11-29 (A-15: sendSealedMessage takes no wire id). Earlier 2026-11-29 (A-14: decrypt takes the sealed certificate's identity key — certifiedIdentityKey). Earlier 2026-11-22
 ///
 /// @functions
 ///  - _Sessions: the sender's SignalSessionManager over a real SignalProtocolService
@@ -30,7 +31,9 @@ import 'package:snowchat/core/crypto/sender_certificate.dart';
 import 'package:snowchat/core/crypto/sender_certificate_manager.dart';
 import 'package:snowchat/core/crypto/signal_protocol_service.dart';
 import 'package:snowchat/core/crypto/signal_session_manager.dart';
+import 'package:snowchat/core/link_preview/link_preview.dart';
 import 'package:snowchat/core/network/socket_manager.dart';
+import 'package:snowchat/features/chat/models/message.dart' show MessageType;
 
 import '../contacts/name_cert_support.dart';
 import '../group_v2/gv2_session_support.dart' show gv2TestCertificate;
@@ -256,5 +259,70 @@ void main() {
     );
     expect(encodeSealedPlaintext({'type': 'contact_removed', 'v': 1}).length,
         sealedPlaintextBlock);
+  });
+  // SC-40 (design 2026-11-30-audit-1130-fixes §2.2): the largest 1:1 plaintext
+  // the app will seal, as the first (prekey) message carrying the longest name
+  // certificate, stays under the server's sealedContent limit of 176 KiB —
+  // if serialization ever grows, this fails and the server limit must follow.
+  test('the largest sealable message stays under the server limit of 176 KiB', () async {
+    final pair = await _Pair.make();
+    var lo = 0;
+    var hi = maxSealedPlaintextBytes;
+    while (lo < hi) {
+      final mid = (lo + hi + 1) ~/ 2;
+      if (sealedMessageFits(text: 'a' * mid, type: MessageType.text)) {
+        lo = mid;
+      } else {
+        hi = mid - 1;
+      }
+    }
+    final longest = 'a' * lo;
+    await pair.handler.sendSealedMessage(
+      conversationId: pair.bob.snowId,
+      recipientId: pair.bob.snowId,
+      text: longest,
+      clientMessageId: '00000000-0000-4000-8000-000000000001',
+      nameCert: 'A' * maxNameCertBase64Length,
+    );
+    expect(pair.socket.sent.last.length, lessThanOrEqualTo(176 * 1024),
+        reason: 'sealedContent of a 64 KiB prekey message with a name certificate');
+    expect(sealedMessageFits(text: '$longest a', type: MessageType.text), isFalse);
+    expect(() => encodeSealedPlaintext({'text': 'a' * maxSealedPlaintextBytes}),
+        throwsA(isA<SealedPlaintextTooLargeException>()));
+  });
+
+  // SC-39 (design 2026-11-30-audit-1130-fixes §2.1-2): the preview object is
+  // padded to one size, so the envelope does not tell a thumbnail, a long
+  // title or its language.
+  test('a link preview: one envelope size — Korean or English title, with or without image', () async {
+    const url = 'https://example.com/a';
+    final korean = LinkPreview(url: url, title: '\u{AC00}' * linkPreviewTitleMax, description: '\u{B098}' * 300);
+    final budget = LinkPreview.imageBudget(url: url, title: korean.title, description: korean.description);
+    final jpeg = Uint8List(budget)
+      ..[0] = 0xFF
+      ..[1] = 0xD8
+      ..[2] = 0xFF;
+    final previews = {
+      'korean, no image': korean,
+      'english, no image': LinkPreview(url: url, title: 'A page'),
+      'korean, image': LinkPreview(url: url, title: korean.title, description: korean.description, image: jpeg),
+      'english, image': LinkPreview(url: url, title: 'A page', image: jpeg),
+    };
+    final sizes = <String, int>{};
+    for (final entry in previews.entries) {
+      final pair = await _Pair.make();
+      await pair.establish();
+      await pair.handler.sendSealedMessage(
+        conversationId: pair.bob.snowId,
+        recipientId: pair.bob.snowId,
+        text: 'look $url',
+        clientMessageId: '00000000-0000-4000-8000-000000000002',
+        linkPreview: entry.value,
+      );
+      sizes[entry.key] = pair.lastSize;
+    }
+    // ignore: avoid_print
+    print('link preview envelope sizes: $sizes');
+    expect(sizes.values.toSet(), hasLength(1), reason: '$sizes');
   });
 }

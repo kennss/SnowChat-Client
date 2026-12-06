@@ -3,7 +3,8 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-03-29
-/// @lastUpdated 2026-11-27 (wallet removed: sign-up, restore and register derive and register no
+/// @lastUpdated 2026-12-01 (SC-37: setProfile tells the app lock a passcode is set — no
+///              isLockedProvider). Earlier 2026-11-27 (wallet removed: sign-up, restore and register derive and register no
 ///              wallet — _deriveAndRegisterWallet / _deriveWalletLocally are gone). Earlier 2026-11-23 (no display name in a log line). Earlier 2026-11-22 (no account or conversation id in a log line — logRef). Earlier 2026-11-22 (setProfile: a nickname the server took drops this account's cached
 ///              name certificate — NameCertService.invalidateOwn). Earlier 2026-11-22 (friend graph off the server: sign-up never overwrites an identity on this
 ///              device — createIdentity() reuses the one an earlier attempt made (IdentityManager
@@ -32,6 +33,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:path_provider/path_provider.dart';
 import '../../app/providers.dart';
+import '../../core/security/app_lock.dart';
 import '../../core/network/api_endpoints.dart';
 import '../../core/security/passcode.dart';
 import '../../core/diagnostics/log_ref.dart';
@@ -113,10 +115,11 @@ class OnboardingNotifier extends StateNotifier<OnboardingState> {
     // in-session reset (no cold start) would keep showing the stale value.
     _ref.read(currentDisplayNameProvider.notifier).state = nickname;
     // Phase 8.7 round 5: PIN is now on disk → router can stop redirecting
-    // to /setup-profile and let the user reach /chat (or /pin-login on
-    // next cold start, which is the desired locked-by-PIN state).
+    // to /setup-profile and let the user reach /chat. The app lock knows a
+    // passcode is set now (it locks on the next return from the background
+    // and every cold start — SC-37).
+    _ref.read(appLockProvider.notifier).passcodeChanged(hasPasscode: true);
     _ref.read(requiresPinSetupProvider.notifier).state = false;
-    _ref.read(isLockedProvider.notifier).state = false;
 
     // Update server with displayName (for restore→new user or normal signup)
     try {

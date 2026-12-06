@@ -7,7 +7,9 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-11-30
-/// @lastUpdated 2026-11-30
+/// @lastUpdated 2026-12-01 (SC-49 §3.6: the download page comes from the release build (RELEASE_PAGE_URL), not the
+///              server address; APK_CERT_SHA256 for Android; a release build without them does not start).
+///              Earlier 2026-11-30
 ///
 /// @functions
 ///  - clientUpgradeRequired: the minimum build the server asked for (0 = not stated), or null
@@ -15,7 +17,8 @@
 ///  - upgradeRequiredMinBuild(response): the minimum build from a 426 answer, or null
 ///  - isSocketUpgradeRequired(error): whether a socket connect error is the build refusal
 ///  - ClientBuildInterceptor: adds X-SnowChat-Build to requests; records 426 answers
-///  - downloadPageUri(): where the update screen sends the user
+///  - downloadPageUri(): the release page set at build time (RELEASE_PAGE_URL), or null
+///  - assertReleaseDownloadInfo(): a release build without it (or, Android, the cert fingerprint) does not start
 ///
 /// Notes:
 ///  - Server side: server/src/utils/clientBuild.ts (MIN_CLIENT_BUILD). Design:
@@ -29,7 +32,6 @@ import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
 
 import '../../utils/version.dart';
-import 'api_endpoints.dart';
 
 const String kClientBuildHeader = 'X-SnowChat-Build';
 const String kUpgradeRequiredCode = 'CLIENT_UPGRADE_REQUIRED';
@@ -89,6 +91,35 @@ class ClientBuildInterceptor extends Interceptor {
   }
 }
 
-/// The download section of the website of the server this build talks to.
-Uri downloadPageUri() =>
-    Uri.parse(ApiEndpoints.getSocketUrl()).replace(path: '/', fragment: 'download');
+/// SC-49 (design 2026-11-30-audit-1130-fixes §3.6): where the update screen
+/// sends the user — set by the release scripts (`--dart-define=RELEASE_PAGE_URL`),
+/// never derived from the server address (a server could point the update at
+/// a page of its choosing). Android: the public releases page; iOS: the
+/// TestFlight / App Store page.
+const String kReleasePageUrl = String.fromEnvironment('RELEASE_PAGE_URL');
+
+/// SC-49: the SHA-256 of the APK signing certificate (`--dart-define=APK_CERT_SHA256`),
+/// shown on Android's update screen — only an update signed with the same key
+/// installs over this one.
+const String kApkCertSha256 = String.fromEnvironment('APK_CERT_SHA256');
+
+/// The release page, or null when this build has none (development builds).
+Uri? downloadPageUri() {
+  if (kReleasePageUrl.isEmpty) return null;
+  final uri = Uri.tryParse(kReleasePageUrl);
+  return uri != null && uri.scheme == 'https' && uri.host.isNotEmpty ? uri : null;
+}
+
+/// SC-49: a release build without its release page (or, on Android, its
+/// certificate fingerprint) must not start — it would show a dead-end update
+/// screen one day. The release scripts refuse to build without them; this
+/// catches an iOS archive made from Xcode after a config-only run without them.
+void assertReleaseDownloadInfo({required bool isAndroid}) {
+  if (!kReleaseMode) return;
+  if (downloadPageUri() == null) {
+    throw StateError('Release build without RELEASE_PAGE_URL (https) — refusing to start');
+  }
+  if (isAndroid && !RegExp(r'^[0-9A-Fa-f:]{64,95}$').hasMatch(kApkCertSha256)) {
+    throw StateError('Android release build without APK_CERT_SHA256 — refusing to start');
+  }
+}

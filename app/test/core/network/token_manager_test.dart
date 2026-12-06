@@ -6,7 +6,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-05-03
-/// @lastUpdated 2026-11-29 (A-10: RefreshFn takes the attemptId; new group — the retries of one
+/// @lastUpdated 2026-12-01 (a refused token forces one refresh — SC-45). Earlier 2026-11-29 (A-10: RefreshFn takes the attemptId; new group — the retries of one
 ///              refresh carry the same attemptId, the next refresh a new one, always 32 hex chars)
 ///
 /// @functions
@@ -69,6 +69,33 @@ void main() {
       expect(str, isNot(contains('super-secret-refresh')));
       // The full access token should NOT appear, but the prefix is allowed.
       expect(str, isNot(contains(access)));
+    });
+  });
+
+  group('SC-45: a token the server refused forces one refresh', () {
+    test('a fresh but refused token is refreshed; a token already replaced is not', () async {
+      final storage = _MemoryStorage();
+      var refreshCount = 0;
+      final tm = TokenManager(
+        storage: storage,
+        refreshFn: (refresh, _) async {
+          refreshCount++;
+          return _makeSnapshot(expInSeconds: 3600 + refreshCount, version: refreshCount + 1);
+        },
+      );
+      // Plenty of time left: an ordinary call does not refresh.
+      await tm.setFromLogin(_makeSnapshot(expInSeconds: 3600, version: 1));
+      final first = await tm.ensureFresh(reason: 'test');
+      expect(refreshCount, 0);
+      // The server refused it (session ended): one refresh, whatever the time.
+      final second = await tm.ensureFresh(reason: 'on-401', rejectedAccess: first.access);
+      expect(refreshCount, 1);
+      expect(second.access, isNot(first.access));
+      // A late refusal of the old token: the current one is returned.
+      final third = await tm.ensureFresh(reason: 'on-401', rejectedAccess: first.access);
+      expect(refreshCount, 1);
+      expect(third.access, second.access);
+      tm.dispose();
     });
   });
 

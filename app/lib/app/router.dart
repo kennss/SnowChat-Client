@@ -3,7 +3,12 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-03-29
-/// @lastUpdated 2026-11-27 (wallet removed: no Wallet tab, no /wallet, /nft, /settings/network or
+/// @lastUpdated 2026-12-01 (SC-37: no /pin-login or /pin-reset — the app lock is AppLockGate alone,
+///              over every route, the cold start included; the start route is /chat (or onboarding /
+///              passcode setup); no deeplink rewrite in redirect / errorBuilder — Flutter's own deep
+///              linking is off and app_links delivers links to the navigation queue; the root
+///              navigator carries viewingRouteObserver (what is on screen, for MarkReadHelper)).
+///              Earlier 2026-11-27 (wallet removed: no Wallet tab, no /wallet, /nft, /settings/network or
 ///              /settings/hidden-wallets routes, no AppConfig). Earlier 2026-11-22 (the restore notice of a backup that did not open offers "Try again"
 ///              — ContactBackup.retryRestore — and, put off, comes back at the next start). Earlier 2026-11-22 (the selected tab follows the location — a go('/friends') from a friend
 ///              notification, or any other go to a tab, lights the right tab (it was a field set only
@@ -42,8 +47,6 @@ import '../features/onboarding/screens/backup_phrase_screen.dart';
 import '../features/onboarding/screens/verify_phrase_screen.dart';
 import '../features/onboarding/screens/restore_screen.dart';
 import '../features/onboarding/screens/setup_profile_screen.dart';
-import '../features/onboarding/screens/pin_login_screen.dart';
-import '../features/onboarding/screens/pin_reset_screen.dart';
 import '../features/chat/screens/conversation_list_screen.dart';
 import '../features/chat/screens/chat_screen.dart';
 import '../features/chat/screens/message_search_screen.dart';
@@ -65,7 +68,6 @@ import '../features/contacts/screens/blocked_contacts_screen.dart';
 import '../features/contacts/screens/my_qr_screen.dart';
 import '../features/contacts/widgets/contact_restore_notice.dart';
 import '../core/contacts/contact_backup.dart' show ContactRestoreReport;
-import 'deeplink_handler.dart' show addFriendDeeplinkPath;
 import '../features/settings/screens/settings_screen.dart';
 import '../features/settings/screens/device_management_screen.dart';
 import '../features/settings/screens/profile_edit_screen.dart';
@@ -75,47 +77,16 @@ import '../features/ai/screens/ai_onboarding_screen.dart';
 import '../features/call/screens/call_screen_for.dart';
 import '../features/security/screens/verify_identity_screen.dart';
 import 'providers.dart';
+import 'viewing_route_observer.dart';
 
 /// Public so app.dart's securityAlert and other global dialog sites can use it.
 final rootNavigatorKey = GlobalKey<NavigatorState>();
 final _rootNavigatorKey = rootNavigatorKey;
 final _shellNavigatorKey = GlobalKey<NavigatorState>();
 
-/// Deeplink rewriter — used by both the GoRouter `redirect` and `errorBuilder`
-/// fallback. Returns the rewritten internal path, or null if [loc] is not a
-/// known SnowChat deeplink form. Centralised so the two intercept points stay
-/// in sync.
-String? _rewriteDeeplink(String loc) {
-  // Community invite forms → /invite/<code>.
-  const inviteCustom = 'snowchat://invite/';
-  const inviteHttps = 'https://snowchat.calidalab.ai/invite/';
-  if (loc.startsWith(inviteCustom)) {
-    final code = loc.substring(inviteCustom.length);
-    return code.isEmpty ? null : '/invite/$code';
-  }
-  if (loc.startsWith(inviteHttps)) {
-    final code = loc.substring(inviteHttps.length);
-    return code.isEmpty ? null : '/invite/$code';
-  }
-  // Friend first-contact forms → /add-friend?id=<id> (A shares their own id).
-  const userCustom = 'snowchat://user/';
-  const userHttps = 'https://snowchat.calidalab.ai/u/';
-  // B-2: the link may carry the inviter's account key as `?k=<64 hex>`.
-  for (final prefix in const [userCustom, userHttps]) {
-    if (!loc.startsWith(prefix)) continue;
-    final id = loc.substring(prefix.length).split(RegExp(r'[/?#]')).first;
-    if (id.isEmpty) return null;
-    final k = Uri.tryParse(loc)?.queryParameters['k'];
-    return addFriendDeeplinkPath(id, k);
-  }
-  return null;
-}
-
-
 final routerProvider = Provider<GoRouter>((ref) {
   final isOnboarded = ref.watch(isOnboardedProvider);
   final requiresPinSetup = ref.watch(requiresPinSetupProvider);
-  final isLocked = ref.watch(isLockedProvider);
 
   final String initialLocation;
   if (!isOnboarded) {
@@ -126,9 +97,9 @@ final routerProvider = Provider<GoRouter>((ref) {
     // setup-profile in restore mode so the user enters a PIN before any
     // chat content is reachable.
     initialLocation = '/setup-profile?restore=true';
-  } else if (isLocked) {
-    initialLocation = '/pin-login';
   } else {
+    // A cold start with a passcode is locked by AppLockGate over this route
+    // (SC-37) — never by a route of its own.
     initialLocation = '/chat';
   }
 
@@ -136,25 +107,10 @@ final routerProvider = Provider<GoRouter>((ref) {
     navigatorKey: _rootNavigatorKey,
     initialLocation: initialLocation,
     // A keyboard opened on one screen never stays over the next one.
-    observers: [DismissKeyboardOnRouteChange()],
-    // Last-line-of-defense for deeplinks the redirect somehow misses
-    // (some GoRouter versions evaluate the URI before redirect for path-only
-    // matches). Show a transparent loading frame while we push the corrected
-    // location, instead of rendering the raw "no routes" exception.
+    // What is on screen (MarkReadHelper's "viewing", SC-37) is followed on
+    // the root navigator, where chats, /call and full-screen routes live.
+    observers: [DismissKeyboardOnRouteChange(), viewingRouteObserver],
     errorBuilder: (context, state) {
-      final rewritten = _rewriteDeeplink(state.matchedLocation) ??
-          _rewriteDeeplink(state.uri.toString());
-      if (rewritten != null) {
-        WidgetsBinding.instance.addPostFrameCallback((_) {
-          rootNavigatorKey.currentState?.context.go(rewritten);
-        });
-        return const Scaffold(
-          backgroundColor: SnowColors.background,
-          body: Center(
-            child: CircularProgressIndicator(color: SnowColors.primary),
-          ),
-        );
-      }
       return Scaffold(
         backgroundColor: SnowColors.background,
         appBar: AppBar(title: const Text('Not found')),
@@ -174,23 +130,6 @@ final routerProvider = Provider<GoRouter>((ref) {
         ),
       );
     },
-    // Cold-start deeplink redirect — Flutter PlatformRouteInformationProvider
-    // delivers the launch URL (e.g. snowchat://invite/<code>) directly to
-    // GoRouter as initialLocation. GoRouter cannot match a full custom-scheme
-    // URI against path-style routes ("/invite/:code") and surfaces
-    // "GoException: no routes for location: snowchat://invite/<code>".
-    // Rewrite known custom-scheme URIs to their internal path form so the
-    // user never sees the error page, even before DeeplinkHandler.start
-    // wires up. Universal Link (Phase 2 https://snowchat.calidalab.ai/...)
-    // is also handled here for consistency.
-    //
-    // NOTE — state.matchedLocation 에 cold-start URI 가 안 들어올 수 있어서
-    // (GoRouter 가 Uri 파싱 후 path 만 사용하는 경우) state.uri 도 같이 검사.
-    redirect: (context, state) {
-      final rewritten = _rewriteDeeplink(state.matchedLocation) ??
-          _rewriteDeeplink(state.uri.toString());
-      return rewritten;
-    },
     routes: [
       // --- Onboarding ---
       GoRoute(
@@ -203,14 +142,6 @@ final routerProvider = Provider<GoRouter>((ref) {
           isRestore: state.extra == true ||
               state.uri.queryParameters['restore'] == 'true',
         ),
-      ),
-      GoRoute(
-        path: '/pin-login',
-        builder: (_, __) => const PinLoginScreen(),
-      ),
-      GoRoute(
-        path: '/pin-reset',
-        builder: (_, __) => const PinResetScreen(),
       ),
       GoRoute(
         path: '/create-identity',

@@ -3,7 +3,9 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-03-29
-/// @lastUpdated 2026-11-20 (v1 groups removed: no community section — communities have no rooms and live in the Community tab — no v1 invite dialog or rejection toast; the Group Chats section lists every group). Earlier same day (group protocol v2: the invites into v2 groups that wait for an answer are listed above the chats — Gv2InviteTile). Earlier 2026-08-07 (one-shot launch prompt for the Android 14+ USE_FULL_SCREEN_INTENT permission via CallPermissionHelper.maybePromptOnLaunch — without the grant a locked-screen incoming call is downgraded from the full-screen call UI to a heads-up notification the user must tap; guarded by a static once-flag so tab re-mounts don't re-run it). Earlier 2026-08-05 (single-room communities flatten: a community whose only visible room is the default room now taps straight into that room's chat — no expand arrow, no room sublist — hiding the alien community→rooms nesting; admins with a System room / future multi-room keep the accordion. "Channel"→"Community" strings). Earlier 2026-04-26 (header + inline English translation; 2026-04-08 independent group section)
+/// @lastUpdated 2026-12-01 (SC-37: no deeplink drain on mount — the navigation queue
+///              (PendingNavigation) opens links once the app is set up and unlocked). Earlier
+///              2026-11-20 (v1 groups removed: no community section — communities have no rooms and live in the Community tab — no v1 invite dialog or rejection toast; the Group Chats section lists every group). Earlier same day (group protocol v2: the invites into v2 groups that wait for an answer are listed above the chats — Gv2InviteTile). Earlier 2026-08-07 (one-shot launch prompt for the Android 14+ USE_FULL_SCREEN_INTENT permission via CallPermissionHelper.maybePromptOnLaunch — without the grant a locked-screen incoming call is downgraded from the full-screen call UI to a heads-up notification the user must tap; guarded by a static once-flag so tab re-mounts don't re-run it). Earlier 2026-08-05 (single-room communities flatten: a community whose only visible room is the default room now taps straight into that room's chat — no expand arrow, no room sublist — hiding the alien community→rooms nesting; admins with a System room / future multi-room keep the accordion. "Channel"→"Community" strings). Earlier 2026-04-26 (header + inline English translation; 2026-04-08 independent group section)
 ///
 /// @functions
 ///  - ConversationListScreen: v2 group invites + Group Chats + Direct Messages sections
@@ -16,7 +18,6 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
-import '../../../app/deeplink_handler.dart';
 import '../../../app/providers.dart';
 import '../../../core/call/call_permission_helper.dart';
 import '../../../shared/constants/colors.dart';
@@ -42,7 +43,6 @@ class _ConversationListScreenState
   void initState() {
     super.initState();
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      _drainPendingDeeplink();
       _maybePromptCallPermission();
     });
 
@@ -74,17 +74,6 @@ class _ConversationListScreenState
   Future<void> _initAI() async {
     // Both platforms: skip Gemma auto-init/download — lazy-load from AI chat
     return;
-  }
-
-  /// Phase 1 deeplink: if app launched FROM a SnowChat deeplink
-  /// (snowchat://invite/<code> or snowchat://user/<id>) while not yet onboarded
-  /// (or pre-router race), DeeplinkHandler queued the resolved internal path.
-  /// Drain on /chat mount — this is the first stable post-onboarding screen.
-  void _drainPendingDeeplink() {
-    final path = DeeplinkHandler.instance.consumePending();
-    if (path != null && mounted) {
-      context.push(path);
-    }
   }
 
   @override

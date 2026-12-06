@@ -8,7 +8,9 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-11-23
-/// @lastUpdated 2026-11-29 (W-14: the fake signaling answers SendResult.accepted). Earlier 2026-11-23
+/// @lastUpdated 2026-12-01 (SC-36: a PushKit window is named only once the plugin's window list
+///              says it is this call's — the fake lists its windows with their call ids).
+///              Earlier 2026-11-29 (W-14: the fake signaling answers SendResult.accepted). Earlier 2026-11-23
 ///
 /// @functions
 ///  - _Signaling: CallSignaling fake; no events of its own
@@ -57,12 +59,20 @@ class _CallKit extends Fake implements CallKitManager {
   String? shownId;
   DateTime? shownAt;
 
-  /// The plugin raised a CallKit window with [id] (PushKit report).
-  void show(String id) {
+  /// The windows the plugin holds (CallKitManager.systemCallWindows).
+  final windows = <SystemCallWindow>[];
+
+  /// The plugin raised a CallKit window with [id] (PushKit report) for the
+  /// call [callId].
+  void show(String id, {String callId = _callId}) {
     shownId = id;
     shownAt = DateTime.now();
+    windows.add(SystemCallWindow(windowId: id, callId: callId, accepted: false));
     _shown.add(id);
   }
+
+  @override
+  Future<List<SystemCallWindow>> systemCallWindows() async => List.of(windows);
 
   @override
   Stream<CallKitEvent> get events => _events.stream;
@@ -98,6 +108,8 @@ class _CallKit extends Fake implements CallKitManager {
 const _caller = 'snow0123456789abcdef0123456789abcdef';
 const _callId = '6f1c2b8e-1d2a-4c3b-9e8f-0a1b2c3d4e5f';
 const _nonce = '0c9d8e7f-6a5b-4c3d-8e2f-1a0b9c8d7e6f';
+const _otherNonce = '1d2e3f40-5a6b-4c7d-8e9f-a0b1c2d3e4f5';
+const _otherCallId = '2e3f4051-6b7c-4d8e-9fa0-b1c2d3e4f506';
 
 void main() {
   final binding = TestWidgetsFlutterBinding.ensureInitialized();
@@ -217,6 +229,16 @@ void main() {
             showName: () async => false,
             pushWindowFirst: true);
         callKit.show(_nonce);
+        async.flushMicrotasks();
+        expect(callKit.named, isEmpty);
+      });
+    });
+
+    test("another call's window is never named for this call", () {
+      fakeAsync((async) {
+        final (_, callKit) = ring(async,
+            platform: TargetPlatform.iOS, showName: () async => true);
+        callKit.show(_otherNonce, callId: _otherCallId);
         async.flushMicrotasks();
         expect(callKit.named, isEmpty);
       });

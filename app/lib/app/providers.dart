@@ -3,7 +3,15 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-03-29
-/// @lastUpdated 2026-11-30 (minimum-build gate: the refresh Dio carries ClientBuildInterceptor; a 426 CLIENT_UPGRADE_REQUIRED on refresh throws RefreshUpgradeRequired — no retry, tokens kept). Earlier 2026-11-29 (A-15: the message queue gets a DeliveryReceiptBatcher — sealed delivery
+/// @lastUpdated 2026-12-01 (comments translated to English). Earlier 2026-12-01 (SC-36 / SC-43 / SC-48: CallService gets isVouched; CallSignaling's
+///              knownCallPeer is CallService.isCallPeer; the native accept fetch is gone — no
+///              voipNativeBaseUrlPushProvider; the idle placeholder service has an empty unboundEnds).
+///              Earlier 2026-12-01 (the socket's refused handshake token goes to ensureFresh — SC-45 §3.2). Earlier 2026-12-01 (SC-37: no isLockedProvider — the app lock is AppLockController alone;
+///              startup decides it first, right after the fresh-install purge (passcode set →
+///              locked; locked until decided), asks the Android keyguard overlay value there, and
+///              returns waitingForUnlock — never /welcome — when a keychain read fails (BFU); the
+///              call notifier is made at the end of startup instead of in a build).
+///              Earlier 2026-11-30 (minimum-build gate: the refresh Dio carries ClientBuildInterceptor; a 426 CLIENT_UPGRADE_REQUIRED on refresh throws RefreshUpgradeRequired — no retry, tokens kept). Earlier 2026-11-29 (A-15: the message queue gets a DeliveryReceiptBatcher — sealed delivery
 ///              receipts to accounts this user chose; the 1:1 outbox reads no server status events).
 ///              Earlier 2026-11-29 (A-10: the refresh call sends the TokenManager's attemptId with the refresh token).
 ///              Earlier 2026-11-29 (startup deletes the pre-1006 passcode records (SC-24) and the share copies a
@@ -33,14 +41,14 @@
 ///              keys pinned in the build — no /auth/server-key fetch, SC-06; the session manager's
 ///              sessionResetNotifier is the handler's sealed sendSealedSessionReset, SC-05; CallService
 ///              gets the fingerprint signing seed and the peer's bound Ed25519 key, SC-10). Earlier 2026-11-22 (passcodeStoreProvider — the app passcode, salted Argon2id; startup asks it
-///              whether a passcode is set). Earlier 2026-11-21 (directOutboxProvider — the 1:1 outbox). Earlier 2026-11-21 (X1: blockListProvider — the accounts this user blocked, on this device, synced on connect; wired into the decrypt and the call signaling; P5.6: the status of a sent group message is written by the sink in the outbox's transaction, not by a listener afterwards; sealed sender init no longer gives up for the session — past its quick retries it tries again on the next socket connect or every 3 minutes; groups and calls stood on it; P5.6: no automatic accept of group invites — both conditions it stood on were the server's to make; a group invite is kept on disk by the 1:1 queue before it is acknowledged, whether or not the group runtime is up). Earlier 2026-11-21 (identity: no verifiedLookup wiring, no Safety Number v1 row drop at startup (old data), the identity-change handler is instantiated instead of assigned to unused fields). Earlier 2026-11-20 (group protocol v2 has no build flag — it runs wherever the server keys are pinned. v1 groups removed: no groupSessionManagerProvider; the message router takes no E2EE handler or account id; PushService takes no socket manager. Group protocol v2: no runtime without server keys trusted for the environment — gv2_trusted_keys.dart; the outbox's send results are written to the message rows, and the Chats list is told when a group changes; the runtime gets the group key backup — Gv2BackupClient and IdentityManager.deriveGroupBackupKey). Earlier 2026-11-13 (group protocol v2: gv2RuntimeProvider — built behind AppConfig.enableGroupsV2 once an account is signed in and the sealed sender service is up; group actions (create, invite, accept) with the invite message on the sealed 1:1 path and the friend + confirmed-identity rule for accepting without asking; takes the rows of the group queue from the socket and from MessageQueue.fetchPending, acknowledges them, and stores verified group messages through Gv2AppMessageSink). Earlier 2026-11-11 (At-rest protection level 1: snowDatabaseProvider opens the drift DB through SQLCipher via openEncryptedDatabase (random 256-bit key in secure storage, key creation main-isolate only, retry after a locked keychain); deleteDriftDatabaseFile(storage) deletes the DB files then the key; the iOS fresh-install keychain purge moved into ensureFreshInstallSecureStoragePurge() (memoized) and is awaited by the DB opener before the key is read; startup applies the attachments-dir protection). Earlier 2026-11-10 (B-2 Identity Binding v1: identityPinStoreProvider → verifiedIdentityStoreProvider (wired to IdentityVerificationDao for the verified-peer lookup and to IdentityChangeHandler for user-visible identity events); app startup drops pre-v2 Safety Number rows once per launch (idempotent)). Earlier 2026-11-08 (ENABLE_WALLET=false hardening: TransferService is no longer instantiated at startup when AppConfig.enableWallet is false, so incoming transfer requests cannot raise a confirm dialog). Earlier 2026-08-04 (deleteDriftDatabaseFile(): remove snowchat.db + WAL/SHM on app reset / account delete so a newly created identity does not inherit the prior account's conversations — path co-located with _openDb). Earlier 2026-05-03 (Phase 11 — TokenManager 도입. authTokenProvider →
-///              tokenSnapshotProvider 로 derived. tokenManagerProvider KeepAlive
-///              SSoT. AuthService 의 onTokenRefresh callback 폐기. socket /
-///              push token sync 도 events stream 으로 listen)
+///              whether a passcode is set). Earlier 2026-11-21 (directOutboxProvider — the 1:1 outbox). Earlier 2026-11-21 (X1: blockListProvider — the accounts this user blocked, on this device, synced on connect; wired into the decrypt and the call signaling; P5.6: the status of a sent group message is written by the sink in the outbox's transaction, not by a listener afterwards; sealed sender init no longer gives up for the session — past its quick retries it tries again on the next socket connect or every 3 minutes; groups and calls stood on it; P5.6: no automatic accept of group invites — both conditions it stood on were the server's to make; a group invite is kept on disk by the 1:1 queue before it is acknowledged, whether or not the group runtime is up). Earlier 2026-11-21 (identity: no verifiedLookup wiring, no Safety Number v1 row drop at startup (old data), the identity-change handler is instantiated instead of assigned to unused fields). Earlier 2026-11-20 (group protocol v2 has no build flag — it runs wherever the server keys are pinned. v1 groups removed: no groupSessionManagerProvider; the message router takes no E2EE handler or account id; PushService takes no socket manager. Group protocol v2: no runtime without server keys trusted for the environment — gv2_trusted_keys.dart; the outbox's send results are written to the message rows, and the Chats list is told when a group changes; the runtime gets the group key backup — Gv2BackupClient and IdentityManager.deriveGroupBackupKey). Earlier 2026-11-13 (group protocol v2: gv2RuntimeProvider — built behind AppConfig.enableGroupsV2 once an account is signed in and the sealed sender service is up; group actions (create, invite, accept) with the invite message on the sealed 1:1 path and the friend + confirmed-identity rule for accepting without asking; takes the rows of the group queue from the socket and from MessageQueue.fetchPending, acknowledges them, and stores verified group messages through Gv2AppMessageSink). Earlier 2026-11-11 (At-rest protection level 1: snowDatabaseProvider opens the drift DB through SQLCipher via openEncryptedDatabase (random 256-bit key in secure storage, key creation main-isolate only, retry after a locked keychain); deleteDriftDatabaseFile(storage) deletes the DB files then the key; the iOS fresh-install keychain purge moved into ensureFreshInstallSecureStoragePurge() (memoized) and is awaited by the DB opener before the key is read; startup applies the attachments-dir protection). Earlier 2026-11-10 (B-2 Identity Binding v1: identityPinStoreProvider → verifiedIdentityStoreProvider (wired to IdentityVerificationDao for the verified-peer lookup and to IdentityChangeHandler for user-visible identity events); app startup drops pre-v2 Safety Number rows once per launch (idempotent)). Earlier 2026-11-08 (ENABLE_WALLET=false hardening: TransferService is no longer instantiated at startup when AppConfig.enableWallet is false, so incoming transfer requests cannot raise a confirm dialog). Earlier 2026-08-04 (deleteDriftDatabaseFile(): remove snowchat.db + WAL/SHM on app reset / account delete so a newly created identity does not inherit the prior account's conversations — path co-located with _openDb). Earlier 2026-05-03 (Phase 11 — TokenManager introduced. authTokenProvider →
+///              derived as tokenSnapshotProvider. tokenManagerProvider KeepAlive
+///              SSoT. AuthService's onTokenRefresh callback dropped. socket /
+///              push token sync also listen on the events stream)
 ///
 /// @functions
 ///  - isOnboardedProvider: onboarding completion state provider
-///  - isLockedProvider: app PIN lock state provider
+///  - appStartupProvider / AppStartupOutcome: startup — the app lock first (SC-37), waiting while the keychain is unreadable
 ///  - secureStorageProvider: SecureStorageService provider
 ///  - signalProtocolServiceProvider: SignalProtocolService provider
 ///  - identityManagerProvider: IdentityManager provider
@@ -70,6 +78,8 @@
 ///  - communityAvatarBytesProvider: a community avatar's image (POST /files/fetch), per file id
 ///  - linkPreviewServiceProvider: LinkPreviewService provider
 
+import '../core/security/app_lock.dart';
+import '../core/security/keyguard_overlay.dart';
 import '../core/security/passcode.dart';
 import 'dart:async';
 import 'dart:convert';
@@ -150,11 +160,6 @@ import '../core/diagnostics/log_ref.dart';
 // --- Onboarding state ---
 final isOnboardedProvider = StateProvider<bool>((ref) => false);
 
-// --- App lock state ---
-/// True when the app is locked and requires PIN entry to continue.
-/// Set to true on app start if a PIN exists; set to false after successful verification.
-final isLockedProvider = StateProvider<bool>((ref) => false);
-
 /// Phase 8.7 round 5: true when this device has an identity but no PIN
 /// stored in secure storage. The router redirects such devices to the
 /// PIN-setup screen instead of /chat — without this guard, restoring an
@@ -212,17 +217,36 @@ Future<void> _runFreshInstallSecureStoragePurge(
 }
 
 // --- App startup initialization ---
-/// Checks secure storage for existing identity, authenticates with server,
-/// and ONLY THEN hydrates app state (isOnboarded, isLocked).
-/// Must complete before the router is created.
+/// What app startup came to.
+enum AppStartupOutcome {
+  /// Started: the router, calls and notification taps may be wired.
+  ready,
+
+  /// The device keychain could not be read (iOS before the first unlock
+  /// after a boot — BFU). The app shows a content-free waiting screen and
+  /// runs startup again when protected data becomes available or the app
+  /// resumes; it never goes to /welcome from here (that would offer to
+  /// create an account over an existing one).
+  waitingForUnlock,
+}
+
+/// Decides the app lock FIRST (SC-37), then checks secure storage for an
+/// existing identity, authenticates with the server, and only then hydrates
+/// app state (isOnboarded, requiresPinSetup). Must complete before the
+/// router is created.
 ///
 /// Flow:
+///   0. fresh-install purge, then the lock: a passcode is set → locked
+///      (AppLockController starts locked, so a failure before this point
+///      leaves it locked); any keychain read that fails → waitingForUnlock
 ///   1. hasIdentity? → false → /welcome (fresh install)
-///   2. authenticate() → 404 → /welcome (server DB reset)
-///   3. authenticate() → 403 → /welcome (multi-device block)
+///   2. authenticate() → 404 → /welcome (server DB reset) — still locked
+///   3. authenticate() → 403 → /welcome (multi-device block) — still locked
 ///   4. authenticate() → network error → offline mode (show chat, can't send)
-///   5. authenticate() → success → set isOnboarded/isLocked → initialize E2EE
-final appStartupProvider = FutureProvider<bool>((ref) async {
+///   5. authenticate() → success → set isOnboarded → initialize E2EE
+///   6. the call notifier is made here, not in a build (a cold decline
+///      recovery runs behind the keyguard, where no frame comes)
+final appStartupProvider = FutureProvider<AppStartupOutcome>((ref) async {
   final identityManager = ref.read(identityManagerProvider);
   final secureStorage = ref.read(secureStorageProvider);
 
@@ -246,6 +270,23 @@ final appStartupProvider = FutureProvider<bool>((ref) async {
   //   (4) walk into the full chat history + mnemonic.
   // With this, step (2) restarts the user in a true fresh-install state.
   await ensureFreshInstallSecureStoragePurge(secureStorage);
+
+  // SC-37: the lock is decided before anything else reads an identity or
+  // talks to the server. A read that fails is not "no passcode": the
+  // keychain is unavailable (BFU) and startup waits.
+  final lock = ref.read(appLockProvider.notifier);
+  final bool hasPasscode;
+  try {
+    hasPasscode = await ref.read(passcodeStoreProvider).has();
+  } catch (e) {
+    debugPrint('[AppStartup] passcode store unreadable (${e.runtimeType}) — '
+        'waiting for the device unlock');
+    return AppStartupOutcome.waitingForUnlock;
+  }
+  lock.decideAtStartup(hasPasscode: hasPasscode);
+  // Android: is the app over the keyguard for a call right now? Asked here
+  // because a value sent before this isolate ran was dropped by the engine.
+  await KeyguardOverlayChannel.attach(lock.setKeyguardOverlay);
 
   // Level-1 at-rest protection: create / protect the attachments directory
   // (iOS backup exclusion + CompleteUnlessOpen, sweep of existing files).
@@ -278,17 +319,25 @@ final appStartupProvider = FutureProvider<bool>((ref) async {
   // unavailable". Messaging worked because the legacy non-sealed E2EE path
   // does not require sealedSenderService. App restart "fixed" it because the
   // identity now exists and the original line-212 wire fires. User-reported
-  // 2026-05-04 (fresh iPhone 13 install + Kennt onboarding + 통화 실패).
+  // 2026-05-04 (fresh iPhone 13 install + Kennt onboarding + call failure).
   ref.read(authTokenSyncProvider);
 
   // Step 1: Check local identity exists
-  final hasId = await identityManager.hasIdentity();
+  final bool hasId;
+  final String? snowId;
+  try {
+    hasId = await identityManager.hasIdentity();
+    snowId = hasId ? await identityManager.getSnowChatId() : null;
+  } catch (e) {
+    debugPrint('[AppStartup] identity unreadable (${e.runtimeType}) — '
+        'waiting for the device unlock');
+    return AppStartupOutcome.waitingForUnlock;
+  }
   if (!hasId) {
     debugPrint('[AppStartup] No identity found — fresh install');
-    return false;
+    return AppStartupOutcome.ready;
   }
 
-  final snowId = await identityManager.getSnowChatId();
   debugPrint('[AppStartup] Identity found: ${logRef(snowId)}');
 
   // Step 1.5 (Phase 11): hydrate TokenManager from storage. Restores a
@@ -296,7 +345,13 @@ final appStartupProvider = FutureProvider<bool>((ref) async {
   // ensureFresh path can pick up where we left off without forcing a full
   // re-authenticate.
   final tokenManager = ref.read(tokenManagerProvider);
-  await tokenManager.hydrateFromStorage();
+  try {
+    await tokenManager.hydrateFromStorage();
+  } catch (e) {
+    debugPrint('[AppStartup] token store unreadable (${e.runtimeType}) — '
+        'waiting for the device unlock');
+    return AppStartupOutcome.waitingForUnlock;
+  }
 
   // Step 2: Authenticate with server (BEFORE setting any app state)
   // Skip if a token already exists (hydrated or previously set by onboarding).
@@ -317,8 +372,9 @@ final appStartupProvider = FutureProvider<bool>((ref) async {
       if (statusCode == 404 || statusCode == 403) {
         // 404: Server DB reset — user doesn't exist → re-onboard
         // 403: Multi-device block — can't proceed → re-onboard
+        // The lock decided above stays: the app is locked over /welcome.
         debugPrint('[AppStartup] Server rejected ($statusCode) — resetting to onboarding');
-        return false;
+        return AppStartupOutcome.ready;
       }
 
       // Network error or other: proceed in offline mode
@@ -328,30 +384,35 @@ final appStartupProvider = FutureProvider<bool>((ref) async {
   }
 
   // Step 3: Auth succeeded (or offline fallback) → NOW set app state
-  final hasPin = await ref.read(passcodeStoreProvider).has();
+  final String? displayName;
+  try {
+    displayName = await secureStorage.getDisplayName();
+  } catch (e) {
+    debugPrint('[AppStartup] display name unreadable (${e.runtimeType}) — '
+        'waiting for the device unlock');
+    return AppStartupOutcome.waitingForUnlock;
+  }
   ref.read(currentSnowIdProvider.notifier).state = snowId;
   // displayName initialization — attached as sender on VoIP call_invite payload.
-  ref.read(currentDisplayNameProvider.notifier).state =
-      await secureStorage.getDisplayName();
+  ref.read(currentDisplayNameProvider.notifier).state = displayName;
   ref.read(isOnboardedProvider.notifier).state = true;
-  ref.read(isLockedProvider.notifier).state = hasPin;
   // Phase 8.7 round 5: if the identity exists but no PIN was set on this
   // device (restore flow could skip setup-profile when the user already
   // exists on the server), the router will redirect to /setup-profile so
   // the user MUST establish a PIN before reaching the main app.
-  ref.read(requiresPinSetupProvider.notifier).state = !hasPin;
+  ref.read(requiresPinSetupProvider.notifier).state = !hasPasscode;
 
   // Step 3.5 (B-2): instantiate the identity-change handler so identity
   // store events emitted during the cold-start queue drain are rendered.
   ref.read(identityChangeHandlerProvider);
 
   // Step 4: Initialize E2EE (ensures identity key is on server)
-  // Phase 11 fix: tokenManager.snapshot 직접 체크. authTokenProvider 는
-  // tokenManagerProvider.events broadcast Stream 의 microtask-deferred
-  // sync glue 라 hydrate 직후 sync read 시점에 아직 null 가능 → 이 분기
-  // 통째 skip → sealedSenderAutoInit 안 fire → SealedSender unavailable
-  // → VoIP 시도 시 _UnavailableCallService throw "Bad state: VoIP not
-  // initialized — SealedSender service unavailable" 회귀.
+  // Phase 11 fix: check tokenManager.snapshot directly. authTokenProvider is
+  // microtask-deferred sync glue over the tokenManagerProvider.events broadcast Stream,
+  // so at a sync read right after hydrate it may still be null → this branch is
+  // skipped entirely → sealedSenderAutoInit does not fire → SealedSender unavailable
+  // → on a VoIP attempt _UnavailableCallService throws "Bad state: VoIP not
+  // initialized — SealedSender service unavailable" — regression.
   if (tokenManager.snapshot != null) {
     try {
       await ref.read(signalSessionManagerProvider).initialize();
@@ -373,7 +434,21 @@ final appStartupProvider = FutureProvider<bool>((ref) async {
     ref.read(sealedSenderAutoInitProvider);
   }
 
-  return true;
+  // Step 6 (SC-37 / §1.2-6): make the call notifier here, at the end of
+  // startup, not in SnowChatApp.build — a rebuild needs a frame, and behind
+  // the keyguard none comes, so the cold decline recovery
+  // (_consumePendingVoipDecline in the CallNotifier constructor) never ran.
+  // Reading the sealed sender init first runs it with the token hydrated
+  // above, so the notifier made here is the real one when an account is
+  // signed in (it reads the sealed sender service).
+  try {
+    await ref.read(sealedSenderAutoInitProvider.future);
+  } catch (e) {
+    debugPrint('[AppStartup] sealed sender init failed: ${e.runtimeType}');
+  }
+  ref.read(callProvider);
+
+  return AppStartupOutcome.ready;
 });
 
 // --- Secure storage ---
@@ -516,8 +591,8 @@ final tokenManagerProvider = Provider<TokenManager>((ref) {
           version: (prev?.version ?? 0) + 1,
         );
       } catch (e, st) {
-        // 200 OK 가 왔는데 body 가 예상한 모양이 아닌 케이스 — 서버 contract
-        // 위반이니 hard reject 로 분류 (transient retry 의미 없음).
+        // The case where a 200 OK came but the body is not the expected shape — a server contract
+        // violation, so classified as a hard reject (a transient retry is pointless).
         throw RefreshHardReject(e,
             statusCode: res.statusCode, causeStack: st);
       }
@@ -592,9 +667,10 @@ final socketManagerProvider = Provider<SocketManager>((ref) {
   final initialSnap = ref.read(tokenSnapshotProvider);
   final manager = SocketManager(
     tokenProvider: () => tokenManager.snapshot?.access,
-    ensureFreshToken: () async {
+    ensureFreshToken: ({String? rejectedAccess}) async {
       try {
-        final s = await tokenManager.ensureFresh(reason: 'socket-connect');
+        final s = await tokenManager.ensureFresh(
+            reason: 'socket-connect', rejectedAccess: rejectedAccess);
         return s.access;
       } catch (e) {
         debugPrint('[Socket] ensureFreshToken failed: $e');
@@ -1344,43 +1420,16 @@ final voipPushServiceProvider = Provider<VoipPushService>((ref) {
   return svc;
 });
 
-// --- VoIP Native Bridge (iOS PushKit + CallKit accept handoff, Phase E-2 v3.1) ---
+// --- VoIP Native Bridge (iOS CallKit audio session / system reset, Phase E-2 v3.1) ---
 //
 // Provider (NOT auto-dispose — N-Min-4): hot restart re-reads should reuse
 // the same instance. The class internally guards against double attach
-// (`_started` flag), but auto-dispose would let the Stream get re-subscribed
-// twice between rebuilds, leading to duplicate envelope drains.
+// (`_started` flag).
 final voipNativeBridgeProvider = Provider<VoipNativeBridge>((ref) {
   final bridge = VoipNativeBridge();
   bridge.start();
   ref.onDispose(bridge.dispose);
   return bridge;
-});
-
-// Auto-pushes the resolved API base URL to native CallAcceptCoordinator
-// whenever it becomes available. Until baseUrl arrives on native, accepts
-// queue. We watch authTokenProvider as a proxy for "Riverpod has fully
-// hydrated" — by the time auth is set, ApiEndpoints.getBaseUrl() is stable.
-final voipNativeBaseUrlPushProvider = FutureProvider<void>((ref) async {
-  if (!Platform.isIOS) return;
-  final token = ref.watch(authTokenProvider);
-  if (token == null) return;
-  final bridge = ref.read(voipNativeBridgeProvider);
-  await bridge.setBaseUrl(ApiEndpoints.getBaseUrl());
-  // Wire native drain → CallNotifier.acceptPendingVoipCallWithEnvelopes.
-  // Subscription is single-listener (cancelled on provider dispose) — no
-  // duplicate hand-off across rebuilds.
-  final sub = bridge.events.listen((event) {
-    final notifier = ref.read(callProvider.notifier);
-    final relay = ref.read(settingsProvider).callAlwaysRelay;
-    notifier.acceptPendingVoipCallWithEnvelopes(
-      nonce: event.nonce,
-      envelopes: event.envelopes,
-      localAlwaysRelay: relay,
-      source: 'native',
-    );
-  });
-  ref.onDispose(sub.cancel);
 });
 
 // --- Push Service ---
@@ -1488,10 +1537,10 @@ final callSignalingProvider = Provider<CallSignaling?>((ref) {
     sealedSenderService: sealed,
     senderCertificateManager: certMgr,
     socketManager: ref.read(socketManagerProvider),
-    // 2026-05-04 fix: self-sender envelope leak 가드. CallSignaling 의
-    // _onIncoming 이 own envelope 를 받으면 abort. providers 가
-    // currentSnowIdProvider 를 closure 로 wire — sync read 라 BG isolate
-    // 안전.
+    // 2026-05-04 fix: self-sender envelope leak guard. Abort when CallSignaling's
+    // _onIncoming receives its own envelope. providers wire
+    // currentSnowIdProvider as a closure — a sync read, so BG isolate
+    // safe.
     mySnowchatIdResolver: () => ref.read(currentSnowIdProvider),
     // X1: a blocked account's call signals go nowhere.
     isBlocked: ref.read(blockListProvider).isBlocked,
@@ -1521,7 +1570,13 @@ final callServiceProvider = Provider<CallService?>((ref) {
     // An incoming call is named by this device (contact, then certificate),
     // never by the name the caller puts in its invite.
     peerName: ref.read(nameCertServiceProvider).cachedName,
+    // SC-43 §2.5-6: automatic busy / ended replies only to a vouched account.
+    isVouched: signaling.sessionManager.signal.isVouched,
   );
+  // SC-43 §2.5-1: the bound peer of the call in progress counts as known for
+  // the call path's automatic decrypt-failure recovery.
+  signaling.knownCallPeer = service.isCallPeer;
+  ref.onDispose(() => signaling.knownCallPeer = null);
   // v2.5 (2026-05-03): wire CallService → VoipNativeBridge audio session
   // events. The previous design had CallService register its own
   // setMethodCallHandler on `snowchat/voip_native`, colliding with the
@@ -1619,6 +1674,9 @@ class _UnavailableCallService implements CallService {
 
   @override
   Stream<CallSasEvent> get sasEvents => const Stream<CallSasEvent>.empty();
+
+  @override
+  Stream<UnboundCallEnd> get unboundEnds => const Stream<UnboundCallEnd>.empty();
 
   @override
   dynamic noSuchMethod(Invocation invocation) {

@@ -1,11 +1,11 @@
 /// @file        version.dart
-/// @description The app's build number (pubspec `+N`) for the server and for display. Release
+/// @description The app's build number (pubspec `+N`) for the X-SnowChat-Build header and for display. Release
 ///              scripts pass it as `--dart-define=APP_BUILD=N`; without it (a development
 ///              `flutter run`) the platform build number is used as is.
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-05-02
-/// @lastUpdated 2026-11-30 (the build number comes from APP_BUILD; the split-per-abi prefix stripping
+/// @lastUpdated 2026-11-30 (getAppVersionForServer() is gone — no request body carries the build any more). Earlier 2026-11-30 (the build number comes from APP_BUILD; the split-per-abi prefix stripping
 ///              (`n >= 1000 ? n % 1000 : n`) is gone — since build 1000 it cut the build itself,
 ///              so 1008 was reported and shown as 8; header translated to English). Earlier
 ///              2026-05-03 (appDisplayVersionProvider for the settings screen)
@@ -13,7 +13,6 @@
 /// @functions
 ///  - resolveAppBuild(definedBuild, rawBuildNumber): the build number from the define or the platform value
 ///  - getAppBuildNumber(): this build's number (e.g. 1009), cached; null when unknown
-///  - getAppVersionForServer(): the build number as a string for request bodies; null = omit the field
 ///  - appDisplayVersionProvider: "1.0.0+1009" for the settings screen
 ///
 /// Notes:
@@ -54,12 +53,6 @@ Future<int?> _loadBuildNumber() async {
     debugPrint('[version] build number unavailable: ${e.runtimeType}');
     return null;
   }
-}
-
-/// The build number for request bodies (login, push token): "1009".
-Future<String?> getAppVersionForServer() async {
-  final bn = await getAppBuildNumber();
-  return bn?.toString();
 }
 
 /// "1.0.0+1009" for the settings screen; "unknown" when it cannot be read.

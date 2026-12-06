@@ -3,7 +3,9 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-03-29
-/// @lastUpdated 2026-11-21 (onRetry: a failed message of this user shows "Not sent — tap to retry"
+/// @lastUpdated 2026-12-01 (SC-39 §2.1: the link preview is the one that came inside the message (its row's
+///              metadata, checked again with LinkPreview.fromMetadata) — the bubble no longer takes a
+///              LinkPreviewService or fetches anything for a URL in the text). Earlier 2026-11-21 (onRetry: a failed message of this user shows "Not sent — tap to retry"
 ///              under the bubble — the 1:1 outbox sends it again). Earlier 2026-08-03 (F7: wrap the text bubble Container in Flexible so a
 ///              fixed 280px bubble + the time/status column + 4px spacing no
 ///              longer overflows a narrow (320dp) row by ~22px; the loose fit
@@ -25,7 +27,7 @@
 ///  - MessageBubble: StatelessWidget rendering chat-message bubbles (delegates voice -> VoiceMessageBubble, image -> ImageMessageBubble, file -> FileMessageBubble)
 
 import 'package:flutter/material.dart';
-import '../../../core/network/link_preview_service.dart';
+import '../../../core/link_preview/link_preview.dart';
 import '../../../shared/constants/colors.dart';
 import '../../../shared/constants/sizes.dart';
 import '../models/message.dart';
@@ -43,7 +45,6 @@ class MessageBubble extends StatelessWidget {
   final SenderRole senderRole;
   final VoidCallback? onLongPress;
   final VoidCallback? onTapReply;
-  final LinkPreviewService? linkPreviewService;
 
   /// Auto-translation result (memory only — passed in from outside).
   final String? translatedText;
@@ -69,7 +70,6 @@ class MessageBubble extends StatelessWidget {
     this.senderRole = SenderRole.none,
     this.onLongPress,
     this.onTapReply,
-    this.linkPreviewService,
     this.translatedText,
     this.isTranslating = false,
     this.replyToSenderDisplayName,
@@ -152,9 +152,11 @@ class MessageBubble extends StatelessWidget {
       );
     }
 
-    // Detect URLs for link preview
-    final urls = LinkPreviewService.extractUrls(message.plaintext);
-    final firstUrl = urls.isNotEmpty ? urls.first : null;
+    // The link preview that came inside the message (SC-39): nothing is
+    // fetched for a URL in the text.
+    final linkPreview = message.isDeleted
+        ? null
+        : LinkPreview.fromMetadata(message.metadata, message.plaintext);
 
     // Time + status widget (displayed outside bubble, LINE/KakaoTalk style)
     final timeStatus = Padding(
@@ -283,14 +285,8 @@ class MessageBubble extends StatelessWidget {
                     ),
                   ],
 
-                  // Link preview (only for non-deleted messages with URLs)
-                  if (!message.isDeleted &&
-                      firstUrl != null &&
-                      linkPreviewService != null)
-                    LinkPreviewWidget(
-                      url: firstUrl,
-                      previewService: linkPreviewService!,
-                    ),
+                  // Link preview (only for non-deleted messages that carry one)
+                  if (linkPreview != null) LinkPreviewCard(preview: linkPreview),
                 ],
               ),
             ),

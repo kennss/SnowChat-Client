@@ -3,7 +3,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-04-16
-/// @lastUpdated 2026-04-26 (header English translation; media (video/audio) search tool)
+/// @lastUpdated 2026-12-01 (Korean keywords written as escapes). Earlier 2026-04-26 (header English translation; media (video/audio) search tool)
 
 import 'package:photo_manager/photo_manager.dart';
 
@@ -46,9 +46,9 @@ class VideoSearchTool extends BaseTool {
       if (dateFrom != null) {
         final lower = dateFrom.toLowerCase();
         final now = DateTime.now();
-        if (lower == 'today' || lower == '오늘') {
+        if (lower == 'today' || lower == '\u{C624}\u{B298}') { // "today"
           start = DateTime(now.year, now.month, now.day);
-        } else if (lower == 'last week' || lower == '지난주') {
+        } else if (lower == 'last week' || lower == '\u{C9C0}\u{B09C}\u{C8FC}') { // "last week"
           start = now.subtract(const Duration(days: 7));
         } else {
           try { start = DateTime.parse(dateFrom); }

@@ -3,7 +3,9 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-03-30
-/// @lastUpdated 2026-11-22 (the notification prompt is askStartupPrompts — the one place it is asked, followed by the microphone). Earlier 2026-11-22 (unregisterPushToken() removed: nothing called it, and it sent a null token
+/// @lastUpdated 2026-12-01 (comments translated to English). Earlier 2026-12-01 (SC-41: no ai_task_completed branch — the AI task relay is gone). Earlier 2026-12-01 (clearNotificationShade(): also run when the app lock opens — the
+///              notifications posted while the lock covered the app are cleared then, SC-37).
+///              Earlier 2026-11-30 (PUT /devices/push-token carries no appVersion — the server stores no build number). Earlier 2026-11-22 (the notification prompt is askStartupPrompts — the one place it is asked, followed by the microphone). Earlier 2026-11-22 (unregisterPushToken() removed: nothing called it, and it sent a null token
 ///              the server refuses — the server clears the tokens of a device whose session ended). Earlier 2026-11-22 (friend graph off the server: no `friend_request` push type any more — a
 ///              friend request is a sealed message, pushed as "New message", and its notification
 ///              comes from the decrypt (NotificationService.showFriendNotification); the device id
@@ -13,20 +15,21 @@
 ///              stuck at N until the shade is cleared. PushService now observes
 ///              app lifecycle → cancelAll on resume; setActiveConversation now
 ///              cancels that conversation's notification on open.). Earlier
-///              2026-05-03 (v215: iOS APNs alert path 복원. cert-era VoIP-only
-///              집중기에 iOS 는 push_service 자체 skip 했었지만 v215
-///              (AppDelegate) 가 didRegisterForRemoteNotificationsWithDevice-
-///              Token + Messaging.apnsToken forward 구현 → getAPNSToken() 이
-///              valid hex 반환 가능. iOS 분기에서 raw APNs token 을 server
-///              에 등록 (server PushNotificationService 가 직접 APNs 사용,
-///              FCM-routing 아님). cold-launch 의 didRegister race 를 retry
-///              로 cover. Earlier 2026-04-26: header English translation.)
+///              2026-05-03 (v215: iOS APNs alert path restored. In the cert-era VoIP-only
+///              focus period iOS skipped push_service entirely, but v215
+///              (AppDelegate) implemented didRegisterForRemoteNotificationsWithDevice-
+///              Token + Messaging.apnsToken forward → getAPNSToken() can
+///              return valid hex. The iOS branch registers the raw APNs token with the server
+///              (server PushNotificationService uses APNs directly,
+///              not FCM-routing). The cold-launch didRegister race is covered
+///              by retry. Earlier 2026-04-26: header English translation.)
 ///
 /// @functions
 ///  - PushService: service that receives push notification events and triggers local notifications
 ///  - PushService.initialize(): obtain push token (FCM Android / APNs iOS) + lifecycle observer
 ///  - PushService.setActiveConversation(): track viewed conversation + cancel its lingering notification on open
-///  - PushService.didChangeAppLifecycleState(): foreground → cancelAll message notifications (Samsung badge fix)
+///  - PushService.didChangeAppLifecycleState(): foreground → clearNotificationShade() (Samsung badge fix)
+///  - PushService.clearNotificationShade(): cancel the message notifications (resume, app lock opened)
 ///  - PushService.registerFcmToken(): register push token with server
 ///  - PushService._waitForApnsToken(): iOS APNs token retry helper (v215, cover didRegister race)
 ///  - PushService.dispose(): resource cleanup
@@ -43,7 +46,6 @@ import 'package:flutter/widgets.dart'
 import '../network/api_client.dart';
 import '../network/api_endpoints.dart';
 import '../storage/secure_storage.dart';
-import '../../utils/version.dart';
 import 'notification_service.dart';
 
 /// Manages push notification triggers based on FCM + Socket.IO events.
@@ -131,10 +133,10 @@ class PushService with WidgetsBindingObserver {
     debugPrint('[PushService] Initialized with FCM (Android)');
   }
 
-  /// v215: iOS APNs token retry. Native AppDelegate 의 didRegisterForRemote-
-  /// NotificationsWithDeviceToken 콜백이 Messaging.apnsToken set 한 후에만
-  /// getAPNSToken() 이 valid hex 반환. cold-launch ↔ didRegister 사이의
-  /// race 를 cover (max ~5초 wait).
+  /// v215: iOS APNs token retry. getAPNSToken() returns valid hex only after
+  /// the native AppDelegate's didRegisterForRemote-NotificationsWithDeviceToken
+  /// callback has set Messaging.apnsToken. Covers the race between cold-launch ↔
+  /// didRegister (max ~5 s wait).
   Future<String?> _waitForApnsToken({
     int retries = 10,
     Duration interval = const Duration(milliseconds: 500),
@@ -170,19 +172,12 @@ class PushService with WidgetsBindingObserver {
         debugPrint('[PushService] No device_id — skipping token registration');
         return;
       }
-      // Piggyback the current build number so the server's UserDevice.appVersion
-      // stays fresh on every launch (this runs via pushTokenAutoSyncProvider
-      // whenever authToken becomes non-null, incl. app restart). Without this,
-      // appVersion only updated on full verify/login, so an app upgrade left it
-      // stale — which mis-fired the sealed_control / VoIP client-version gates.
-      final appVersion = await getAppVersionForServer();
       await _apiClient.dio.put(
         ApiEndpoints.devicePushToken,
         data: {
           'deviceId': deviceId,
           'pushToken': token,
           'platform': Platform.isIOS ? 'ios' : 'android',
-          if (appVersion != null) 'appVersion': appVersion,
         },
       );
       debugPrint(
@@ -196,18 +191,6 @@ class PushService with WidgetsBindingObserver {
   void _onForegroundFcm(RemoteMessage message) {
     final type = message.data['type'] as String?;
     final msgId = message.data['messageId'] as String?;
-
-    // Phase 3: AI Desktop Task completed push
-    if (type == 'ai_task_completed') {
-      final taskId = message.data['conversationId'] as String? ?? '';
-      debugPrint('[PushService] AI task completed push: $taskId');
-      _notificationService.showMessageNotification(
-        senderName: 'SnowClaw AI',
-        preview: 'Desktop task completed',
-        conversationId: taskId,
-      );
-      return;
-    }
 
     // Phase I (§25): FCM Voice Push — foreground safety belt.
     // The server `callHandler` only sends when `recipientSocketIds.length === 0`,
@@ -260,14 +243,19 @@ class PushService with WidgetsBindingObserver {
   /// flutter_local_notifications, so no ringing/active call is dismissed here.
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed) {
-      _notificationService.cancelAll();
-      // Re-assert active-conversation clear in case a notification raced in
-      // just before resume (FG receipt path still builds one).
-      final active = _activeConversationId;
-      if (active != null && active.isNotEmpty) {
-        _notificationService.cancelForConversation(active);
-      }
+    if (state == AppLifecycleState.resumed) clearNotificationShade();
+  }
+
+  /// Cancel the message notifications: on resume, and when the app lock
+  /// opens (SC-37 — while the lock covered the app, messages were notified
+  /// by the OS instead of the in-app banner).
+  void clearNotificationShade() {
+    _notificationService.cancelAll();
+    // Re-assert active-conversation clear in case a notification raced in
+    // just before resume (FG receipt path still builds one).
+    final active = _activeConversationId;
+    if (active != null && active.isNotEmpty) {
+      _notificationService.cancelForConversation(active);
     }
   }
 

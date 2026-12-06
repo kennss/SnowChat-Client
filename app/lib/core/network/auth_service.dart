@@ -7,7 +7,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-03-29
-/// @lastUpdated 2026-11-29 (A-10: isRegistered() answers false only on 404 — any other failure,
+/// @lastUpdated 2026-12-01 (register() sends the registration proof — SC-46 §3.3-2). Earlier 2026-11-30 (deviceInfo carries no appVersion — the server stores no build number (the build travels in the X-SnowChat-Build header)). Earlier 2026-11-29 (A-10: isRegistered() answers false only on 404 — any other failure,
 ///              e.g. a spent challenge budget (429) or a server without its challenge store (503), is
 ///              rethrown instead of sending an existing account to the new-profile screen). Earlier
 ///              2026-11-22 (no logout(): its only caller ran when the session had already ended
@@ -37,7 +37,6 @@ import 'token_manager.dart';
 import '../crypto/identity_binding.dart';
 import '../crypto/identity_manager.dart';
 import '../storage/secure_storage.dart';
-import '../../utils/version.dart';
 
 /// Challenge-response authentication service.
 ///
@@ -71,12 +70,19 @@ class AuthService {
       throw StateError('No identity found. Create identity first.');
     }
 
+    // SC-46 §3.3-2: the account key proves it registers itself, with this
+    // nickname, now (the server allows ±24 h of clock difference).
+    final proof = await identityManager.signRegistration(
+      registeredAtMs: DateTime.now().millisecondsSinceEpoch,
+      nickname: displayName ?? '',
+    );
     final response = await apiClient.post(
       ApiEndpoints.authRegister,
       data: {
         'publicKey': publicKeyHex,
         'snowchatId': snowId,
         if (displayName != null) 'displayName': displayName,
+        'registrationProof': proof.toWireJson(),
       },
     );
 
@@ -287,12 +293,6 @@ class AuthService {
     final signedPreKey = base64Encode(List<int>.filled(32, 0));
     final signedPreKeySig = base64Encode(List<int>.filled(64, 0));
 
-    // Phase 8.2 Path B v4 (C2) — report client buildNumber so server can
-    // gate Path B always-push behind PATHB_MIN_CLIENT_VERSION (Plan §2.5).
-    // Field is omitted when version lookup fails so legacy server (no C0)
-    // ignores unknown key and so newer server doesn't blank existing value.
-    final appVersion = await getAppVersionForServer();
-
     // B-2 Identity Binding v1: ship the Signal Ed25519 key and the account-
     // signed binding with the device registration so the server row is bound
     // from the first request (no unbound window). Omitted only when the Ed
@@ -331,7 +331,6 @@ class AuthService {
       'registrationId': 0,
       'deviceName': _getDeviceName(),
       'osType': Platform.isIOS ? 'ios' : 'android',
-      if (appVersion != null) 'appVersion': appVersion,
     };
   }
 

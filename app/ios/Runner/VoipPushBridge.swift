@@ -19,6 +19,9 @@
 //              isolate has decrypted the invite, CallNotifier may rename the
 //              window with the name this phone knows for the caller
 //              (updateCallerName; setting "Show caller name on calls").
+//              The push's callId (Z-fix, core/call/CLAUDE.md §2.6.2) is held in
+//              memory against the window's nonce (SC-36) — the narrowed Fix B
+//              and the accept routing need to know a window's call.
 //              includesCallsInRecents is false (core/call/CLAUDE.md §7.1): this
 //              report is often the first CallKit call of the process, and it
 //              is the one that creates the plugin's CXProvider configuration.
@@ -26,7 +29,12 @@
 // @author      Kennt Kim
 // @company     Calida Lab
 // @created     2026-04-29
-// @lastUpdated 2026-11-23 (ios.includesCallsInRecents = false — the PushKit report
+// @lastUpdated 2026-12-01 (SC-36: the call id the push carries is kept in process memory per
+//              nonce (callIdByNonce) — Dart reads it over snowchat/voip_native (pushCallIds) to
+//              know which call a PushKit window belongs to; dropped when that call ends
+//              (AppDelegate onDecline / onEnd / onTimeOut), all of it on a CallKit reset; never
+//              put in CallKit's extra (the plugin folds extra into the handle); the nonce is
+//              not logged). Earlier 2026-11-23 (ios.includesCallsInRecents = false — the PushKit report
 //              created the CXProvider with the plugin's default (true), so calls went to
 //              the Phone app's Recents)
 //
@@ -39,6 +47,56 @@ import flutter_callkit_incoming
 @objc class VoipPushBridge: NSObject, PKPushRegistryDelegate {
 
     private var registry: PKPushRegistry?
+
+    // MARK: SC-36 — PushKit window → call id (main thread only)
+
+    /// lower-case PushKit nonce (the CallKit window id) → the call id the
+    /// push carried (lower-case UUID), or "" when it carried none. Process
+    /// memory only, never persisted, never logged. Bounded: at most
+    /// [maxCallIds] entries, the oldest dropped first (a call ends long
+    /// before that many ring).
+    private static var callIdByNonce: [String: String] = [:]
+    private static var nonceOrder: [String] = []
+    private static let maxCallIds = 16
+
+    private static let uuidPattern = try! NSRegularExpression(
+        pattern: "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+    )
+
+    private static func isLowerUuid(_ s: String) -> Bool {
+        let range = NSRange(s.startIndex..<s.endIndex, in: s)
+        return uuidPattern.firstMatch(in: s, range: range) != nil
+    }
+
+    private static func remember(nonce: String, callId: String) {
+        let key = nonce.lowercased()
+        if callIdByNonce[key] == nil {
+            nonceOrder.append(key)
+        }
+        callIdByNonce[key] = callId
+        while nonceOrder.count > maxCallIds {
+            let oldest = nonceOrder.removeFirst()
+            callIdByNonce.removeValue(forKey: oldest)
+        }
+    }
+
+    /// The call of this window ended — its entry goes. Main thread.
+    @objc static func forget(nonce: String) {
+        let key = nonce.lowercased()
+        guard callIdByNonce.removeValue(forKey: key) != nil else { return }
+        nonceOrder.removeAll { $0 == key }
+    }
+
+    /// CallKit reset every call. Main thread.
+    @objc static func forgetAll() {
+        callIdByNonce.removeAll()
+        nonceOrder.removeAll()
+    }
+
+    /// Read by Dart (VoipNativeBridge "pushCallIds"). Main thread.
+    @objc static func pushCallIds() -> [String: String] {
+        return callIdByNonce
+    }
 
     /// Dedicated serial queue for PKPushRegistry callbacks (Signal pattern,
     /// `org.signal.push-registration`). iOS 15+ has been observed to silently
@@ -112,8 +170,11 @@ import flutter_callkit_incoming
 
         // Server payload (Zero-Knowledge): { type:"incoming_call", nonce, expiresAt }
         let dict = payload.dictionaryPayload
-        let nonce = dict["nonce"] as? String ?? UUID().uuidString
-        NSLog("[VoipPushBridge] didReceive nonce=\(nonce.prefix(8))…")
+        let nonce = (dict["nonce"] as? String ?? UUID().uuidString).lowercased()
+        // The invite's call id (Z-fix echo). Kept only when UUID-shaped.
+        let pushedCallId = (dict["callId"] as? String)?.lowercased() ?? ""
+        let callId = VoipPushBridge.isLowerUuid(pushedCallId) ? pushedCallId : ""
+        NSLog("[VoipPushBridge] didReceive incoming call push")
 
         // Build the plugin's expected NSDictionary. Anonymous display per §2.6.1
         // ("SnowChat Call" / handle:""). The push carries no caller; the main
@@ -161,6 +222,7 @@ import flutter_callkit_incoming
         // `sync` (not `async`) keeps us inside the same run-loop window iOS
         // measures, so reportNewIncomingCall fires within the deadline.
         DispatchQueue.main.sync {
+            VoipPushBridge.remember(nonce: nonce, callId: callId)
             let data = flutter_callkit_incoming.Data(args: params as NSDictionary)
             SwiftFlutterCallkitIncomingPlugin.sharedInstance?.showCallkitIncoming(data, fromPushKit: true)
         }

@@ -3,7 +3,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-03-29
-/// @lastUpdated 2026-11-27 (wallet removed: no /wallet or /nft endpoints). Earlier 2026-11-22 (no deleteMessage — the server's unsend route is gone; a 1:1 unsend is
+/// @lastUpdated 2026-12-01 (comments translated to English; authLogout — SC-45 §3.2). Earlier 2026-11-30 (dead constants gone: register (/identity/register), identityLookup (/identity/lookup), sendMessage (/messages/send) — no such server routes — and signedPreKey (PUT /keys/signed-prekey, removed); the push-token body has no appVersion). Earlier 2026-11-27 (wallet removed: no /wallet or /nft endpoints). Earlier 2026-11-22 (no deleteMessage — the server's unsend route is gone; a 1:1 unsend is
 ///              the sealed control; no push-token clear — a device whose session ended loses its
 ///              tokens on the server). Earlier 2026-11-22 (fetchFile POST /files/fetch { fileId } replaces downloadFile GET
 ///              /files/:fileId).
@@ -108,17 +108,15 @@ abstract class ApiEndpoints {
   static const String authChallenge = '/auth/challenge';
   static const String authVerify = '/auth/verify';
   static const String authRefresh = '/auth/refresh';
-
-  // Identity / Registration (legacy, kept for backward compat)
-  static const String register = '/identity/register';
-  static const String identityLookup = '/identity/lookup';
+  /// POST — ends this device's session on the server (refresh state cleared,
+  /// access tokens and sockets end — SC-45 §3.2). Sent on reset.
+  static const String authLogout = '/auth/logout';
 
   // Keys (E2EE PreKey management)
   static const String preKeys = '/keys/prekeys';
   /// POST { snowchatId } — a peer's prekey bundle (consumes a one-time prekey).
   static const String preKeysFetch = '/keys/prekeys/fetch';
   static const String preKeyCount = '/keys/prekey-count';
-  static const String signedPreKey = '/keys/signed-prekey';
 
   // B-2 Identity Binding v1
   /// POST { snowchatId } — non-consuming identity lookup (does NOT pop a
@@ -129,7 +127,6 @@ abstract class ApiEndpoints {
   static const String identityBinding = '/keys/identity-binding';
 
   // Messages — Phase 6 queue model
-  static const String sendMessage = '/messages/send';
   /// GET — Fetch pending+delivered messages from the per-user queue.
   static const String fetchMessages = '/messages';
   /// POST — Batch ACK after client processes messages: { messageIds: [...] }
@@ -198,9 +195,9 @@ abstract class ApiEndpoints {
   static String channelDelete(String channelId) => '/channels/$channelId';
   static String channelTransferOwnership(String channelId) =>
       '/channels/$channelId/transfer-ownership';
-  // 서버 mount 위치: app.use('/api/v2/channels', channelsRoutes) 안에
-  // router.get('/invite/:code') → 풀 경로 /api/v2/channels/invite/<code>.
-  // 따라서 client base (/api/v2) + endpoint = /channels/invite/<code>.
+  // Server mount location: router.get('/invite/:code') inside
+  // app.use('/api/v2/channels', channelsRoutes) → full path /api/v2/channels/invite/<code>.
+  // So client base (/api/v2) + endpoint = /channels/invite/<code>.
   static String inviteInfo(String code) => '/channels/invite/$code';
   static String inviteJoin(String code) => '/channels/invite/$code/join';
 
@@ -213,7 +210,7 @@ abstract class ApiEndpoints {
 
   // Devices
   static const String devices = '/devices';
-  /// PUT { deviceId, pushToken, platform, appVersion } — this device's push token.
+  /// PUT { deviceId, pushToken, platform } — this device's push token.
   static const String devicePushToken = '/devices/push-token';
   /// PUT { deviceId, voipPushToken } — this device's VoIP push token.
   static const String deviceVoipToken = '/devices/voip-token';

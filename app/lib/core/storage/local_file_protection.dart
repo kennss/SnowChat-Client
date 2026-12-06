@@ -20,7 +20,9 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-11-11
-/// @lastUpdated 2026-11-29 (SC-22: ShareTempFiles — the decrypted copy a share needs lives in its own
+/// @lastUpdated 2026-12-01 (SC-22 remainder: purge() also empties what the pickers, the camera and the recorder
+///              leave — iOS tmp/ and voice_*.wav, Android file_picker/, scaled_*, image_picker leftovers and voice_*.wav;
+///              deleteIfTemporary() for the send paths). Earlier 2026-11-29 (SC-22: ShareTempFiles — the decrypted copy a share needs lives in its own
 ///              folder under the temporary directory, gets the attachment protection class and is deleted
 ///              when the share returns; the folder (and Android's share_plus cache) is emptied at start-up
 ///              and on reset). Earlier 2026-11-21 (P5.6: AttachmentStorage.relativePathFor — a file id and an extension that cannot leave the directory). Earlier 2026-11-11
@@ -36,7 +38,8 @@
 ///  - AttachmentStorage.protectFile(path): enforce the class on a copied file
 ///  - AttachmentStorage.purgeContents(): delete every file in the dir (fresh DB)
 ///  - ShareTempFiles.share(): a protected temporary copy for one share, deleted when it returns
-///  - ShareTempFiles.purge(): delete every share copy left behind (start-up, reset)
+///  - ShareTempFiles.purge(): delete every share copy and picker / camera / recorder leftover (start-up, reset)
+///  - ShareTempFiles.deleteIfTemporary(path): delete a picker / camera / recorder output once kept or given up
 library;
 
 import 'dart:io';
@@ -258,31 +261,86 @@ class ShareTempFiles {
     }
   }
 
-  /// Delete every share copy left behind, and share_plus's Android cache.
+  /// The iOS per-process tmp/ folder, where the pickers write their copies
+  /// (getTemporaryDirectory is Library/Caches there). Tests point it elsewhere.
+  @visibleForTesting
+  static Directory Function() pickerTemporaryDirectory = () => Directory.systemTemp;
+
+  /// Which platform's leftovers to look for (tests switch it).
+  @visibleForTesting
+  static bool Function() isIOS = () => Platform.isIOS;
+
+  static final RegExp _uuidName = RegExp(
+      r'^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$', caseSensitive: false);
+  static final RegExp _voiceName = RegExp(r'^voice_\d+\.wav$');
+
+  /// Delete every share copy left behind and share_plus's Android cache, and
+  /// (SC-22) every plaintext the pickers, the camera and the recorder left in
+  /// the app's temporary folders: iOS — everything in tmp/ (picker copies keep
+  /// their original names, so no pattern can tell them) and voice_*.wav in
+  /// Library/Caches; Android — file_picker/, scaled_*, image_picker's UUID
+  /// folders and image_picker* files, and voice_*.wav in the cache directory.
   /// Returns the number of entries removed. Never throws.
   static Future<int> purge() async {
     var removed = 0;
+    void delete(FileSystemEntity entity) {
+      try {
+        entity.deleteSync(recursive: true);
+        removed++;
+      } catch (e) {
+        debugPrint('[FileProtection] ❌ temporary file not purged: ${e.runtimeType}');
+      }
+    }
+
     try {
       final tmp = await temporaryDirectory();
       for (final name in [
         directoryName,
-        if (Platform.isAndroid) _sharePlusCacheName,
+        if (!isIOS()) _sharePlusCacheName,
       ]) {
         final dir = Directory(p.join(tmp.path, name));
         if (!dir.existsSync()) continue;
-        for (final entity in dir.listSync(followLinks: false)) {
-          try {
-            entity.deleteSync(recursive: true);
-            removed++;
-          } catch (e) {
-            debugPrint('[FileProtection] ❌ share copy not purged: ${e.runtimeType}');
-          }
+        dir.listSync(followLinks: false).forEach(delete);
+      }
+      if (tmp.existsSync()) {
+        for (final entity in tmp.listSync(followLinks: false)) {
+          final name = p.basename(entity.path);
+          final leftover = _voiceName.hasMatch(name) ||
+              (!isIOS() &&
+                  (name == 'file_picker' ||
+                      name.startsWith('scaled_') ||
+                      name.startsWith('image_picker') ||
+                      (entity is Directory && _uuidName.hasMatch(name))));
+          if (leftover) delete(entity);
         }
       }
+      if (isIOS()) {
+        final pickerTmp = pickerTemporaryDirectory();
+        if (pickerTmp.existsSync()) pickerTmp.listSync(followLinks: false).forEach(delete);
+      }
     } catch (e) {
-      debugPrint('[FileProtection] ❌ share copies purge failed: ${e.runtimeType}');
+      debugPrint('[FileProtection] ❌ temporary files purge failed: ${e.runtimeType}');
     }
     return removed;
+  }
+
+  /// SC-22: delete [path] — a picker, camera or recorder output — once it has
+  /// been copied to its kept place or its send was given up. Only a file
+  /// inside the app's temporary folders is touched (a path anywhere else is
+  /// someone else's file). Never throws.
+  static Future<void> deleteIfTemporary(String path) async {
+    try {
+      final target = p.normalize(File(path).absolute.path);
+      final roots = [
+        p.normalize((await temporaryDirectory()).absolute.path),
+        if (isIOS()) p.normalize(pickerTemporaryDirectory().absolute.path),
+      ];
+      if (!roots.any((r) => p.isWithin(r, target))) return;
+      final file = File(target);
+      if (file.existsSync()) file.deleteSync();
+    } catch (e) {
+      debugPrint('[FileProtection] ❌ temporary file not deleted: ${e.runtimeType}');
+    }
   }
 
   static Future<Directory> _root() async =>

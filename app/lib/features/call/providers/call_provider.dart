@@ -5,7 +5,25 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-04-17
-/// @lastUpdated 2026-11-23 ("Show caller name on calls": a system call UI is always raised
+/// @lastUpdated 2026-12-01 (comments translated to English). Earlier 2026-12-01 (SC-36 / SC-43 / SC-48: system call windows are read from the plugin
+///              (CallKitManager.systemCallWindows) — a window is aliased to the ringing call, renamed
+///              or taken over only when its call id is that call's; an accept on another call's
+///              window goes to that window's own invite path, never to the bound call; the narrowed
+///              Fix B (CallService.unboundEnds) closes only the windows of that call id, cancels a
+///              resume waiting for them and adds the missed-call row; every window the app closes is
+///              marked and its end / decline events are dropped — an app-closed window never answers
+///              call_end(declined); declinePendingVoipCall answers only the invite's own caller (the
+///              any-sender fallback is gone) and a ring timeout answers only a vouched caller; the
+///              native accept fetch is gone (no acceptPendingVoipCallWithEnvelopes) — a 410 means
+///              expired or consumed: a second accept of the same nonce or a running call yields,
+///              else the window is closed; accepts in progress are per nonce; no diagLog, no id in a
+///              log line). Earlier 2026-12-01 (SC-37: a pending VoIP accept waits for the passcode when "Require PIN for
+///              calls" is on (read from storage, awaited; unreadable = on) and the app lock is up OR
+///              would come up if the app resumed now (AppLockController.wouldLockIfResumedNow — the
+///              lock is decided at resume, so before it the state still says open); it resumes once,
+///              when the lock opens. D15: the native "call may show over the keyguard" value follows
+///              the call — true on outgoing / connecting / active, false when the call ends and when
+///              an accept came to nothing (_syncCallOverKeyguard)). Earlier 2026-11-30 (the VoIP nonce pattern is UUID only — the server accepts nothing else). Earlier 2026-11-23 ("Show caller name on calls": a system call UI is always raised
 ///              anonymous ("SnowChat Call"); once this isolate has decrypted the invite and the
 ///              user's setting is on, every window of the call — PushKit nonce, FCM / socket call
 ///              id — is renamed with the name this device knows (CallKitManager.updateCallerName);
@@ -50,14 +68,14 @@
 ///              lastShownIncomingId — so any pre-Z-fix lingering Connection
 ///              still gets reaped (fork no-ops on unknown ids, so the spray
 ///              is safe). Earlier 2026-05-05 (+241: declinePending DIAG →
-///              diagLog (release-mode logcat). senderHash/callId 첫 8자만
-///              노출 — Zero-Trace §2.5 준수). 2026-05-03 (v214: ended case 에 _callKitManager?.
-///              clearLastShownIncomingId() 추가. 1차 통화 종료 후
-///              CallKitManager._lastShownIncomingId 가 60s TTL 안에
-///              잔존 → 다음 통화의 alias auto-register 가 1차 nonce 로
-///              잘못 매핑 → endCall 이 stale nonce 로 가고 incoming UI
-///              dismiss 도 안 됨. 사용자 매트릭스 "2차 콜 무반응" log
-///              에서 alias=8f169adb(1차)↔d6f32d1e(2차) 확인. Earlier
+///              diagLog (release-mode logcat). Only the first 8 chars of senderHash/callId
+///              exposed — Zero-Trace §2.5 compliant). 2026-05-03 (v214: added _callKitManager?.
+///              clearLastShownIncomingId() to the ended case. After the 1st call ended,
+///              CallKitManager._lastShownIncomingId lingered within the 60s TTL
+///              → the next call's alias auto-register mapped to the 1st nonce
+///              wrongly → endCall went to the stale nonce and the incoming UI
+///              did not dismiss either. User matrix "2nd call no response" log
+///              confirmed alias=8f169adb(1st)↔d6f32d1e(2nd). Earlier
 ///              v210: outdated cert-era comments cleanup in the
 ///              CallServiceStatus.incoming branch. The Platform.isAndroid
 ///              guard is correct (iOS PushKit-native owns the CallKit
@@ -119,6 +137,11 @@
 ///  - CallNotifier.acceptPendingVoipCall(): Phase I FCM Voice Push — nonce path accept
 ///  - CallNotifier._nameSystemCallWindow(windowId): name the caller on a system call UI (setting on)
 ///  - CallNotifier.deviceCallerName(displayName, snowId): the name in-app call screens show
+///  - CallNotifier._syncCallOverKeyguard(): tell MainActivity whether a call is under way (D15)
+///  - CallNotifier._onUnboundEnd(end): narrowed Fix B — close that call id's windows (SC-36)
+///  - CallNotifier._closeSystemWindow(id): close a window and mark it app-closed (its events are dropped)
+///  - CallNotifier._windowCallId(id) / _bindSystemWindowsOf(callId): a window's call id, from the plugin
+///  - CallNotifier._acceptOtherWindow(id): an accept on a window not aliased to the ringing call
 
 import 'dart:async';
 import 'dart:io' show Platform;
@@ -133,9 +156,11 @@ import 'package:flutter_callkit_incoming/flutter_callkit_incoming.dart';
 
 import '../../../app/providers.dart';
 import '../../../core/call/call_service.dart';
+import '../../../core/call/call_signaling.dart' show CallSignalingEvent;
 import '../../../core/call/callkit_manager.dart';
-import '../../../core/diagnostics/diag_log.dart';
 import '../../../core/network/api_client.dart';
+import '../../../core/security/app_lock.dart';
+import '../../../core/security/keyguard_overlay.dart';
 import '../../settings/settings_provider.dart';
 import '../../../core/diagnostics/log_ref.dart';
 
@@ -208,6 +233,16 @@ class _NonceAliasMap {
     ids.addAll(_nonceToCallId.keys);
     ids.addAll(_callIdToNonce.keys);
     return ids;
+  }
+
+  /// Drop every alias that involves [id] (a window the app closed).
+  void remove(String id) {
+    final callId = _nonceToCallId.remove(id);
+    if (callId != null && _callIdToNonce[callId] == id) _callIdToNonce.remove(callId);
+    final nonce = _callIdToNonce.remove(id);
+    if (nonce != null && _nonceToCallId[nonce] == id) _nonceToCallId.remove(nonce);
+    _ttlTimers.remove(id)?.cancel();
+    if (nonce != null) _ttlTimers.remove(nonce)?.cancel();
   }
 
   /// Wipe all entries. Called on cleanup paths.
@@ -343,6 +378,7 @@ class CallNotifier extends StateNotifier<CallState> with WidgetsBindingObserver 
         super(const CallState.idle()) {
     _serviceSub = _callService.events.listen(_onServiceEvent);
     _sasSub = _callService.sasEvents.listen(_onSasEvent);
+    _unboundEndSub = _callService.unboundEnds.listen(_onUnboundEnd);
     // Phase E-1: bind system call UI events (CallKit / ConnectionService).
     final ckm = _callKitManager;
     if (ckm != null) {
@@ -358,37 +394,8 @@ class CallNotifier extends StateNotifier<CallState> with WidgetsBindingObserver 
       // beat the plugin's UI dispatch, so the synchronous lookup at incoming-
       // state time misses it. This listener catches the late notification.
       // Idempotent vs the synchronous path in `_onServiceEvent(incoming)`.
-      _incomingShownSub = ckm.incomingShown.listen((nonce) {
-        final cid = state.callId;
-        // V3: a CallKit window that came up after this call was already
-        // answered (or ended) on the in-app screen belongs to nothing. It is
-        // closed and its events are ignored — binding it as an alias would
-        // let its "ended" event end the live call.
-        if (cid != null &&
-            cid == _inAppCallId &&
-            state.status != CallStatus.incoming) {
-          _strayCallKitIds.add(nonce);
-          diagLog('inAppIncoming', 'stray CallKit window closed');
-          unawaited(ckm.endCall(nonce));
-          return;
-        }
-        if (cid != null && cid != nonce && !_aliasMap.isAliasMatch(nonce, cid)) {
-          _aliasMap.register(nonce, cid);
-          debugPrint('[DIAG:CallNotifier] late-bound alias on incomingShown: '
-              'nonce=$nonce ↔ callId=$cid');
-        }
-        // The window came up after the invite was decrypted: name it now.
-        if (cid != null) unawaited(_nameSystemCallWindow(nonce));
-        // V3: a late CallKit window for a call still ringing on the in-app
-        // screen takes over — the in-app screen closes (_CallRouteHost).
-        _inAppIncomingTimer?.cancel();
-        _inAppIncomingTimer = null;
-        if (state.status == CallStatus.incoming && state.inAppIncoming) {
-          _inAppCallId = null;
-          state = state.copyWith(inAppIncoming: false);
-          diagLog('inAppIncoming', 'handed over to a late CallKit window');
-        }
-      });
+      _incomingShownSub =
+          ckm.incomingShown.listen((id) => unawaited(_onWindowShown(id)));
       // Phase 8.2 v2.2 — recover any ACCEPT / ACTIVATED events that the plugin
       // tried to send while the FlutterEngine isolate was paused or before this
       // listener attached. Plugin caches them for 5s; idempotent if there was
@@ -413,29 +420,20 @@ class CallNotifier extends StateNotifier<CallState> with WidgetsBindingObserver 
     // Only the first one found is processed. Duplicate resume is guarded
     // by the server's one-shot semantics (410).
     final pending = _pendingVoipNonce;
-    diagLog(
-      'callNotifierCtor',
-      'enter ref=${ref != null} pendingNonce=${pending != null}',
-    );
     if (pending != null && ref != null) {
       _pendingVoipNonce = null;
-      diagLog('callNotifierCtor', 'consume pending → _scheduleVoipResume');
       _scheduleVoipResume(ref, pending);
     } else if (ref != null) {
       // Defer via micro-task — async activeCalls() lookup outside ctor.
-      diagLog(
-        'callNotifierCtor',
-        'no pending → schedule _recoverAcceptedCallFromCallKit',
-      );
       Future.microtask(() => _recoverAcceptedCallFromCallKit(ref));
     }
 
     // [2026-05-05] Cold-launch DECLINE recovery — Android only.
     //
-    // The fork-patched flutter_callkit_incoming (CallkitIncomingBroadcastReceiver
-    // ACTION_CALL_DECLINE branch) persists the declined nonce in
-    // SharedPreferences and launches MainActivity when CallKit was raised
-    // by a BG FCM handler. Without this consumer, the cold-launch DECLINE
+    // The fork-patched flutter_callkit_incoming (CallkitConnection.markDeclined,
+    // the user's own Decline only — a window the app closes is ENDED, SC-36)
+    // persists the declined nonce in SharedPreferences and launches
+    // MainActivity when CallKit was raised by a BG FCM handler. Without this consumer, the cold-launch DECLINE
     // path drops the event (no Dart onEvent listener on BG engine, MAIN
     // engine never started by the original plugin behavior). Caller stays
     // in outgoing 30s. With this consumer, declinePendingVoipCall fires
@@ -461,7 +459,32 @@ class CallNotifier extends StateNotifier<CallState> with WidgetsBindingObserver 
     // has no ref to drive acceptPendingVoipCall anyway).
     if (ref != null) {
       WidgetsBinding.instance.addObserver(this);
+      // D15: MainActivity keeps the call window over the keyguard only while
+      // a call is under way (outgoing / connecting / active).
+      addListener((_) => _syncCallOverKeyguard(), fireImmediately: false);
     }
+  }
+
+  /// What MainActivity was last told (null: nothing yet).
+  bool? _callOverKeyguardSent;
+
+  /// D15 (SC-37): tell MainActivity whether a call is under way. True on
+  /// outgoing / connecting / active (never for a call that only rings);
+  /// false once the call is over — and when an accept came to nothing
+  /// ([force]: an accept's result, sent even when nothing changed here, so a
+  /// proven accept that led nowhere does not leave the app over the
+  /// keyguard).
+  void _syncCallOverKeyguard({bool force = false}) {
+    final status = state.status;
+    final bool? allowed = switch (status) {
+      CallStatus.outgoing || CallStatus.connecting || CallStatus.active => true,
+      CallStatus.idle || CallStatus.ended => false,
+      CallStatus.incoming => null,
+    };
+    if (allowed == null) return;
+    if (!force && allowed == _callOverKeyguardSent) return;
+    _callOverKeyguardSent = allowed;
+    unawaited(KeyguardOverlayChannel.setCallOverKeyguard(allowed));
   }
 
   @override
@@ -492,38 +515,14 @@ class CallNotifier extends StateNotifier<CallState> with WidgetsBindingObserver 
   }
 
   /// Phase I (§25) cold-start recovery: query the active-calls list that
-  /// flutter_callkit_incoming keeps in internal storage, find an entry
-  /// with `accepted=true` matching the nonce pattern, and resume. Recovers
-  /// the case where the Accept event was emitted before Flutter engine
-  /// boot and never reached the in-memory listener.
+  /// flutter_callkit_incoming keeps, find an entry with `accepted=true`
+  /// matching the nonce pattern, and resume. Recovers the case where the
+  /// Accept event was emitted before Flutter engine boot and never reached
+  /// the in-memory listener.
   Future<void> _recoverAcceptedCallFromCallKit(Ref ref) async {
-    diagLog('coldRecover', 'enter _recoverAcceptedCallFromCallKit');
     try {
       final result = await FlutterCallkitIncoming.activeCalls();
-      if (result is! List || result.isEmpty) {
-        diagLog(
-          'coldRecover',
-          'activeCalls empty (type=${result.runtimeType})',
-        );
-        return;
-      }
-      diagLog('coldRecover', 'activeCalls returned ${result.length} entries');
-
-      // Per-entry inspection for cold-launch race diagnosis.
-      for (final entry in result) {
-        if (entry is! Map) continue;
-        final entryId = entry['id'];
-        final shortEntryId = (entryId is String && entryId.length >= 8)
-            ? entryId.substring(0, 8)
-            : '$entryId';
-        diagLog(
-          'coldRecover',
-          'entry id=$shortEntryId accepted=${entry['accepted']} '
-              'isAccepted=${entry['isAccepted']} '
-              'noncePat=${entryId is String && _voipNoncePattern.hasMatch(entryId)}',
-        );
-      }
-
+      if (result is! List || result.isEmpty) return;
       final matches = <String>[];
       for (final entry in result) {
         if (entry is! Map) continue;
@@ -543,37 +542,31 @@ class CallNotifier extends StateNotifier<CallState> with WidgetsBindingObserver 
         final isAccepted = entry['isAccepted'] == true;
         if (id is String &&
             (accepted || isAccepted) &&
-            _voipNoncePattern.hasMatch(id)) {
+            _voipNoncePattern.hasMatch(id) &&
+            !_isAppClosed(id)) {
           matches.add(id);
         }
       }
 
       if (matches.isEmpty) {
-        diagLog('coldRecover', 'no accepted voip nonce match — return');
+        // An accept MainActivity was shown for led to no call here.
+        _syncCallOverKeyguard(force: true);
         return;
       }
-      diagLog('coldRecover', 'matched ${matches.length} accepted nonce(s)');
+      debugPrint('[CallNotifier] cold recovery — ${matches.length} accepted window(s)');
 
       // Only resume the most recently Accepted nonce — activeCalls()
       // ordering depends on the package internal impl, but if it fails
-      // the server returns 410 and we'll endCall. The leftover stale
-      // entries (accepted entries piled up from previous tests) are
-      // cleaned up immediately.
+      // the server returns 410 and the window is closed. The leftover stale
+      // accepted entries are closed now.
       final primary = matches.last;
       for (final id in matches) {
         if (id == primary) continue;
-        unawaited(_callKitManager?.endCall(id));
+        _closeSystemWindow(id);
       }
-
-      final shortPrimary =
-          primary.length >= 8 ? primary.substring(0, 8) : primary;
-      diagLog(
-        'coldRecover',
-        'recovered primary=$shortPrimary → _scheduleVoipResume',
-      );
       _scheduleVoipResume(ref, primary);
     } catch (e) {
-      diagLog('coldRecover', 'activeCalls failed: ${e.runtimeType}');
+      debugPrint('[CallNotifier] cold recovery: activeCalls failed (${e.runtimeType})');
     }
   }
 
@@ -582,61 +575,61 @@ class CallNotifier extends StateNotifier<CallState> with WidgetsBindingObserver 
   /// The fork-patched `flutter_callkit_incoming` writes the declined nonce
   /// into Android SharedPreferences and starts MainActivity when the BG
   /// FCM isolate raised CallKit and there is no MAIN engine listener for
-  /// the broadcast `sendEventFlutter(ACTION_CALL_DECLINE)`. This consumer
-  /// runs once on CallNotifier construction (cold launch path), reads the
-  /// nonce via `snowchat/voip_decline_recovery::consumePending`, and fires
-  /// `declinePendingVoipCall` so call_end reaches the caller via the
-  /// sealed_call_signaling socket. iOS is no-op (PushKit cold-launch
-  /// decline has its own architectural fix tracked separately).
+  /// the broadcast `sendEventFlutter(ACTION_CALL_DECLINE)` — only for the
+  /// user's own Decline (a window the app closes ends as ENDED, SC-36). This
+  /// consumer runs once on CallNotifier construction (cold launch path),
+  /// reads the nonce via `snowchat/voip_decline_recovery::consumePending`,
+  /// and fires `declinePendingVoipCall` so call_end reaches the caller via
+  /// the sealed_call_signaling socket. iOS is no-op.
   Future<void> _consumePendingVoipDecline() async {
     if (!Platform.isAndroid) return;
     const channel = MethodChannel('snowchat/voip_decline_recovery');
     try {
       final pendingNonce = await channel.invokeMethod<String?>('consumePending');
-      if (pendingNonce == null || pendingNonce.isEmpty) {
-        diagLog('declineRecovery', 'consumePending returned null — no pending');
-        return;
-      }
-      if (!_voipNoncePattern.hasMatch(pendingNonce)) {
-        diagLog('declineRecovery',
-            'nonce malformed (len=${pendingNonce.length}) — skip');
-        return;
-      }
-      diagLog('declineRecovery',
-          'nonce=${pendingNonce.substring(0, 8)} → declinePendingVoipCall');
-      await declinePendingVoipCall(
-        nonce: pendingNonce,
-        reason: 'declined',
-      );
+      if (pendingNonce == null || pendingNonce.isEmpty) return;
+      if (!_voipNoncePattern.hasMatch(pendingNonce)) return;
+      if (_isAppClosed(pendingNonce)) return;
+      await declinePendingVoipCall(nonce: pendingNonce, reason: 'declined');
     } catch (e) {
-      diagLog('declineRecovery', 'channel error: ${e.runtimeType}');
+      debugPrint('[CallNotifier] decline recovery: channel error (${e.runtimeType})');
     }
   }
 
   /// Phase I (§25): schedule pending nonce resume — runs immediately or
   /// waits for PIN unlock, depending on the callRequirePin option.
   void _scheduleVoipResume(Ref ref, String nonce) {
-    final requirePin = ref.read(settingsProvider).callRequirePin;
-    final locked = ref.read(isLockedProvider);
-    final shortNonce = nonce.length >= 8 ? nonce.substring(0, 8) : nonce;
-    diagLog(
-      'voipResume',
-      'schedule nonce=$shortNonce requirePin=$requirePin locked=$locked',
+    unawaited(_scheduleVoipResumeAfterSettings(ref, nonce));
+  }
+
+  /// SC-37: the stored "Require PIN for calls" is awaited (unreadable = on),
+  /// and the lock is asked whether it is up or would come up if the app
+  /// resumed now — the gate decides at resume, so an app that was in the
+  /// background longer than the delay still reads "open" before that.
+  Future<void> _scheduleVoipResumeAfterSettings(Ref ref, String nonce) async {
+    final requirePin =
+        await ref.read(settingsProvider.notifier).callRequirePinForCall();
+    if (!mounted) return;
+    final lock = ref.read(appLockProvider.notifier);
+    final locked = lock.wouldLockIfResumedNow(
+      delay: Duration(seconds: ref.read(settingsProvider).autoLockSeconds),
     );
 
     if (requirePin && locked) {
-      // PIN-require option ON + currently locked. Resume right after PIN unlock.
-      diagLog('voipResume', 'wait for PIN unlock — register isLocked listen');
-      ref.listen<bool>(isLockedProvider, (prev, next) {
-        diagLog(
-          'voipResume',
-          'isLocked transition $prev→$next pendingNonce=${_pendingVoipNonce != null}',
-        );
-        if (!next && _pendingVoipNonce == null) {
-          // isLocked true→false transition + no other resume already pending
-          Future.microtask(() => _doVoipResume(ref, nonce));
-        }
-      });
+      // PIN-require option ON + locked (now or at resume). Resume once, right
+      // after the lock opens — the passcode can be entered over the keyguard.
+      // SC-36: a window the narrowed Fix B closed meanwhile is not resumed.
+      late final ProviderSubscription<bool> waiting;
+      waiting = ref.listen<bool>(
+        appLockProvider.select((s) => s.locked),
+        (prev, next) {
+          if (prev == true && !next) {
+            waiting.close();
+            if (_pendingVoipNonce == null && !_isAppClosed(nonce)) {
+              Future.microtask(() => _doVoipResume(ref, nonce));
+            }
+          }
+        },
+      );
       return;
     }
 
@@ -647,23 +640,25 @@ class CallNotifier extends StateNotifier<CallState> with WidgetsBindingObserver 
   }
 
   Future<void> _doVoipResume(Ref ref, String nonce) async {
-    final shortNonce = nonce.length >= 8 ? nonce.substring(0, 8) : nonce;
-    diagLog('voipResume', 'enter _doVoipResume nonce=$shortNonce');
+    // SC-36: the caller gave up while the accept waited (PIN, cold start):
+    // the window is closed and its call is over.
+    if (_isAppClosed(nonce)) {
+      if (mounted) _syncCallOverKeyguard(force: true);
+      return;
+    }
     try {
       final relay = ref.read(settingsProvider).callAlwaysRelay;
-      diagLog('voipResume', 'calling acceptPendingVoipCall relay=$relay');
       await acceptPendingVoipCall(
         nonce: nonce,
         localAlwaysRelay: relay,
       );
-      diagLog('voipResume', 'acceptPendingVoipCall returned OK');
-    } catch (e, st) {
-      diagLog(
-        'voipResume',
-        'acceptPendingVoipCall FAILED ${e.runtimeType}: $e',
-      );
-      diagLog('voipResume', 'stack: ${st.toString().split("\n").take(3).join(" | ")}');
+    } catch (e) {
+      debugPrint('[CallNotifier] resumed accept failed (${e.runtimeType})');
     }
+    // D15: every result of an accept is reported — a call that started set
+    // it already; one that failed or was gone (410) must not leave the app
+    // over the keyguard.
+    if (mounted) _syncCallOverKeyguard(force: true);
   }
 
   final CallService _callService;
@@ -686,6 +681,21 @@ class CallNotifier extends StateNotifier<CallState> with WidgetsBindingObserver 
   StreamSubscription<CallKitEvent>? _callKitSub;
   StreamSubscription<void>? _audioActivatedSub;
   StreamSubscription<String>? _incomingShownSub;
+  late final StreamSubscription<UnboundCallEnd> _unboundEndSub;
+
+  /// SC-36 / SC-43: system call windows this app closed (lower case) — the
+  /// plugin reports such a close like a user's end / decline (iOS ENDED or
+  /// DECLINE, Android ENDED); those events are dropped so an app-closed
+  /// window never sends call_end(declined) and never resumes an accept.
+  /// Kept [_appClosedTtl], long past the event a close fires.
+  final Set<String> _appClosedWindowIds = {};
+  final Map<String, Timer> _appClosedExpiry = {};
+  static const Duration _appClosedTtl = Duration(minutes: 2);
+
+  /// SC-48: VoIP accepts in progress, per window id (lower case). A second
+  /// accept of the same window while one runs is a no-op; a 410 then means
+  /// the envelopes were taken by the accept that is running.
+  final Set<String> _voipResumeNonces = {};
 
   // V3 (2026-11-21) — iOS in-app incoming screen when no CallKit window came
   // up (VoIP push not delivered). Design:
@@ -762,7 +772,7 @@ class CallNotifier extends StateNotifier<CallState> with WidgetsBindingObserver 
     try {
       await ckm.updateCallerName(callId: windowId, callerName: name);
     } catch (e) {
-      diagLog('callerName', 'update failed ${e.runtimeType}');
+      debugPrint('[CallNotifier] caller name update failed (${e.runtimeType})');
     }
   }
 
@@ -789,24 +799,200 @@ class CallNotifier extends StateNotifier<CallState> with WidgetsBindingObserver 
       }
       _inAppCallId = callId;
       state = state.copyWith(inAppIncoming: true);
-      diagLog('inAppIncoming', 'no CallKit window — in-app incoming screen');
+      debugPrint('[CallNotifier] no CallKit window — in-app incoming screen');
     });
+  }
+
+  /// Mark [windowId] as closed by the app (see [_appClosedWindowIds]).
+  void _markAppClosed(String windowId) {
+    final key = windowId.toLowerCase();
+    _appClosedWindowIds.add(key);
+    _appClosedExpiry.remove(key)?.cancel();
+    _appClosedExpiry[key] = Timer(_appClosedTtl, () {
+      _appClosedWindowIds.remove(key);
+      _appClosedExpiry.remove(key);
+    });
+  }
+
+  bool _isAppClosed(String windowId) =>
+      _appClosedWindowIds.contains(windowId.toLowerCase());
+
+  /// Close the system call window [windowId], marked first so the end /
+  /// decline event the plugin fires for it is dropped (SC-36: an app-closed
+  /// window is not a user's decline).
+  void _closeSystemWindow(String windowId) {
+    final ckm = _callKitManager;
+    if (ckm == null || windowId.isEmpty) return;
+    _markAppClosed(windowId);
+    unawaited(() async {
+      try {
+        await ckm.endCall(windowId);
+      } catch (_) {
+        // The plugin no-ops unknown ids; nothing else to do.
+      }
+    }());
+  }
+
+  /// The call id of the system call window [windowId], read from the plugin
+  /// now (CallKitManager.systemCallWindows) — null when unknown. On Android a
+  /// window's id is its call id, so a window already gone still answers.
+  Future<String?> _windowCallId(String windowId) async {
+    final ckm = _callKitManager;
+    if (ckm == null) return null;
+    final key = windowId.toLowerCase();
+    try {
+      for (final w in await ckm.systemCallWindows()) {
+        if (w.windowId.toLowerCase() == key) return w.callId;
+      }
+    } catch (e) {
+      debugPrint('[CallNotifier] system call windows unreadable (${e.runtimeType})');
+    }
+    return _isAndroid ? key : null;
+  }
+
+  /// SC-36: alias and name the windows the plugin holds for the call [callId]
+  /// that rings here (an iOS PushKit window raised under its nonce before the
+  /// invite was read). Only windows whose call id is [callId] — never "the
+  /// last window shown".
+  Future<void> _bindSystemWindowsOf(String callId) async {
+    final ckm = _callKitManager;
+    if (ckm == null) return;
+    List<SystemCallWindow> windows;
+    try {
+      windows = await ckm.systemCallWindows();
+    } catch (e) {
+      debugPrint('[CallNotifier] system call windows unreadable (${e.runtimeType})');
+      return;
+    }
+    if (!mounted || state.callId != callId) return;
+    final target = callId.toLowerCase();
+    for (final w in windows) {
+      if (w.callId != target) continue;
+      if (_isAppClosed(w.windowId) || _strayCallKitIds.contains(w.windowId)) continue;
+      if (w.windowId.toLowerCase() != target &&
+          !_aliasMap.isAliasMatch(w.windowId, callId)) {
+        _aliasMap.register(w.windowId, callId);
+      }
+      unawaited(_nameSystemCallWindow(w.windowId));
+    }
+  }
+
+  /// A CallKit incoming window came up (iOS; the event may arrive before or
+  /// after the invite is read). It is this call's only when its call id is.
+  Future<void> _onWindowShown(String windowId) async {
+    final ckm = _callKitManager;
+    final cid = state.callId;
+    if (ckm == null || cid == null) return;
+    final windowCallId = await _windowCallId(windowId);
+    if (!mounted || state.callId != cid || windowCallId != cid.toLowerCase()) {
+      return; // another call's window, or nothing rings here any more
+    }
+    // V3: a CallKit window that came up after this call was already
+    // answered (or ended) on the in-app screen belongs to nothing. It is
+    // closed and its events are ignored — binding it as an alias would
+    // let its "ended" event end the live call.
+    if (cid == _inAppCallId && state.status != CallStatus.incoming) {
+      _strayCallKitIds.add(windowId);
+      debugPrint('[CallNotifier] stray CallKit window closed');
+      unawaited(ckm.endCall(windowId));
+      return;
+    }
+    if (windowId.toLowerCase() != cid.toLowerCase() &&
+        !_aliasMap.isAliasMatch(windowId, cid)) {
+      _aliasMap.register(windowId, cid);
+    }
+    // The window came up after the invite was decrypted: name it now.
+    unawaited(_nameSystemCallWindow(windowId));
+    // V3: a late CallKit window for a call still ringing on the in-app
+    // screen takes over — the in-app screen closes (_CallRouteHost).
+    _inAppIncomingTimer?.cancel();
+    _inAppIncomingTimer = null;
+    if (state.status == CallStatus.incoming && state.inAppIncoming) {
+      _inAppCallId = null;
+      state = state.copyWith(inAppIncoming: false);
+      debugPrint('[CallNotifier] in-app incoming handed over to a late CallKit window');
+    }
+  }
+
+  /// SC-36 narrowed Fix B: a call_end with no bound call. Only the windows
+  /// of its call id are closed (marked app-closed first); a resume waiting
+  /// for one of them is cancelled; the cached last-shown window is cleared
+  /// when it is one of them (else the next call within 60 s would be read as
+  /// having a window up); their aliases go. The missed-call row is added when
+  /// CallService says so. Nothing else changes.
+  void _onUnboundEnd(UnboundCallEnd end) {
+    final ckm = _callKitManager;
+    for (final id in end.windowIds) {
+      final pending = _pendingVoipNonce;
+      if (pending != null && pending.toLowerCase() == id.toLowerCase()) {
+        _pendingVoipNonce = null;
+      }
+      final lastShown = ckm?.lastShownIncomingId;
+      if (lastShown != null && lastShown.toLowerCase() == id.toLowerCase()) {
+        ckm?.clearLastShownIncomingId();
+      }
+      _aliasMap.remove(id);
+      _closeSystemWindow(id);
+    }
+    if (end.missedCall) {
+      _maybeInsertMissedCallMessage(end.senderSnowchatId, end.senderDisplayName);
+    }
+  }
+
+  /// After a call ended: close the windows the plugin still holds for its
+  /// call id [callId] that [closed] did not name (e.g. a PushKit window whose
+  /// alias was never bound).
+  Future<void> _closeRemainingWindowsOf(String callId, Set<String> closed) async {
+    final ckm = _callKitManager;
+    if (ckm == null) return;
+    final done = {for (final id in closed) id.toLowerCase()};
+    try {
+      for (final w in await ckm.systemCallWindows()) {
+        if (w.callId == callId.toLowerCase() &&
+            !done.contains(w.windowId.toLowerCase())) {
+          _closeSystemWindow(w.windowId);
+        }
+      }
+    } catch (e) {
+      debugPrint('[CallNotifier] system call windows unreadable (${e.runtimeType})');
+    }
+  }
+
+  /// SC-36: the user accepted window [windowId], which is not aliased to the
+  /// call ringing here. It answers that call only when the plugin says the
+  /// window is that call's; another call's window goes to its own invite
+  /// path (acceptPendingVoipCall) — it never accepts the bound call.
+  Future<void> _acceptOtherWindow(String windowId) async {
+    final ringing = state.callId;
+    // Created before any await: CallKit's didActivate follows the accept
+    // within ~150 ms (an unused awaiter is replaced by the next accept).
+    _callService.prepareAudioSessionAwaiter();
+    final windowCallId = await _windowCallId(windowId);
+    if (!mounted) return;
+    if (ringing != null &&
+        windowCallId == ringing.toLowerCase() &&
+        state.callId == ringing &&
+        state.status == CallStatus.incoming) {
+      _aliasMap.register(windowId, ringing);
+      unawaited(_nameSystemCallWindow(windowId));
+      unawaited(acceptCall(localAlwaysRelay: state.alwaysRelay));
+      return;
+    }
+    final ref = _ref;
+    if (ref == null || !_voipNoncePattern.hasMatch(windowId)) {
+      _closeSystemWindow(windowId);
+      return;
+    }
+    unawaited(acceptPendingVoipCall(
+      nonce: windowId,
+      localAlwaysRelay: ref.read(settingsProvider).callAlwaysRelay,
+    ));
   }
   // _elapsedTimer / _activeSince removed (2026-04-19) — replaced by callStartedAt.
 
   /// V1.0.1: per-peer 60s rate limit on missed-call system messages
   /// (in-memory only, no persistence — per call/CLAUDE.md §2.2 policy).
   final Map<String, DateTime> _lastMissedByPeer = <String, DateTime>{};
-
-  /// Phase I (§25): flag set while FCM Voice Push pending resume is in progress.
-  ///
-  /// When `acceptPendingVoipCall` injects the envelope, CallService emits
-  /// `handleRemote(call_invite)` → `_emit(incoming)`. At that point the
-  /// `_onServiceEvent(incoming)` branch tries to raise **another CallKit
-  /// (the socket-path one)**, but the FCM-path "SnowChat Call" CallKit is
-  /// already alive (user Accepted), so we'd see duplicate UI. While this flag is true, the socket-path CallKit display is
-  /// suppressed. Cleared after acceptCall completes.
-  bool _voipResumeInProgress = false;
 
   /// CallKit's transient ID for the active push-path call (= server-issued
   /// nonce). Differs from `state.callId`, which is the internal hash from the
@@ -890,28 +1076,28 @@ class CallNotifier extends StateNotifier<CallState> with WidgetsBindingObserver 
   }
 
   Future<void> endCall() async {
-    debugPrint('[DIAG:CallNotifier] endCall ENTER status=${state.status}');
+    debugPrint('[CallNotifier] endCall ENTER status=${state.status}');
     if (state.status == CallStatus.idle) {
-      debugPrint('[DIAG:CallNotifier] endCall — already idle, ignored');
+      debugPrint('[CallNotifier] endCall — already idle, ignored');
       return;
     }
     final sw = Stopwatch()..start();
     await _callService.endCall();
-    debugPrint('[DIAG:CallNotifier] endCall EXIT ${sw.elapsedMilliseconds}ms');
+    debugPrint('[CallNotifier] endCall EXIT ${sw.elapsedMilliseconds}ms');
   }
 
   void toggleMute() {
-    debugPrint('[DIAG:CallNotifier] toggleMute ENTER currentMuted=${state.isMuted}');
+    debugPrint('[CallNotifier] toggleMute ENTER currentMuted=${state.isMuted}');
     _callService.toggleMute();
     state = state.copyWith(isMuted: _callService.isMuted);
-    debugPrint('[DIAG:CallNotifier] toggleMute EXIT newMuted=${state.isMuted}');
+    debugPrint('[CallNotifier] toggleMute EXIT newMuted=${state.isMuted}');
   }
 
   Future<void> toggleSpeaker() async {
-    debugPrint('[DIAG:CallNotifier] toggleSpeaker ENTER currentSpeaker=${state.isSpeakerOn}');
+    debugPrint('[CallNotifier] toggleSpeaker ENTER currentSpeaker=${state.isSpeakerOn}');
     await _callService.toggleSpeaker();
     state = state.copyWith(isSpeakerOn: _callService.isSpeakerOn);
-    debugPrint('[DIAG:CallNotifier] toggleSpeaker EXIT newSpeaker=${state.isSpeakerOn}');
+    debugPrint('[CallNotifier] toggleSpeaker EXIT newSpeaker=${state.isSpeakerOn}');
   }
 
   // ---------------------------------------------------------------------------
@@ -924,9 +1110,7 @@ class CallNotifier extends StateNotifier<CallState> with WidgetsBindingObserver 
       _inAppIncomingTimer?.cancel();
       _inAppIncomingTimer = null;
     }
-    // [DIAG-VOIP-2026-04-19] tracks CallService → CallNotifier transitions. Remove after diagnosis.
-    debugPrint('[DIAG:CallNotifier] _onServiceEvent serviceStatus=${event.status} '
-        'callId=${event.callId} prevState=${state.status}');
+    debugPrint('[CallNotifier] service ${event.status} (was ${state.status})');
     switch (event.status) {
       case CallServiceStatus.idle:
         // Defense in depth: CallService currently never _emit(idle) — the
@@ -961,28 +1145,13 @@ class CallNotifier extends StateNotifier<CallState> with WidgetsBindingObserver 
         _namedSystemWindows.clear();
         final ringingId = event.callId;
         if (ringingId != null) _armInAppIncoming(ringingId);
-        // Phase 8.2 v2.3 — auto-register alias when CallKit incoming UI was
-        // already raised by the native PushKit path. PushKit shows CallKit
-        // with id=nonce; the envelope-decrypted callId is different. Without
-        // this mapping the stale-event guard rejects the user's first ACCEPT
-        // tap (eventCallId=nonce, stateCallId=envelope_callId) → "two-tap"
-        // bug. acceptPendingVoipCallWithEnvelopes already registers when the
-        // native fetch path runs; this branch handles the BG-receive path
-        // where envelope arrives via socket / push-then-Dart-decrypt.
-        {
-          final ckm = _callKitManager;
-          final cid = event.callId;
-          if (ckm != null && cid != null) {
-            final nonce = ckm.lastShownIncomingId;
-            if (nonce != null && nonce != cid) {
-              _aliasMap.register(nonce, cid);
-              debugPrint('[DIAG:CallNotifier] auto-registered alias on '
-                  'incoming: nonce=$nonce ↔ callId=$cid');
-            }
-            // The push-raised window (anonymous) is up: name it.
-            if (nonce != null) unawaited(_nameSystemCallWindow(nonce));
-          }
-        }
+        // Phase 8.2 v2.3, SC-36 — alias the windows the native PushKit path
+        // already raised for THIS call. PushKit shows CallKit with id=nonce;
+        // the envelope-decrypted callId is different. Without the mapping the
+        // stale-event guard rejects the user's first ACCEPT tap. The windows
+        // are read from the plugin with their call ids (never "the last
+        // window shown", which may be another account's call).
+        if (event.callId != null) unawaited(_bindSystemWindowsOf(event.callId!));
         // Show the system incoming UI on Android via CallKitManager
         // (which wraps ConnectionService Self-Managed). On iOS the native
         // PushKit path (SwiftFlutterCallkitIncomingPlugin) already raised
@@ -1006,9 +1175,9 @@ class CallNotifier extends StateNotifier<CallState> with WidgetsBindingObserver 
         // that window.
         final cm = _callKitManager;
         final cid = event.callId;
-        if (!_voipResumeInProgress &&
+        if (cid != null &&
+            !_voipResumeNonces.contains(cid.toLowerCase()) &&
             cm != null &&
-            cid != null &&
             event.remoteSnowchatId != null &&
             _isAndroid) {
           unawaited(cm.showIncoming(callId: cid));
@@ -1032,68 +1201,38 @@ class CallNotifier extends StateNotifier<CallState> with WidgetsBindingObserver 
         break;
 
       case CallServiceStatus.ended:
-        debugPrint('[DIAG:CallNotifier] ended case ENTER');
         // V1.0.1: missed-call system message (callee side only, timeout limited).
         // Capture prev before state is .copyWith'd to .ended.
         final prevStatus = state.status;
         final prevPeer = state.remoteSnowchatId;
         final prevPeerName = state.remoteDisplayName;
-        // Phase E-1: dismiss system UI (if any). 2026-05-01 (v198): enabled
-        // on iOS too. The 2026-04-19 comment about iOS endCall blocking the
-        // UI thread for 30s+ was a pre-Apple-Dev-cert symptom. Cert obtained
-        // 2026-04-29 alongside PushKit activation, so dismissing CallKit on
-        // iOS is now safe — without this, remote-end leaves the iOS CallKit
-        // window stuck on screen until the user taps it manually.
-        //
-        // Z-5 defense-in-depth (2026-05-05) — collect every UUID that Telecom
-        // may have registered a Connection for, then broadcast endCall to all
-        // unique ids. Galaxy logcat 2026-05-05 21:04:47 confirmed dual-
-        // Connection registration (BG isolate FCM nonce + main isolate socket
-        // envelope callId, two distinct UUIDs) → endCall on only one left
-        // TC@222 ON_HOLD as a 7-min zombie. Z-fix server-side callId echo
-        // (§2.6.2) collapses both ids to the envelope callId for new builds,
-        // but this client-side broadcast still fires on:
-        //   - rolling deploys (recipient on +251 client, server pre-Z-fix)
-        //   - cold-launch races (alias unbound when one path raised CallKit)
-        //   - any future regression that re-introduces distinct ids
-        // _aliasMap.allKnownIds() returns the union of nonce + callId keys
-        // from the bidirectional map. We also add state.callId / event.callId
-        // / lastShownIncomingId in case the alias never registered them
-        // (e.g. Telecom raised actionCallIncoming after the alias TTL fired).
-        // Each unique id gets one endCall — the fork's same-id dedup tolerates
-        // unknown ids silently (CallkitConnection.find returns null → return).
-        final endingIds = <String>{};
-        endingIds.addAll(_aliasMap.allKnownIds());
+        // Phase E-1 / Z-5 (2026-05-05) / SC-36: close every system window of
+        // THIS call — the ids bound to it (alias map: PushKit nonce, FCM /
+        // socket call id), the call id itself, and whatever window the plugin
+        // still holds for the call id. Never "the last window shown" (it may
+        // be another account's ringing call); the fork's iOS endCall now ends
+        // only the id it is given, so the nonce must be named. Each close is
+        // marked app-closed: its end / decline event is not a user's decline.
+        final endingIds = <String>{..._aliasMap.allKnownIds()};
         if (state.callId != null && state.callId!.isNotEmpty) {
           endingIds.add(state.callId!);
         }
         if (event.callId != null && event.callId!.isNotEmpty) {
           endingIds.add(event.callId!);
         }
-        final lastShown = _callKitManager?.lastShownIncomingId;
-        if (lastShown != null && lastShown.isNotEmpty) {
-          endingIds.add(lastShown);
-        }
-        // Wipe the alias map before the unawaited dismiss so a late CallKit
-        // event after this point sees the stale guard correctly.
+        // Wipe the alias map before the dismiss so a late CallKit event after
+        // this point sees the stale guard correctly.
         _aliasMap.clear();
         _namedSystemWindows.clear();
-        // v214 (2026-05-03): clear CallKitManager._lastShownIncomingId too.
-        // 1차 통화 종료 후 60s TTL 안에 잔존하면 다음 통화의 alias auto-
-        // register (CallServiceStatus.incoming branch L619-624) 가 stale
-        // nonce 를 매핑함. 사용자 매트릭스 "2차 콜 무반응" log 에서
-        // alias=8f169adb(1차 nonce) ↔ d6f32d1e(2차 callId) 확인.
+        // v214 (2026-05-03): the cached last-shown window goes too — else the
+        // next call within its 60 s TTL reads a CallKit window as up (V3).
         _callKitManager?.clearLastShownIncomingId();
-        if (endingIds.isNotEmpty) {
-          debugPrint('[DIAG:CallNotifier] calling callKitManager.endCall on '
-              '${endingIds.length} alias(es): $endingIds');
-          unawaited(() async {
-            for (final id in endingIds) {
-              try {
-                await _callKitManager?.endCall(id);
-              } catch (_) {/* ignore — fork no-ops on unknown ids */}
-            }
-          }());
+        for (final id in endingIds) {
+          _closeSystemWindow(id);
+        }
+        final endedCallId = event.callId ?? state.callId;
+        if (endedCallId != null) {
+          unawaited(_closeRemainingWindowsOf(endedCallId, endingIds));
         }
         // V1.0.1: trigger missed-call system message.
         // Condition: callee was in incoming state and call ended for any
@@ -1102,31 +1241,12 @@ class CallNotifier extends StateNotifier<CallState> with WidgetsBindingObserver 
         //  - ended:   caller hung up within 60s (most common in practice)
         //  - busy/failed/offline: system reasons preventing pickup
         //  - declined: user pressed decline → already aware, no message
-        //
-        // Fix B revised (2026-05-06) — also fire on 'cold_fallback' reason.
-        // Cold fallback path means CallService._handleRemoteEnd ran the
-        // _callId == null branch — invite was lost (long-idle ratchet desync
-        // + call_invite cache exclusion), so prevStatus stayed idle and the
-        // standard gate above fails. The fallback path populates event.callId
-        // / event.remoteSnowchatId via _emit override so we use those
-        // directly here (state.* was never set on this isolate). Same
-        // endedReason gate (declined excluded) applies in spirit, but the
-        // fallback never carries 'declined' (only 'cold_fallback') so the
-        // explicit check is omitted.
-        final isColdFallback = event.endedReason == 'cold_fallback';
+        // (A call_end with no bound call — the narrowed Fix B — adds its row
+        // through _onUnboundEnd.)
         if (prevStatus == CallStatus.incoming &&
             event.endedReason != 'declined' &&
             prevPeer != null) {
           _maybeInsertMissedCallMessage(prevPeer, prevPeerName);
-        } else if (isColdFallback &&
-            event.remoteSnowchatId != null &&
-            event.remoteSnowchatId!.isNotEmpty) {
-          debugPrint('[DIAG:CallNotifier] cold_fallback missed-call insert '
-              'peer=${logRef(event.remoteSnowchatId)}');
-          _maybeInsertMissedCallMessage(
-            event.remoteSnowchatId!,
-            event.remoteDisplayName,
-          );
         }
         // Phase I follow-up (2026-04-21) — caller-side busy/offline system message.
         // UX observation: users hold the phone to their ear during outgoing
@@ -1150,7 +1270,7 @@ class CallNotifier extends StateNotifier<CallState> with WidgetsBindingObserver 
           status: CallStatus.ended,
           endedReason: event.endedReason,
         );
-        debugPrint('[DIAG:CallNotifier] ended state set');
+        debugPrint('[CallNotifier] ended state set');
         // Return to idle — terminated-call metadata must not be persisted (§23.4.5)
         Future.delayed(const Duration(seconds: 3), () {
           if (!mounted) return;
@@ -1162,15 +1282,13 @@ class CallNotifier extends StateNotifier<CallState> with WidgetsBindingObserver 
     }
   }
 
-  /// Phase I (§25) + Phase E-2 §28 widened: accept BOTH base64url(43) AND
-  /// standard UUID(36 with hyphens). Server switched to `randomUUID()` because
-  /// the iOS plugin's UUID(uuidString:) force-unwraps and crashes on base64url
-  /// (Phase 8.2 §27 11차). Without widening, `_recoverAcceptedCallFromCallKit`
-  /// fails to match CallKit's id (which IS the nonce) on iOS PushKit cold-launch
-  /// → `acceptPendingVoipCall` never fires → caller sees endless ringing while
-  /// callee's CallKit is "active" but unwired (Phase 8.2 §27 12차/13차).
+  /// A VoIP nonce / call id: a UUID (36 chars with hyphens), the only form the
+  /// server makes and accepts (routes/calls.ts) since 2026-11-30 — the 43-char
+  /// base64url form of the generator before 2026-04-29 is gone. CallKit's id IS
+  /// the nonce on an iOS PushKit cold launch, so `_recoverAcceptedCallFromCallKit`
+  /// must match it (Phase 8.2 §27 rounds 12/13).
   static final _voipNoncePattern = RegExp(
-    r'^([A-Za-z0-9_-]{43}|[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12})$',
+    r'^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$',
   );
 
   /// Phase E-1: handle user actions from system UI (lockscreen / notification panel).
@@ -1181,23 +1299,21 @@ class CallNotifier extends StateNotifier<CallState> with WidgetsBindingObserver 
   /// user has always-relay turned on in settings, the main acceptCall
   /// preserves it via OR.
   void _onCallKitEvent(CallKitEvent event) {
-    // V3: events of a stray CallKit window (see _incomingShownSub) — closing
+    // V3: events of a stray CallKit window (see _onWindowShown) — closing
     // it fires its own end event — never touch the current call.
     if (_strayCallKitIds.contains(event.callId)) {
-      diagLog('inAppIncoming', 'stray CallKit event ignored');
+      debugPrint('[CallNotifier] stray CallKit event ignored');
       return;
     }
-    // [DIAG-VOIP-2026-05-05 cold-launch trace] release-survive logging via
-    // diagLog (MethodChannel → Log.d). Plain debugPrint stripped in release.
-    final shortId = event.callId.length >= 8
-        ? event.callId.substring(0, 8)
-        : event.callId;
-    diagLog(
-      'callkitEvent',
-      'enter action=${event.action} eventCallId=$shortId '
-          'stateCallId=${state.callId} status=${state.status} '
-          'hasRef=${_ref != null}',
-    );
+    // SC-36 / SC-43: the app closed this window (narrowed Fix B, a caller's
+    // cancel, a ring timeout, the end of its call). The plugin reports that
+    // close like a user's end / decline — it is neither: no call_end
+    // (declined) goes out, no accept resumes.
+    if (_isAppClosed(event.callId)) {
+      debugPrint('[CallNotifier] event of an app-closed window ignored');
+      return;
+    }
+    debugPrint('[CallNotifier] CallKit ${event.action} (state ${state.status})');
 
     // Phase I (§25): FCM pending path — state is idle and callId matches
     // the nonce pattern.
@@ -1219,14 +1335,9 @@ class CallNotifier extends StateNotifier<CallState> with WidgetsBindingObserver 
             // Stash nonce in static + keep CallKit UI (no dismiss).
             // User unlocks PIN → SealedSender init → callProvider rebuild →
             // real CallNotifier ctor resumes the pending nonce (see ctor).
-            diagLog(
-              'callkitEvent',
-              'accept stash nonce=$shortId (ref=${ref != null} signaling=${signaling != null})',
-            );
             CallNotifier.rememberPendingNonce(event.callId);
             return;
           }
-          diagLog('callkitEvent', 'accept hot-path nonce=$shortId');
           final relay = ref.read(settingsProvider).callAlwaysRelay;
           unawaited(acceptPendingVoipCall(
             nonce: event.callId,
@@ -1235,26 +1346,17 @@ class CallNotifier extends StateNotifier<CallState> with WidgetsBindingObserver 
           return;
         case CallKitAction.decline:
         case CallKitAction.timeout:
-          // 2026-05-04 정공법 fix — 이전엔 "Sealed Sender 라 발신자 모름,
-          // CallKit dismiss 만 하고 caller 30s timeout 의지" 의 임기응변.
-          // 사용자 보고 "Galaxy 벨 계속 울리며 대기" 의 root cause.
-          // Decline 시에도 acceptPendingVoipCall 패턴 적용 — envelope
-          // fetch + decrypt → sender info 추출 → call_end envelope 전송 →
-          // caller 즉시 ended. decrypt fail 시 Retry Receipt (#232) 가
-          // self-heal trigger.
+          // 2026-05-04: the user's decline is answered — the envelope is
+          // fetched and decrypted to learn the caller, who gets call_end
+          // (declined) at once instead of ringing until its timeout. A ring
+          // timeout (no user action) is answered only to a vouched caller
+          // (SC-43). A window the app closed never gets here (above).
           if (ref == null || signaling == null) {
-            // _IdleCallNotifier or SealedSender not ready — fall back to
-            // CallKit dismiss only.
-            unawaited(_callKitManager?.endCall(event.callId));
+            // _IdleCallNotifier or SealedSender not ready — close only.
+            _closeSystemWindow(event.callId);
             CallNotifier._pendingVoipNonce = null;
             return;
           }
-          diagLog(
-            'callkitEvent',
-            'DECLINE/TIMEOUT received action=${event.action} '
-                'callId=${event.callId.length >= 8 ? event.callId.substring(0, 8) : event.callId} '
-                '→ declinePendingVoipCall',
-          );
           unawaited(declinePendingVoipCall(
             nonce: event.callId,
             reason: event.action == CallKitAction.timeout
@@ -1268,59 +1370,32 @@ class CallNotifier extends StateNotifier<CallState> with WidgetsBindingObserver 
     }
 
     // The push path issues a CallKit UI keyed by the server nonce, but
-    // CallService's internal callId is the hash from the decrypted envelope.
-    // Accept the nonce as a valid alias for state.callId so local CallKit End
-    // (event.callId == nonce) reaches the action switch. Without this,
-    // tapping End on iOS CallKit was silently dropped — call only ended when
-    // the remote peer hung up.
-    //
-    // v2.1: bidirectional `_aliasMap.isAliasMatch` covers both directions,
-    // closing the slow-APNs race A residual where socket envelope arrived
-    // first and v198's single-direction alias was never registered.
-
-    // Phase 8.2 v2.5 — cold-launch-from-PushKit alias recovery on accept.
-    //
-    // Scenario: app cold-launched by PushKit. Plugin's `actionCallIncoming`
-    // fired BEFORE the FlutterEngine isolate wired its EventChannel listener,
-    // so the broadcast was silently dropped. The replay logic in
-    // `replayPendingFromBackground` only covers ACCEPT and ACTIVATED events,
-    // not INCOMING — so v2.4's `incomingShown` stream listener has nothing
-    // upstream to fire. Result: alias map is stuck at the initial self-
-    // mapping (`nonce → nonce`, registered when `acceptPendingVoipCallWithEnvelopes`
-    // ran with state.callId still null). Even with v2.5 (a)'s post-inject
-    // re-register, a race exists where the user's accept arrives before
-    // injection completes — the eventCallId=nonce vs stateCallId=envelope_hash
-    // mismatch fires the stale guard.
-    //
-    // v2.5 (b) fix: bind the alias right here on the accept event itself.
-    // The heuristic is tight enough that legitimate stale events from a
-    // previous (terminated) call won't slip through — terminated calls
-    // transition state to `ended` → `idle`, so state.status would not be
-    // `incoming` here. The check requires:
-    //   - action == accept (only the accept event needs alias binding)
-    //   - state.status == incoming (a current call is mid-ringing)
-    //   - state.callId set (envelope_hash from injection)
-    //   - event.callId is voip nonce pattern (came from CallKit raised by push)
-    //   - !isAliasMatch (alias not bound yet — actually a stuck self-mapping)
-    if (event.action == CallKitAction.accept &&
-        state.status == CallStatus.incoming &&
-        state.callId != null &&
-        event.callId != state.callId &&
-        _voipNoncePattern.hasMatch(event.callId) &&
-        !_aliasMap.isAliasMatch(event.callId, state.callId)) {
-      _aliasMap.register(event.callId, state.callId);
-      debugPrint('[DIAG:CallNotifier] cold-launch alias bind on accept: '
-          'nonce=${event.callId} ↔ callId=${state.callId}');
-      unawaited(_nameSystemCallWindow(event.callId));
-    }
-
+    // CallService's internal callId is the one from the decrypted envelope.
+    // The alias map (bound only for windows whose call id is this call's —
+    // _bindSystemWindowsOf, _onWindowShown) lets the nonce reach the action
+    // switch. SC-36: an accept on a window that is not aliased is checked
+    // against the plugin's window list — it answers the ringing call only
+    // when the window is that call's; another call's window takes its own
+    // invite path and never accepts the bound call.
     if (!_aliasMap.isAliasMatch(event.callId, state.callId)) {
-      debugPrint('[DIAG:CallNotifier] stale event guard fired — ignored');
+      if (event.action == CallKitAction.accept &&
+          state.status == CallStatus.incoming &&
+          state.callId != null) {
+        unawaited(_acceptOtherWindow(event.callId));
+        return;
+      }
+      // The user declined another call's window while this call is up: that
+      // window's own caller is told (its pending invite path), not this call.
+      if (event.action == CallKitAction.decline &&
+          _voipNoncePattern.hasMatch(event.callId)) {
+        unawaited(declinePendingVoipCall(nonce: event.callId, reason: 'declined'));
+        return;
+      }
+      debugPrint('[CallNotifier] stale CallKit event ignored');
       return;
     }
     switch (event.action) {
       case CallKitAction.accept:
-        debugPrint('[DIAG:CallNotifier] accept → acceptCall()');
         if (state.status == CallStatus.incoming) {
           // Phase 8.2 v2.1 — Create the audio-session-activated Completer
           // BEFORE calling acceptCall, so CallService's await catches the
@@ -1353,151 +1428,52 @@ class CallNotifier extends StateNotifier<CallState> with WidgetsBindingObserver 
     }
   }
 
-  /// Phase I (Phase 8.2 §25): accept the FCM Voice Push pending path.
-  ///
-  /// Background isolate shows CallKit incoming UI → user Accept →
-  /// MainActivity wake → this method is called. If the app was killed,
-  /// this is right after Riverpod / auth session restore finished.
+  /// Phase I (Phase 8.2 §25): accept the pending path of a system call
+  /// window [nonce] whose invite this isolate has not read — an Android
+  /// window the FCM background isolate raised (id = the call id), or an iOS
+  /// PushKit window (id = the server nonce; its call id is the push's, held
+  /// natively).
   ///
   /// Order:
-  ///  1. `/api/v2/calls/pending/:nonce` GET — one-shot fetch of sealed
-  ///     envelope (atomic via server Redis MULTI GET+DEL → duplicate
-  ///     fetch returns 410).
-  ///  2. `CallSignaling.injectEnvelope(envelope)` — same unseal + DR
-  ///     decrypt + dispatch as the existing socket path. CallService
-  ///     handles the inner `call_invite`, emitting `CallServiceStatus.incoming`,
-  ///     which moves this Notifier to `CallStatus.incoming`.
-  ///  3. `acceptCall(localAlwaysRelay)` call — reuses the existing accept path.
+  ///  1. `/api/v2/calls/pending/:nonce` GET — one-shot fetch of the sealed
+  ///     envelopes (atomic server GET+DEL → a second fetch returns 410).
+  ///  2. `CallSignaling.injectEnvelope(envelope)` — the same unseal + DR
+  ///     decrypt + dispatch as the socket path; the invite binds the call
+  ///     (CallService.remoteEventsSettled waits for the dispatch).
+  ///  3. Accept — only when the call bound now is the window's own call
+  ///     (SC-36: its call id, from the plugin's window list). Anything else
+  ///     closes the window.
   ///
-  /// On failure (410 expired / network / decrypt / CallService not init):
-  ///  - dismiss CallKit + return to idle.
-  ///  - error metadata is not logged (§23 Zero-Trace).
-  /// Phase E-2 v3.1 (hot path): iOS PushKit cold-launch + native fetch path.
-  ///
-  /// Same shape as [acceptPendingVoipCall] but skips the server fetch step —
-  /// CallAcceptCoordinator (native) has already pulled `/calls/pending/<nonce>`
-  /// in the BFU/cold-launch window and is now handing the envelopes to Dart.
-  /// We only need to inject + acceptCall.
-  ///
-  /// [source] = 'native' (iOS PushKit) | 'socket' (foreground push redelivery,
-  /// future). Logged for telemetry; behavior identical.
-  Future<void> acceptPendingVoipCallWithEnvelopes({
-    required String nonce,
-    required List<String> envelopes,
-    required bool localAlwaysRelay,
-    required String source,
-  }) async {
-    final ref = _ref;
-    if (ref == null) {
-      // _IdleCallNotifier — stash for ctor-resume of the real CallNotifier.
-      // Native path rarely hits this (auth was already used by the fetch),
-      // but keep the safety net for symmetry with acceptPendingVoipCall.
-      CallNotifier.rememberPendingNonce(nonce);
-      unawaited(_callKitManager?.endCall(nonce));
-      return;
-    }
-    if (envelopes.isEmpty) {
-      unawaited(_callKitManager?.endCall(nonce));
-      return;
-    }
-
-    // Race guard: parallel Dart-side acceptPendingVoipCall (triggered by the
-    // plugin's Event.actionCallAccept) may have already injected. Read
-    // CallService.status (sync) — state.status is async via stream so lags.
-    if (_callService.status != CallServiceStatus.idle) {
-      debugPrint('[CallNotifier] WithEnvelopes — Dart path already owns '
-          'serviceStatus=${_callService.status}, yielding source=$source');
-      return;
-    }
-
-    // v2.1: bidirectional alias map register (replaces single _activeCallKitNonce).
-    // state.callId may not be set yet (envelope not yet decrypted) — register
-    // self-mapping for now; envelope inject below sets state.callId, and the
-    // map is re-registered then by handleIncomingInvite if needed. The 60s
-    // TTL ensures stale entries don't leak.
-    _aliasMap.register(nonce, state.callId);
-    _voipResumeInProgress = true;
-    try {
-      final signaling = ref.read(callSignalingProvider);
-      if (signaling == null) {
-        // SealedSender not initialized — decrypt impossible → stash + dismiss.
-        CallNotifier.rememberPendingNonce(nonce);
-        unawaited(_callKitManager?.endCall(nonce));
-        return;
-      }
-      for (final envelope in envelopes) {
-        await signaling.injectEnvelope(envelope);
-      }
-
-      // Phase 8.2 v2.5 — re-register alias now that state.callId is known.
-      // Initial register at the top of this method used `state.callId=null`
-      // because injection hadn't started yet, so the map only has a
-      // self-mapping (`nonce → nonce`). Now envelope decryption set the
-      // actual hash via `_onServiceEvent(incoming)`, bind the proper alias
-      // so any subsequent CallKit accept event passes the stale guard.
-      // The auto-register block in `_onServiceEvent(incoming)` cannot do this
-      // alone — it relies on `lastShownIncomingId`, which is null on cold-
-      // launch from PushKit (plugin's `actionCallIncoming` was dropped before
-      // FlutterEngine wired its EventChannel listener).
-      final cidAfterInject = state.callId;
-      if (cidAfterInject != null && cidAfterInject != nonce) {
-        _aliasMap.register(nonce, cidAfterInject);
-        debugPrint('[DIAG:CallNotifier] post-inject alias re-register: '
-            'nonce=$nonce ↔ callId=$cidAfterInject');
-      }
-      // The PushKit window (id = nonce) was raised anonymous before the
-      // invite could be read; name it now that it is decrypted.
-      unawaited(_nameSystemCallWindow(nonce));
-
-      // v195+ fix: read _callService.status (sync), not state.status (stream-async).
-      if (_callService.status != CallServiceStatus.incoming) {
-        unawaited(_callKitManager?.endCall(nonce));
-        if (state.status != CallStatus.idle) {
-          state = const CallState.idle();
-        }
-        return;
-      }
-
-      await acceptCall(localAlwaysRelay: localAlwaysRelay);
-      debugPrint('[CallNotifier] accepted via native source=$source '
-          'envCount=${envelopes.length}');
-    } catch (e) {
-      debugPrint('[CallNotifier] accept-with-envelopes failed: ${e.runtimeType}');
-      unawaited(_callKitManager?.endCall(nonce));
-      if (state.status != CallStatus.idle) {
-        state = const CallState.idle();
-      }
-    } finally {
-      _voipResumeInProgress = false;
-    }
-  }
-
+  /// SC-48: there is no native fetch any more (CallAcceptCoordinator only
+  /// fulfils the CallKit action), so a 410 means the envelopes expired or
+  /// were already taken. Accepts in progress are kept per nonce: a second
+  /// accept of the same window while one runs returns at once; on a 410 a
+  /// call that already runs here wins; otherwise the window is closed — an
+  /// accepted window must not stay up with no call behind it.
   Future<void> acceptPendingVoipCall({
     required String nonce,
     required bool localAlwaysRelay,
   }) async {
-    final shortNonce = nonce.length >= 8 ? nonce.substring(0, 8) : nonce;
-    diagLog(
-      'acceptPending',
-      'enter nonce=$shortNonce relay=$localAlwaysRelay hasRef=${_ref != null}',
-    );
     final ref = _ref;
     if (ref == null) {
       // _IdleCallNotifier — unreachable on the normal path (provider not ready).
-      diagLog('acceptPending', 'ref==null → endCall + return');
-      unawaited(_callKitManager?.endCall(nonce));
+      _closeSystemWindow(nonce);
       return;
     }
-
-    // v2.1: bidirectional alias map register before any await so a local End
-    // during the network fetch / injection window passes the stale-event guard.
-    _aliasMap.register(nonce, state.callId);
-    _voipResumeInProgress = true;
+    if (_isAppClosed(nonce)) return;
+    final key = nonce.toLowerCase();
+    if (!_voipResumeNonces.add(key)) {
+      debugPrint('[CallNotifier] accept of this window already in progress');
+      return;
+    }
     try {
+      // The window's call id — read before the fetch, while the window is
+      // certainly still listed.
+      final windowCallId = await _windowCallId(nonce);
       // Step 1: fetch pending envelope list (one-shot, atomic Redis
       // LRANGE+DEL). One call consists of consecutive signaling events
-      // (call_invite → rtc_offer → ICE...), all accumulated under the
-      // same nonce by the server. Client processes them in order.
+      // (call_invite → rtc_offer ...), all accumulated under the same nonce
+      // by the server. Client processes them in order.
       final ApiClient apiClient = ref.read(apiClientProvider);
       final response = await apiClient.dio.get<Map<String, dynamic>>(
         '/calls/pending/$nonce',
@@ -1506,151 +1482,95 @@ class CallNotifier extends StateNotifier<CallState> with WidgetsBindingObserver 
       final envelopes = envelopesRaw is List
           ? envelopesRaw.whereType<String>().where((e) => e.isNotEmpty).toList()
           : <String>[];
-      diagLog(
-        'acceptPending',
-        'fetch /calls/pending/$shortNonce envelopes=${envelopes.length}',
-      );
       if (envelopes.isEmpty) {
-        diagLog('acceptPending', 'envelopes empty → endCall');
-        unawaited(_callKitManager?.endCall(nonce));
+        debugPrint('[CallNotifier] accepted window: no envelopes — closed');
+        _closeSystemWindow(nonce);
         return;
       }
 
-      // Step 2: inject in order — first = call_invite → state=incoming,
-      // subsequent = rtc_offer → CallService._pendingOffer buffer, ICE, etc.
+      // Step 2: inject in order — first = call_invite → incoming, then the
+      // rtc_offer goes to the bound caller's offer slot.
       final signaling = ref.read(callSignalingProvider);
       if (signaling == null) {
-        diagLog('acceptPending', 'signaling==null (SealedSender not init) → endCall');
-        unawaited(_callKitManager?.endCall(nonce));
+        _closeSystemWindow(nonce);
         return;
       }
-      // Race guard: while we awaited the network fetch, native
-      // CallAcceptCoordinator's parallel path may have delivered envelopes via
-      // VoipNativeBridge → acceptPendingVoipCallWithEnvelopes, which already
-      // injected. Read CallService.status (synchronous) — Riverpod state.status
-      // is stream-delivered (async) so it lags one microtask behind.
-      if (_callService.status != CallServiceStatus.idle) {
-        diagLog(
-          'acceptPending',
-          'native path already advanced (status=${_callService.status}) → yield',
-        );
-        return;
-      }
-      diagLog('acceptPending', 'injecting ${envelopes.length} envelope(s)');
       for (final envelope in envelopes) {
         await signaling.injectEnvelope(envelope);
       }
-      diagLog(
-        'acceptPending',
-        'inject done serviceStatus=${_callService.status} stateStatus=${state.status}',
-      );
+      await _callService.remoteEventsSettled();
 
-      // v197 sentinel — confirms binary is v197 (sync broadcast streams + this log).
-      debugPrint('[V197-SENTINEL] post-inject check '
-          'serviceStatus=${_callService.status} stateStatus=${state.status}');
-      // Step 3: if call_invite was processed, CallService._status should be
-      // incoming. v195+ fix: must check _callService.status (sync) instead of
-      // state.status — _emit() pushes to a broadcast StreamController which
-      // delivers to CallNotifier listener async (next microtask). v197 made
-      // both controllers sync broadcast so this check sees the up-to-date status.
-      if (_callService.status != CallServiceStatus.incoming) {
-        diagLog(
-          'acceptPending',
-          'post-inject FAILED svcStatus=${_callService.status} → endCall',
-        );
-        unawaited(_callKitManager?.endCall(nonce));
-        if (state.status != CallStatus.idle) {
+      // Step 3: the call bound now must be this window's call.
+      final bound = _callService.callId;
+      if (_callService.status != CallServiceStatus.incoming ||
+          bound == null ||
+          windowCallId == null ||
+          bound.toLowerCase() != windowCallId) {
+        debugPrint('[CallNotifier] accepted window: its call is not the one '
+            'ringing here — closed');
+        _closeSystemWindow(nonce);
+        if (_callService.status == CallServiceStatus.idle &&
+            state.status != CallStatus.idle) {
           state = const CallState.idle();
         }
         return;
       }
-
-      diagLog('acceptPending', 'post-inject PASSED → calling acceptCall');
+      if (bound.toLowerCase() != key) _aliasMap.register(nonce, bound);
       // The push-raised window (id = nonce) is anonymous; name it now that
       // the invite is decrypted.
       unawaited(_nameSystemCallWindow(nonce));
       await acceptCall(localAlwaysRelay: localAlwaysRelay);
-      diagLog(
-        'acceptPending',
-        'acceptCall returned serviceStatus=${_callService.status} stateStatus=${state.status}',
-      );
     } on DioException catch (e) {
-      // 410 GONE = the parallel iOS native path (CallAcceptCoordinator) already
-      // consumed the envelope via /calls/pending/<nonce>. The native path will
-      // deliver via VoipNativeBridge → acceptPendingVoipCallWithEnvelopes and
-      // own the rest of the lifecycle. Tearing down CallKit here would kill
-      // the call the user just answered. Silently yield. Field-confirmed via
-      // iPhone Console (v194 → v195 fix).
       if (e.response?.statusCode == 410) {
-        // Android has no native consumer that pre-fetches envelopes (no
-        // analogue to iOS PushKit's CallAcceptCoordinator). A 410 on Android
-        // therefore does not mean "parallel native path already consumed
-        // the envelope" — it means the envelope is genuinely lost. No
-        // normal Android code path should produce a 410 here, so its mere
-        // appearance is a regression signal.
-        //
-        // The 2026-05-06 regression's root cause was "server dist stale,
-        // alias resolver undeployed → fetch by callId returns 410 → client
-        // silent-yields". Surfacing this with a WARNING on Android lets
-        // the same regression be caught on the first reproduction in
-        // future. Behavior (yield) is preserved — keeping fail-loud off
-        // because some unknown normal path (e.g. concurrent recovery
-        // call) may still legitimately race to the same envelope.
-        if (Platform.isAndroid) {
-          diagLog(
-            'acceptPending',
-            'WARNING Android 410 — no native pre-fetch consumer exists; '
-                'likely server bug (alias undeployed) or concurrent fetch race',
-          );
-        }
-        diagLog('acceptPending', 'GET /calls/pending 410 GONE → yield to native');
+        // Expired (past the 60 s pending TTL — a slow cold start, a late
+        // passcode) or already taken. A call running here owns the window;
+        // otherwise nothing will ever answer it — close it (iOS: the
+        // CallKit call, Android: the ACTIVE Telecom connection and its
+        // ongoing notification would stay until the user ended them).
+        if (_callService.status != CallServiceStatus.idle) return;
+        debugPrint('[CallNotifier] accepted window: invite gone (410) — closed');
+        _closeSystemWindow(nonce);
         return;
       }
-      diagLog(
-        'acceptPending',
-        'DioException status=${e.response?.statusCode} type=${e.type} → endCall',
-      );
-      unawaited(_callKitManager?.endCall(nonce));
-      if (state.status != CallStatus.idle) {
+      debugPrint('[CallNotifier] accepted window: fetch failed '
+          '(${e.response?.statusCode}) — closed');
+      _closeSystemWindow(nonce);
+      if (_callService.status == CallServiceStatus.idle &&
+          state.status != CallStatus.idle) {
         state = const CallState.idle();
       }
     } catch (e) {
-      diagLog('acceptPending', 'unexpected ${e.runtimeType} → endCall');
-      // Silent on structural errors only — call metadata must not be logged (§23.4.3).
-      unawaited(_callKitManager?.endCall(nonce));
-      if (state.status != CallStatus.idle) {
+      // Call metadata is never logged (§23.4.3) — the error type only.
+      debugPrint('[CallNotifier] accepted window: failed (${e.runtimeType}) — closed');
+      _closeSystemWindow(nonce);
+      if (_callService.status == CallServiceStatus.idle &&
+          state.status != CallStatus.idle) {
         state = const CallState.idle();
       }
     } finally {
-      _voipResumeInProgress = false;
-      diagLog('acceptPending', 'finally — _voipResumeInProgress=false');
+      _voipResumeNonces.remove(key);
     }
   }
 
-  /// 2026-05-04 정공법 — Push path 의 decline 시 envelope fetch + decrypt
-  /// → sender info 셋업 → call_end envelope 전송. 이전엔 envelope 없이
-  /// CallKit dismiss 만 하고 caller 30s timeout 의지 했던 임기응변. 이제
-  /// 같은 acceptPendingVoipCall 패턴으로 envelope 처리한 후 declineCall.
-  ///
-  /// decrypt fail 시 _onIncoming 의 catch 가 Retry Receipt (#232) trigger
-  /// → caller 가 cache lookup + 재암호화 + 재전송 → 최종 success.
+  /// 2026-05-04 — the user declined a system call window whose invite this
+  /// isolate has not read (or its ring timed out): the pending envelopes
+  /// are fetched and decrypted, and the invite's caller gets call_end
+  /// [reason]. SC-43: only the invite's own caller, with its own call id — a
+  /// window whose invite cannot be opened is only closed (the any-sender
+  /// fallback is gone: it had neither caller nor call id and answered the
+  /// sender of any envelope with the nonce); a ring timeout (no user
+  /// action) is answered only to a caller this user vouched for. A window
+  /// the app closed never comes here (_onCallKitEvent drops its events).
   Future<void> declinePendingVoipCall({
     required String nonce,
     required String reason,
   }) async {
-    diagLog('declinePending',
-        'ENTER nonce=${nonce.length >= 8 ? nonce.substring(0, 8) : nonce} reason=$reason');
     final ref = _ref;
     if (ref == null) {
-      diagLog('declinePending', 'ABORT — ref null');
-      unawaited(_callKitManager?.endCall(nonce));
+      _closeSystemWindow(nonce);
       return;
     }
-
-    // Bidirectional alias map register before await.
-    _aliasMap.register(nonce, state.callId);
     try {
-      // Step 1: fetch pending envelope list.
       final ApiClient apiClient = ref.read(apiClientProvider);
       final response = await apiClient.dio.get<Map<String, dynamic>>(
         '/calls/pending/$nonce',
@@ -1659,136 +1579,46 @@ class CallNotifier extends StateNotifier<CallState> with WidgetsBindingObserver 
       final envelopes = envelopesRaw is List
           ? envelopesRaw.whereType<String>().where((e) => e.isNotEmpty).toList()
           : <String>[];
-      if (envelopes.isEmpty) {
-        // No envelope — can't send call_end without sender info. Fall back
-        // to CallKit dismiss + caller 30s timeout.
-        diagLog('declinePending',
-            'envelopes EMPTY — CallKit dismiss only, caller will hit 30s timeout');
-        unawaited(_callKitManager?.endCall(nonce));
-        return;
-      }
-
-      // Step 2: parse envelope (decrypt only, no UI emit) → 첫 번째 invite
-      // event 에서 sender info + callId 추출. injectEnvelope 사용하면
-      // CallService.handleIncomingInvite 호출 → CallKit 재 raise 회귀
-      // (사용자 보고 +233 "수신 배너 또 뜸"). parseEnvelope 는 stream emit
-      // 안 함 → UI side effect 0.
       final signaling = ref.read(callSignalingProvider);
-      if (signaling == null) {
-        unawaited(_callKitManager?.endCall(nonce));
+      if (envelopes.isEmpty || signaling == null) {
+        _closeSystemWindow(nonce);
         return;
       }
-      diagLog('declinePending', 'envelopes count=${envelopes.length} '
-          'nonce=${nonce.substring(0, 8)}');
-      String? callerSnow;
-      String? callIdFromInvite;
-      String? lastSenderFallback;
-      // 2026-05-04 fallback: 어떤 inner type 이라도 sender info 만 추출되면
-      // call_end 보낼 수 있음. 첫 매치된 sender 를 fallback 으로 보관해두고,
-      // call_invite 못 찾으면 fallback + nonce-as-callId 로 call_end 시도.
-      // (caller 측 _handleRemoteEvent 는 callId mismatch 면 무시하지만,
-      // sender 측 callService 상태머신은 _remoteSnowchatId 매칭으로도 종료
-      // 가능 — 결과적으로 ringback 멈춤.)
-      for (var i = 0; i < envelopes.length; i++) {
-        final envelope = envelopes[i];
+      // parseEnvelope decrypts without dispatching — injectEnvelope would
+      // run handleIncomingInvite and raise the system UI again (+233).
+      CallSignalingEvent? invite;
+      for (final envelope in envelopes) {
         final parsed = await signaling.parseEnvelope(envelope);
-        if (parsed == null) {
-          diagLog('declinePending', 'envelope[$i] parse=null');
-          continue;
-        }
-        diagLog(
-          'declinePending',
-          'envelope[$i] type=${parsed.type} '
-              'senderHash=${parsed.senderSnowchatId.substring(0, 8)} '
-              'dataKeys=${parsed.data.keys.toList()}',
-        );
-        lastSenderFallback ??= parsed.senderSnowchatId;
-        if (parsed.type == 'call_invite') {
-          callerSnow = parsed.senderSnowchatId;
-          callIdFromInvite = parsed.data['callId'] as String?;
-          if (callIdFromInvite == null) {
-            diagLog('declinePending',
-                'call_invite has NO callId in data!');
-          }
-          break; // only need invite
+        if (parsed != null && parsed.type == 'call_invite') {
+          invite = parsed;
+          break;
         }
       }
-      if (callerSnow == null || callIdFromInvite == null) {
-        // Fallback path: no clean call_invite parsed but we have sender info.
-        // Send call_end with nonce as callId — caller will key on
-        // remoteSnowchatId match if its own callId differs (best-effort).
-        if (lastSenderFallback != null) {
-          diagLog(
-            'declinePending',
-            'fallback call_end senderHash='
-                '${lastSenderFallback.substring(0, 8)} '
-                'callId=${nonce.substring(0, 8)} (no clean invite parsed)',
+      final callId = invite?.data['callId'];
+      if (invite == null || callId is! String || callId.isEmpty) {
+        debugPrint('[CallNotifier] declined window: no readable invite — closed only');
+        _closeSystemWindow(nonce);
+        return;
+      }
+      final caller = invite.senderSnowchatId;
+      final answer = reason != 'timeout' ||
+          await signaling.sessionManager.signal.isVouched(caller);
+      if (answer) {
+        try {
+          await signaling.sendSealedSignaling(
+            recipientSnowchatId: caller,
+            eventType: 'call_end',
+            innerPayload: {'callId': callId, 'reason': reason},
           );
-          try {
-            await signaling.sendSealedSignaling(
-              recipientSnowchatId: lastSenderFallback,
-              eventType: 'call_end',
-              innerPayload: {
-                'callId': nonce,
-                'reason': reason,
-              },
-            );
-          } catch (e) {
-            diagLog('declinePending',
-                'fallback send failed: ${e.runtimeType}');
-          }
-          unawaited(_callKitManager?.endCall(nonce));
-          return;
+        } catch (e) {
+          debugPrint('[CallNotifier] declined window: call_end failed (${e.runtimeType})');
         }
-        diagLog('declinePending',
-            'no invite envelope (decrypt fail or wrong type) → CallKit dismiss only');
-        unawaited(_callKitManager?.endCall(nonce));
-        return;
       }
-
-      // Step 3: send call_end directly via sealed signaling — bypassing
-      // CallService state machine (no _emit(incoming), no CallKit re-raise).
-      diagLog(
-        'declinePending',
-        'sending call_end reason=$reason senderHash='
-            '${callerSnow.substring(0, 8)} callId='
-            '${callIdFromInvite.substring(0, 8)}',
-      );
-      try {
-        await signaling.sendSealedSignaling(
-          recipientSnowchatId: callerSnow,
-          eventType: 'call_end',
-          innerPayload: {
-            'callId': callIdFromInvite,
-            'reason': reason,
-          },
-        );
-      } catch (e) {
-        diagLog('declinePending',
-            'call_end send failed: ${e.runtimeType} — caller will hit 30s timeout');
-      }
-
-      // Step 4: dismiss CallKit.
-      unawaited(_callKitManager?.endCall(nonce));
-    } on DioException catch (e) {
-      // 410 = native path already consumed envelope. Just dismiss.
-      if (e.response?.statusCode == 410) {
-        diagLog('declinePending', '/calls/pending 410 — yielding');
-        unawaited(_callKitManager?.endCall(nonce));
-        return;
-      }
-      diagLog('declinePending',
-          '/calls/pending DioException status=${e.response?.statusCode}');
-      unawaited(_callKitManager?.endCall(nonce));
-      if (state.status != CallStatus.idle) {
-        state = const CallState.idle();
-      }
+      _closeSystemWindow(nonce);
     } catch (e) {
-      diagLog('declinePending', 'error ${e.runtimeType}');
-      unawaited(_callKitManager?.endCall(nonce));
-      if (state.status != CallStatus.idle) {
-        state = const CallState.idle();
-      }
+      // 410 (expired / taken) or anything else: the window goes.
+      debugPrint('[CallNotifier] declined window: ${e.runtimeType} — closed');
+      _closeSystemWindow(nonce);
     }
   }
 
@@ -1926,6 +1756,11 @@ class CallNotifier extends StateNotifier<CallState> with WidgetsBindingObserver 
     _callKitSub?.cancel();
     _audioActivatedSub?.cancel();
     _incomingShownSub?.cancel();
+    _unboundEndSub.cancel();
+    for (final t in _appClosedExpiry.values) {
+      t.cancel();
+    }
+    _appClosedExpiry.clear();
     _inAppIncomingTimer?.cancel();
     if (_ref != null) {
       WidgetsBinding.instance.removeObserver(this);

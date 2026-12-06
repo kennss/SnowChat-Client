@@ -4,6 +4,11 @@
 <dict>
 	<key>CADisableMinimumFrameDurationOnPhone</key>
 	<true/>
+	<!-- SC-37: Flutter's own deep linking is off — it handed a link to the
+	     router past the app lock. app_links 7 (UIScene-aware) delivers the
+	     launch link and later links to the navigation queue instead. -->
+	<key>FlutterDeepLinkingEnabled</key>
+	<false/>
 	<!-- Disable Firebase Messaging swizzle of remote notification handlers.
 	     iOS PushKit is integrated natively (VoipPushBridge.swift) and FCM is not
 	     used on iOS at all (APNs HTTP/2 direct via ApnsService). Leaving the
@@ -15,7 +20,7 @@
 	<false/>
 	<!-- 2026-05-08 i18n locale lock (Phase 0) — force English at the OS
 	     level so CallKit's incoming-call banner renders "Accept" /
-	     "Decline" instead of the Korean "수락" / "거절" that was
+	     "Decline" instead of the Korean words for "Accept" / "Decline" that were
 	     showing on Korean-locale devices. The textAccept / textDecline
 	     fields on flutter_callkit_incoming only apply when
 	     isCustomNotification=true; we keep that flag false (Phase E-2,

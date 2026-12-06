@@ -29,13 +29,16 @@
  * @author      Kennt Kim
  * @company     Calida Lab
  * @created     2026-03-29
- * @lastUpdated 2026-12-01 (SC-08: the snowchat/diag_log channel is gone (it wrote Dart lines —
+ * @lastUpdated 2026-12-06 (the keyguard is watched with USER_PRESENT / SCREEN_OFF / SCREEN_ON broadcasts on every API
+ *              level: KeyguardManager.addKeyguardLockedStateListener needs SUBSCRIBE_TO_KEYGUARD_LOCKED_STATE, which no store
+ *              app can hold — 1010 threw a SecurityException in onCreate and did not start on Android 13+).
+ *              Earlier 2026-12-01 (SC-08: the snowchat/diag_log channel is gone (it wrote Dart lines —
  *              call lifecycle, nonces — to logcat in release builds); the decline recovery
  *              channel logs no nonce). Earlier 2026-12-01 (SC-37: no showWhenLocked in the manifest — setShowWhenLocked follows
  *              KeyguardCallGrant (a recorded user accept, consumed once, or Dart's
  *              setCallOverKeyguard); keyguardOverlay is sent to Dart after onNewIntent (before
- *              resume), on every onStart and on every keyguard change (API 33+ keyguard listener,
- *              USER_PRESENT / SCREEN_OFF below); Dart asks it with getKeyguardOverlay at startup;
+ *              resume), on every onStart and on every keyguard change (USER_PRESENT / SCREEN_OFF /
+ *              SCREEN_ON); Dart asks it with getKeyguardOverlay at startup;
  *              intent extras are read in try/catch).
  *              Earlier 2026-11-27 (comments: no wallet screens any more — chat and call only).
  *              Earlier 2026-11-11 (snowchat/mlkit_translation — TranslationBridge owns
@@ -108,10 +111,14 @@ class MainActivity : FlutterFragmentActivity() {
         sendKeyguardOverlay()
     }
 
-    /** API 33+: the keyguard locked / unlocked. */
-    private var keyguardStateListener: Any? = null
-
-    /** Below API 33: the device was unlocked (USER_PRESENT) or the screen went off. */
+    /**
+     * The keyguard may have changed: the device was unlocked (USER_PRESENT), the screen went off or
+     * on. On every API level — KeyguardManager.addKeyguardLockedStateListener (API 33+) needs
+     * SUBSCRIBE_TO_KEYGUARD_LOCKED_STATE, a permission no store app can hold, and threw a
+     * SecurityException in onCreate (1010 did not start on Android 13+). SCREEN_ON covers a
+     * keyguard that locks a while after the screen went off: nothing shows over it before the
+     * screen is on again, and isKeyguardLocked is read then.
+     */
     private val keyguardReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
             sendKeyguardOverlay()
@@ -199,38 +206,25 @@ class MainActivity : FlutterFragmentActivity() {
     }
 
     private fun watchKeyguard() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            val km = getSystemService(KeyguardManager::class.java) ?: return
-            val listener = KeyguardManager.KeyguardLockedStateListener { sendKeyguardOverlay() }
-            km.addKeyguardLockedStateListener(mainExecutor, listener)
-            keyguardStateListener = listener
-        } else {
-            val filter = IntentFilter().apply {
-                addAction(Intent.ACTION_USER_PRESENT)
-                addAction(Intent.ACTION_SCREEN_OFF)
-            }
-            ContextCompat.registerReceiver(
-                this,
-                keyguardReceiver,
-                filter,
-                ContextCompat.RECEIVER_NOT_EXPORTED,
-            )
-            keyguardReceiverRegistered = true
+        if (keyguardReceiverRegistered) return
+        val filter = IntentFilter().apply {
+            addAction(Intent.ACTION_USER_PRESENT)
+            addAction(Intent.ACTION_SCREEN_OFF)
+            addAction(Intent.ACTION_SCREEN_ON)
         }
+        ContextCompat.registerReceiver(
+            this,
+            keyguardReceiver,
+            filter,
+            ContextCompat.RECEIVER_NOT_EXPORTED,
+        )
+        keyguardReceiverRegistered = true
     }
 
     private fun unwatchKeyguard() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            val listener = keyguardStateListener as? KeyguardManager.KeyguardLockedStateListener
-            if (listener != null) {
-                getSystemService(KeyguardManager::class.java)
-                    ?.removeKeyguardLockedStateListener(listener)
-            }
-            keyguardStateListener = null
-        } else if (keyguardReceiverRegistered) {
-            unregisterReceiver(keyguardReceiver)
-            keyguardReceiverRegistered = false
-        }
+        if (!keyguardReceiverRegistered) return
+        unregisterReceiver(keyguardReceiver)
+        keyguardReceiverRegistered = false
     }
 
     // 2026-05-08 i18n locale lock (Phase 0) — match iOS

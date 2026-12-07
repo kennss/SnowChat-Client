@@ -14,10 +14,13 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-08-04
-/// @lastUpdated 2026-08-04
+/// @lastUpdated 2026-12-06 (restartRoot(): restart without a BuildContext — the reset must restart
+///              whatever became of the screen that started it; the reset's closed TokenManager must
+///              not outlive it — SC-61)
 ///
 /// @functions
 ///  - RestartWidget.restartApp(context): rebuild the whole app from the nearest RestartWidget ancestor
+///  - RestartWidget.restartRoot(): rebuild the app from the mounted root RestartWidget, no context needed
 ///  - _RestartWidgetState.restart(): swap the subtree key to force a full rebuild
 import 'package:flutter/widgets.dart';
 
@@ -32,12 +35,37 @@ class RestartWidget extends StatefulWidget {
     context.findAncestorStateOfType<_RestartWidgetState>()?.restart();
   }
 
+  /// The mounted root (the app has one RestartWidget, main.dart).
+  static _RestartWidgetState? _root;
+
+  /// Rebuild the app from the root RestartWidget. Returns false when none is
+  /// mounted. Needs no BuildContext: the app reset restarts even when the
+  /// screen that started it is gone (SC-61).
+  static bool restartRoot() {
+    final root = _root;
+    if (root == null || !root.mounted) return false;
+    root.restart();
+    return true;
+  }
+
   @override
   State<RestartWidget> createState() => _RestartWidgetState();
 }
 
 class _RestartWidgetState extends State<RestartWidget> {
   Key _key = UniqueKey();
+
+  @override
+  void initState() {
+    super.initState();
+    RestartWidget._root = this;
+  }
+
+  @override
+  void dispose() {
+    if (identical(RestartWidget._root, this)) RestartWidget._root = null;
+    super.dispose();
+  }
 
   void restart() {
     setState(() => _key = UniqueKey());

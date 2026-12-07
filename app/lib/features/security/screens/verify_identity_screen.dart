@@ -15,11 +15,18 @@
 ///              the peer's snowId.
 ///
 ///              After a rejected or missing identity binding of this contact
-///              the screen shows a red banner until the user verifies again.
+///              the screen explains first what happened (a red box) until the
+///              user taps "I understand" — the verified mark is a separate
+///              thing (design 2026-12-07-peer-trust-shield).
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-04-18
-/// @lastUpdated 2026-11-21 (marking verified vouches for the account (VouchSource.safetyNumber)). Earlier 2026-11-21 (legacy TOFU removed: no pending key change or held messages; the
+/// @lastUpdated 2026-12-07 (the warning of a refused key is its own state: shown while unread whether or not the
+///              peer is verified, it explains what happened, the likely causes, what it changes and
+///              what to do — and that the user verified this person before, when so; "I understand"
+///              acknowledges it (and lets the next send try again); the verified switch no longer
+///              clears it — design 2026-12-07-peer-trust-shield).
+///              Earlier 2026-11-21 (marking verified vouches for the account (VouchSource.safetyNumber)). Earlier 2026-11-21 (legacy TOFU removed: no pending key change or held messages; the
 ///              banner is the identity-rejection one). Earlier 2026-11-10 (B-2: Safety Number
 ///              v2 over account keys)
 ///
@@ -28,6 +35,8 @@
 ///  - _bootstrap(): resolve both account keys and compute / load the v2 number
 ///  - _resolvePeerAccountKey(): store → identity directory (derive-checked)
 ///  - _toggleVerified(): mark verified / unverified (verifying lifts the rejection cooldown)
+///  - _acknowledge(): the user read the warning of a refused key
+///  - _RejectedBanner: the explanation of a refused key, with "I understand"
 library;
 
 import 'dart:async';
@@ -188,6 +197,17 @@ class _VerifyIdentityScreenState extends ConsumerState<VerifyIdentityScreen> {
     }
   }
 
+  /// The user read the warning of a refused key: it goes, and the next send
+  /// to this peer tries again at once (the refusal memo is cleared).
+  Future<void> _acknowledge() async {
+    ref
+        .read(signalSessionManagerProvider)
+        .clearIdentityRejection(widget.peerSnowchatId);
+    await ref
+        .read(identityVerificationDaoProvider)
+        .acknowledgeRejection(widget.peerSnowchatId);
+  }
+
   void _showHelp() {
     showDialog<void>(
       context: context,
@@ -280,10 +300,11 @@ class _VerifyIdentityScreenState extends ConsumerState<VerifyIdentityScreen> {
     final row = verificationStream.value;
     final verified = (row?.verified as bool?) ?? false;
     final lastChangedAt = row?.lastChangedAt as int?;
+    final wasVerified = (row?.wasPreviouslyVerified as bool?) ?? false;
 
-    // A rejected or missing identity binding latched since the last verify.
-    final rejectedActive =
-        lastChangedAt != null && (lastChangedAt > 0) && !verified;
+    // A refused key whose warning the user has not read yet — verified or
+    // not (the verified mark stays under it).
+    final rejectedActive = lastChangedAt != null;
 
     return ListView(
       padding: const EdgeInsets.all(SnowSizes.lg),
@@ -321,7 +342,11 @@ class _VerifyIdentityScreenState extends ConsumerState<VerifyIdentityScreen> {
         const SizedBox(height: SnowSizes.lg),
 
         // --- Identity rejection banner (if applicable) ---
-        if (rejectedActive) const _RejectedBanner(),
+        if (rejectedActive)
+          _RejectedBanner(
+            wasVerified: wasVerified,
+            onAcknowledge: _acknowledge,
+          ),
         if (rejectedActive) const SizedBox(height: SnowSizes.md),
 
         // --- Instruction text ---
@@ -398,9 +423,23 @@ final _verificationProvider =
 });
 
 /// A rejected or missing identity binding of this contact (latched by the
-/// identity-change handler) — shown until the user verifies again.
+/// identity-change handler): what happened, the likely causes, what it
+/// changes, what to do — shown until the user taps "I understand".
 class _RejectedBanner extends StatelessWidget {
-  const _RejectedBanner();
+  /// The user had verified this person when the key was refused.
+  final bool wasVerified;
+  final Future<void> Function() onAcknowledge;
+
+  const _RejectedBanner({
+    required this.wasVerified,
+    required this.onAcknowledge,
+  });
+
+  static const _body = TextStyle(
+    color: SnowColors.textPrimary,
+    fontSize: 13,
+    height: 1.4,
+  );
 
   @override
   Widget build(BuildContext context) {
@@ -411,33 +450,65 @@ class _RejectedBanner extends StatelessWidget {
         borderRadius: BorderRadius.circular(10),
         border: Border.all(color: SnowColors.error.withValues(alpha: 0.6)),
       ),
-      child: const Row(
+      child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Icon(Icons.warning_rounded, color: SnowColors.error),
-          SizedBox(width: 12),
+          const Icon(Icons.gpp_bad_rounded, color: SnowColors.error),
+          const SizedBox(width: 12),
           Expanded(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(
-                  "Identity couldn't be verified",
+                const Text(
+                  'A key for this account was refused',
                   style: TextStyle(
                     color: SnowColors.error,
                     fontWeight: FontWeight.w700,
                     fontSize: 14,
                   ),
                 ),
-                SizedBox(height: 4),
-                Text(
-                  "A message or session from this contact was refused because "
-                  "their identity proof was missing or didn't verify. Someone "
-                  'may be trying to impersonate them. Compare the number '
-                  'below with your contact before you continue.',
-                  style: TextStyle(
-                    color: SnowColors.textPrimary,
-                    fontSize: 13,
-                    height: 1.4,
+                const SizedBox(height: 6),
+                const Text(
+                  'A device presented keys for this account that the account '
+                  'did not sign (or no signature at all). SnowChat refused them.',
+                  style: _body,
+                ),
+                const SizedBox(height: 6),
+                const Text(
+                  'Why this happens: someone may be trying to pose as this '
+                  'person through the server, or their app is outdated or '
+                  'broken.',
+                  style: _body,
+                ),
+                const SizedBox(height: 6),
+                const Text(
+                  'What it changes: nothing is sent to or accepted from those '
+                  'keys. Your conversation so far and the safety number below '
+                  'are unchanged.',
+                  style: _body,
+                ),
+                if (wasVerified) ...[
+                  const SizedBox(height: 6),
+                  const Text(
+                    'You verified this person before — your verification '
+                    'still holds.',
+                    style: _body,
+                  ),
+                ],
+                const SizedBox(height: 6),
+                const Text(
+                  'What to do: compare the number below with them in person or '
+                  'over a video call, and ask them to update SnowChat.',
+                  style: _body,
+                ),
+                const SizedBox(height: 8),
+                Align(
+                  alignment: Alignment.centerRight,
+                  child: TextButton(
+                    key: const ValueKey('acknowledge-rejection'),
+                    onPressed: onAcknowledge,
+                    child: const Text('I understand',
+                        style: TextStyle(color: SnowColors.error)),
                   ),
                 ),
               ],

@@ -27,7 +27,10 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-05-03
-/// @lastUpdated 2026-12-01 (comments translated to English; ensureFresh(rejectedAccess:): a token the server refused forces one refresh whatever time it
+/// @lastUpdated 2026-12-06 (SC-61: close() — terminal for this instance: no refresh, no login, no
+///              hydrate, no expiredHard, and a refresh already in flight is dropped when it lands; the
+///              reset closes the manager before it wipes the identity, so a request refused meanwhile
+///              can no longer bring a session back). Earlier 2026-12-01 (comments translated to English; ensureFresh(rejectedAccess:): a token the server refused forces one refresh whatever time it
 ///              has left — SC-07 / SC-45). Earlier 2026-11-30 (RefreshUpgradeRequired: the server refused this build — ensureFresh rethrows at once, with no retry, no expiredHard and the tokens kept for the updated app). Earlier 2026-11-29 (A-10 / SC-21: every refresh makes one random attemptId
 ///              (16 bytes, hex) and sends it on each of its retries — RefreshFn
 ///              takes it. The server hands the cached rotation result only to a
@@ -50,6 +53,7 @@
 ///  - TokenManager.hydrateFromStorage(): includes the legacy → v2 migration on cold boot
 ///  - TokenManager.setFromLogin(): injects the authenticate() result into the SSoT
 ///  - TokenManager.clear(): wipe + cancel timer after logout / expiredHard
+///  - TokenManager.close(): terminal stop for this instance (reset — SC-61); TokenManagerClosed
 ///  - TokenManager.isMainIsolateOwner(): IsolateNameServer guard (blocks BG isolates)
 ///  - TokenManager._decodeExpAt(): exp claim of the JWT payload → DateTime
 ///  - TokenManager._scheduleProactive(): Timer at exp - now - 0.2 × ttl
@@ -334,6 +338,15 @@ class RefreshHardReject implements Exception {
 
 /// SSoT for JWT lifecycle. Constructed once at app start (Riverpod KeepAlive).
 /// All HTTP/Socket/Push paths route through `ensureFresh()`.
+/// The manager was closed ([TokenManager.close]): it refreshes, logs in and
+/// loads nothing any more. The app restarts with a new manager.
+class TokenManagerClosed implements Exception {
+  const TokenManagerClosed(this.operation);
+  final String operation;
+  @override
+  String toString() => 'TokenManagerClosed($operation)';
+}
+
 class TokenManager {
   final SecureStorageService _storage;
   final RefreshFn _refreshFn;
@@ -358,6 +371,9 @@ class TokenManager {
 
   bool _disposed = false;
 
+  /// SC-61: set by [close]; never cleared on this instance.
+  bool _closed = false;
+
   TokenManager({
     required SecureStorageService storage,
     required RefreshFn refreshFn,
@@ -380,6 +396,9 @@ class TokenManager {
   /// Broadcast stream — listeners survive multiple subscribers.
   Stream<TokenEvent> get events => _events.stream;
 
+  /// True once [close] ran: nothing refreshes, logs in or loads any more.
+  bool get isClosed => _closed;
+
   // ── Mutex-safe refresh entry ─────────────────────────────────────────
 
   /// Returns a snapshot that is GUARANTEED fresh for at least
@@ -396,6 +415,8 @@ class TokenManager {
   /// expires. When the current token is already another one (someone else
   /// refreshed meanwhile), that one is returned.
   Future<TokenSnapshot> ensureFresh({required String reason, String? rejectedAccess}) {
+    // SC-61: a closed manager hands out nothing — no refresh, no expiredHard.
+    if (_closed) return Future.error(TokenManagerClosed('ensureFresh($reason)'));
     final s = _current;
     if (s != null && rejectedAccess != null && s.access != rejectedAccess) {
       return Future.value(s);
@@ -448,12 +469,16 @@ class TokenManager {
     final attemptId = newRefreshAttemptId();
     try {
       while (true) {
+        if (_closed) throw TokenManagerClosed('refresh($reason)');
         try {
           final cur = _current;
           if (cur == null) {
             throw StateError('refresh: snapshot disappeared mid-flight');
           }
           final next = await _refreshFn(cur.refresh, attemptId);
+          // SC-61: closed while the request was out — the result is dropped,
+          // never stored (the reset may already have wiped the store).
+          if (_closed) throw TokenManagerClosed('refresh($reason)');
           _current = next;
           await _saveAtomic();
           _scheduleProactive();
@@ -466,6 +491,12 @@ class TokenManager {
           }
           return next;
         } catch (e, st) {
+          // SC-61: closed — no retry, no expiredHard, nothing cleared or
+          // emitted (the reset owns what happens next).
+          if (_closed || e is TokenManagerClosed) {
+            Error.throwWithStackTrace(
+                e is TokenManagerClosed ? e : TokenManagerClosed('refresh($reason)'), st);
+          }
           // The build is too old: retrying cannot help and the tokens are
           // still good for the updated app.
           if (e is RefreshUpgradeRequired) {
@@ -527,6 +558,7 @@ class TokenManager {
   /// (`auth_token` + `auth_refresh_token`) and re-saves as bundled JSON +
   /// deletes legacy slots (one-time migration). Emits `hydrated` on success.
   Future<void> hydrateFromStorage() async {
+    if (_closed) return; // SC-61
     if (_current != null) return; // idempotent
 
     // Try v2 envelope.
@@ -589,7 +621,11 @@ class TokenManager {
 
   /// Inject a freshly-issued snapshot from `AuthService.authenticate()`.
   /// Bumps version (or sets to 1 if first). Persists + emits `login`.
+  ///
+  /// SC-61: refused once the manager is closed — nothing stored, nothing
+  /// emitted ([TokenManagerClosed]).
   Future<void> setFromLogin(TokenSnapshot s) async {
+    if (_closed) throw const TokenManagerClosed('setFromLogin');
     final prev = _current;
     final next = TokenSnapshot(
       access: s.access,
@@ -601,6 +637,19 @@ class TokenManager {
     await _saveAtomic();
     _scheduleProactive();
     if (!_disposed) _events.add(TokenEvent.login(next));
+  }
+
+  /// SC-61 (design 2026-12-06-next-app-build §2): stop for good. The app
+  /// reset closes the manager before it wipes the identity: from then on no
+  /// refresh runs (a request the server refused meanwhile cannot refresh and
+  /// cannot raise expiredHard, so nothing logs in again), no login is stored
+  /// and nothing is loaded; a refresh already in flight is dropped when it
+  /// lands. [clear] still wipes the store. Not undone — the reset restarts
+  /// the app, which makes a new manager.
+  void close() {
+    _closed = true;
+    _proactiveTimer?.cancel();
+    _proactiveTimer = null;
   }
 
   /// Explicit logout / wipe. Emits `logout` so listeners can navigate.
@@ -654,6 +703,7 @@ class TokenManager {
   /// the cache check in ensureFresh handles the actual decision).
   void _scheduleProactive() {
     _proactiveTimer?.cancel();
+    if (_closed) return; // SC-61
     final s = _current;
     if (s == null) return;
     final now = DateTime.now().toUtc();

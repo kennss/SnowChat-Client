@@ -617,9 +617,11 @@ packages:
   flutter_callkit_incoming:
     dependency: "direct main"
     description:
-      path: "../external/flutter_callkit_incoming"
-      relative: true
-    source: path
+      path: "."
+      ref: a6098951884a40a9e6cbde50cc7f4aa1ad3e0a49
+      resolved-ref: a6098951884a40a9e6cbde50cc7f4aa1ad3e0a49
+      url: "https://github.com/kennss/flutter_callkit_incoming.git"
+    source: git
     version: "3.0.0"
   flutter_driver:
     dependency: transitive

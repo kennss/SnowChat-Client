@@ -14,7 +14,8 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-05-06
-/// @lastUpdated 2026-11-22 (an account a screen resolved already is not resolved again
+/// @lastUpdated 2026-12-07 (a contact's room is named with the name shown for it — the alias this user gives it
+///              first, ContactEntry.shownName). Earlier 2026-11-22 (an account a screen resolved already is not resolved again
 ///              ([resolved]); [replaceCurrent] opens the chat in place of the calling screen — New
 ///              Chat). Earlier 2026-11-22 (friend graph off the server: no find-or-create — the room
 ///              is made here; a peer outside the friend list is resolved once). Earlier 2026-11-21 (an account this user blocked: confirmUnblockIfBlocked first, instead of
@@ -108,7 +109,7 @@ Future<void> openDirectChatWith({
       }
       title ??= account.displayName;
     } else {
-      title ??= inList.nickname;
+      title ??= inList.shownName;
     }
 
     // Optimistic insert — chatProvider needs the conversation present in

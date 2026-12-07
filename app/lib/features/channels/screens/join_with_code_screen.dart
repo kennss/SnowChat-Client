@@ -12,7 +12,9 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-04-26
-/// @lastUpdated 2026-04-26
+/// @lastUpdated 2026-12-06 (SC-60: the code is checked and turned into its route by
+///              invite_code.dart — the one check deeplinks use too; the old local pattern and its
+///              wrong note about the server's generator are gone)
 ///
 /// @functions
 ///  - JoinWithCodeScreen: paste/scan invite code → validate → /invite/<code>
@@ -25,6 +27,7 @@ import 'package:flutter/services.dart';
 import 'package:go_router/go_router.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
 
+import '../invite_code.dart';
 import '../../../shared/constants/colors.dart';
 import '../../../shared/constants/sizes.dart';
 
@@ -38,11 +41,6 @@ class JoinWithCodeScreen extends StatefulWidget {
 class _JoinWithCodeScreenState extends State<JoinWithCodeScreen> {
   final TextEditingController _controller = TextEditingController();
   String? _error;
-
-  /// ChannelInvite.code is 12 hex chars (server: ChannelService.ts:839 uses
-  /// crypto.randomBytes(6).toString('hex')). Validate before navigating to
-  /// avoid hitting the API with garbage.
-  static final _codeRegex = RegExp(r'^[a-f0-9]{12}$', caseSensitive: false);
 
   /// Accepts:
   ///  - bare code:                    "b8b18145f3f4"
@@ -71,15 +69,16 @@ class _JoinWithCodeScreenState extends State<JoinWithCodeScreen> {
   }
 
   void _submit() {
-    final code = _extractCode(_controller.text);
-    if (code == null || !_codeRegex.hasMatch(code)) {
+    final raw = _extractCode(_controller.text);
+    final code = raw == null ? null : normalizeInviteCode(raw);
+    if (code == null) {
       setState(() {
         _error = 'Invalid invite code. Expected 12 hex characters.';
       });
       return;
     }
     setState(() => _error = null);
-    context.push('/invite/$code');
+    context.push(invitePath(code));
   }
 
   Future<void> _scan() async {

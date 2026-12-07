@@ -14,10 +14,12 @@
 ///              blocked_accounts.nickname
 ///              Schema v19: the wallet tables go — wallet_balances, wallet_tx_cache,
 ///              wallet_address_book, pending_transfers (the wallet was removed from the app)
+///              Schema v20: peer_aliases — the name this user gives an account (ContactDao)
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-03-29
-/// @lastUpdated 2026-11-27 (v19: the four wallet tables, their DAOs and their hand-made indexes are
+/// @lastUpdated 2026-12-07 (v20: peer_aliases — design 2026-12-07-nickname-rename-notice-alias §4; an
+///              upgrade creates the table empty). Earlier 2026-11-27 (v19: the four wallet tables, their DAOs and their hand-made indexes are
 ///              gone; an upgrade drops the tables — the v4 / v9 steps that created them create
 ///              nothing now). Earlier 2026-11-22 (the v17 → v18 upgrade writes the contact sync state as restored with
 ///              the block replace pending: an install upgraded in place has no backup to restore and
@@ -100,6 +102,7 @@ part 'database.g.dart';
     DirectOutboxJobs,
     ContactList,
     PeerNames,
+    PeerAliases,
     ContactSyncStates,
   ],
   daos: [
@@ -121,7 +124,7 @@ class SnowDatabase extends _$SnowDatabase {
   SnowDatabase(super.e);
 
   @override
-  int get schemaVersion => 19;
+  int get schemaVersion => 20;
 
   @override
   MigrationStrategy get migration {
@@ -375,6 +378,11 @@ class SnowDatabase extends _$SnowDatabase {
           await m.deleteTable('wallet_tx_cache');
           await m.deleteTable('wallet_address_book');
           await m.deleteTable('pending_transfers');
+        }
+        if (from < 20 && to >= 20) {
+          // The name this user gives an account on this device (design
+          // 2026-12-07-nickname-rename-notice-alias §4). Starts empty.
+          await m.createTable(peerAliases);
         }
         debugPrint('[Perf] 💾 drift onUpgrade complete: ${sw.elapsedMilliseconds}ms');
       },

@@ -10,7 +10,9 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-11-22
-/// @lastUpdated 2026-11-22 (re-sync: a contact_added from an account already in this user's
+/// @lastUpdated 2026-12-07 (ContactEntry.alias — the name this user gives the account (PeerAliases), read with
+///              the row by watch() / all() / entry(); shownName — the alias, else the certificate's name;
+///              design 2026-12-07-nickname-rename-notice-alias §4). Earlier 2026-11-22 (re-sync: a contact_added from an account already in this user's
 ///              list is answered once with a contact_added marked as an answer — never an answer
 ///              to an answer — so a lost acceptance or a peer that reinstalled without a backup
 ///              comes back to "friend"; resend() works for friends too. A contact_removed is
@@ -23,7 +25,7 @@
 ///
 /// @functions
 ///  - ContactLabel / contactLabelOf(): friend, request sent, request received (§5.1 table)
-///  - ContactEntry: a row with its label
+///  - ContactEntry: a row with its label and the name this user gives the account
 ///  - ContactNoticeEffect: what a received contact_added changed (for the notification)
 ///  - ContactStore.watch() / all() / entry(): the rows
 ///  - ContactStore.request() / accept(): add the account + contact_added (vouched for)
@@ -88,9 +90,14 @@ class ContactEntry {
   final bool inMyList;
   final bool addedMe;
   final int? hiddenAtMs;
+  /// The name from the account's newest verified name certificate.
   final String? nickname;
   final int? nameIssuedAtMs;
   final Uint8List? accountPub;
+
+  /// The name this user gives the account on this device (PeerAliases), or
+  /// null.
+  final String? alias;
 
   /// Sends to the account the server refused in a row with USER_NOT_FOUND.
   final int notFoundCount;
@@ -108,9 +115,10 @@ class ContactEntry {
     this.notFoundCount = 0,
     required this.createdAtMs,
     required this.updatedAtMs,
+    this.alias,
   });
 
-  factory ContactEntry.fromRow(ContactRow r) => ContactEntry(
+  factory ContactEntry.fromRow(ContactRow r, {String? alias}) => ContactEntry(
         snowId: r.snowId,
         inMyList: r.inMyList,
         addedMe: r.addedMe,
@@ -121,7 +129,12 @@ class ContactEntry {
         notFoundCount: r.notFoundCount,
         createdAtMs: r.createdAtMs,
         updatedAtMs: r.updatedAtMs,
+        alias: alias,
       );
+
+  /// The name shown for the account: the one this user gives it, else the
+  /// certificate's (null when neither is known).
+  String? get shownName => alias ?? nickname;
 
   /// The label; null for a row that has neither mark.
   ContactLabel? get label =>
@@ -183,16 +196,19 @@ class ContactStore {
 
   /// Every row (hidden ones included — see ContactEntry.isVisible), each
   /// time one changes.
-  Stream<List<ContactEntry>> watch() => _dao
-      .watchAll()
-      .map((rows) => [for (final r in rows) ContactEntry.fromRow(r)]);
+  Stream<List<ContactEntry>> watch() => _dao.watchAllWithAliases().map(
+      (rows) => [for (final (r, alias) in rows) ContactEntry.fromRow(r, alias: alias)]);
 
-  Future<List<ContactEntry>> all() async =>
-      [for (final r in await _dao.allRows()) ContactEntry.fromRow(r)];
+  Future<List<ContactEntry>> all() async => [
+        for (final (r, alias) in await _dao.allRowsWithAliases())
+          ContactEntry.fromRow(r, alias: alias),
+      ];
 
   Future<ContactEntry?> entry(String snowId) async {
-    final row = await _dao.row(snowId);
-    return row == null ? null : ContactEntry.fromRow(row);
+    final found = await _dao.rowWithAlias(snowId);
+    if (found == null) return null;
+    final (row, alias) = found;
+    return ContactEntry.fromRow(row, alias: alias);
   }
 
   /// This user adds [snowId] (a friend request — or, when the account added

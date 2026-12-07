@@ -6,7 +6,9 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-04-17
-/// @lastUpdated 2026-12-06 (emitSasForTest — the safety number as _maybeEmitSas sends it, for the system call UI
+/// @lastUpdated 2026-12-06 (UnboundCallEnd.queuedAt — the server's time of a call_end that waited in the
+///              1:1 queue, for the missed-call row; §3.5-1 of the 1130 fixes design). Earlier 2026-12-06
+///              (emitSasForTest — the safety number as _maybeEmitSas sends it, for the system call UI
 ///              label tests). Earlier 2026-12-01 (comments translated to English). Earlier 2026-12-01 (SC-36 / SC-51 / SC-43: a call signal counts only from the call's peer —
 ///              once bound (_remoteSnowchatId), any other sender's signal is dropped (an invite
 ///              gets the busy path); the offerer applies no offer; before an invite binds the
@@ -238,10 +240,15 @@ class UnboundCallEnd {
     required this.windowIds,
     required this.missedCall,
     this.senderDisplayName,
+    this.queuedAt,
   });
 
   final String callId;
   final String senderSnowchatId;
+
+  /// When the server took this call_end in, if it waited in the 1:1 queue
+  /// (CallSignalingEvent.queuedAt); null for a live one.
+  final DateTime? queuedAt;
 
   /// The name this device knows for the sender (never one it sent).
   final String? senderDisplayName;
@@ -1328,6 +1335,7 @@ class CallService {
       senderDisplayName: _peerName?.call(sender),
       windowIds: matched,
       missedCall: missed,
+      queuedAt: event.queuedAt,
     ));
   }
 

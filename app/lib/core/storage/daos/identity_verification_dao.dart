@@ -8,7 +8,11 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-04-18
-/// @lastUpdated 2026-11-21 (legacy TOFU removed: no markMismatch, isVerified or dropPreV2Rows (old data); markKeyChange → markIdentityRejected — the only latch left is a rejected or missing identity binding, always shown in red). Earlier 2026-11-10 (B-2 Safety Number v2: currentVersion=2 over ACCOUNT public keys; dropPreV2Rows() invalidates every cached v1 number and resets every v1 verified=true (SC-14 made them meaningless); getCurrentByPeer()/isVerified() ignore pre-v2 rows; markKeyChange() latches a key-change event without needing a Safety Number (it does not change under v2 for same-account device-key changes); markMismatch() can force critical severity)
+/// @lastUpdated 2026-12-07 (design 2026-12-07-peer-trust-shield §3: markIdentityRejected keeps the verified mark —
+///              the refused thing is a device key not signed by the account, and the safety number
+///              (account keys) is unchanged — and records in wasPreviouslyVerified whether the peer
+///              was verified at that moment; acknowledgeRejection() is the only way the warning goes
+///              (the user read what happened); watchAll() for the list's trust map). Earlier 2026-11-21 (legacy TOFU removed: no markMismatch, isVerified or dropPreV2Rows (old data); markKeyChange → markIdentityRejected — the only latch left is a rejected or missing identity binding, always shown in red). Earlier 2026-11-10 (B-2 Safety Number v2: currentVersion=2 over ACCOUNT public keys; dropPreV2Rows() invalidates every cached v1 number and resets every v1 verified=true (SC-14 made them meaningless); getCurrentByPeer()/isVerified() ignore pre-v2 rows; markKeyChange() latches a key-change event without needing a Safety Number (it does not change under v2 for same-account device-key changes); markMismatch() can force critical severity)
 ///
 /// @functions
 ///  - getByPeer(snowchatId): Read the current verification row, or null.
@@ -20,7 +24,9 @@
 ///  - deleteByPeer(snowchatId): Remove a peer's verification row (P2 cleanup
 ///                              on removeContact / blockContact / deleteChat).
 ///  - getCurrentByPeer(snowchatId): Row only if computed with the current algorithm
-///  - markIdentityRejected(snowchatId): latch the identity-rejection banner
+///  - markIdentityRejected(snowchatId): latch the identity-rejection warning (the verified mark stays)
+///  - acknowledgeRejection(snowchatId): the user read the warning — it goes
+///  - watchAll(): every row, for the trust marks of the conversation list
 library;
 
 import 'dart:convert';
@@ -47,15 +53,20 @@ class IdentityVerificationDao extends DatabaseAccessor<SnowDatabase>
     return row;
   }
 
-  /// Latch an identity rejection for [snowchatId] (the red chat banner): a
+  /// Latch an identity rejection for [snowchatId] (the red warning): a
   /// binding of this contact failed verification, or they presented none.
-  /// The verified mark is cleared. `wasPreviouslyVerified` is the banner's
-  /// critical flag (always set here). Creates a placeholder row (empty key /
-  /// number — recomputed by the verify screen) when absent.
+  /// The verified mark stays — what was refused is a device key the account
+  /// did not sign; the safety number is over the account keys and did not
+  /// change. `wasPreviouslyVerified` records whether the peer was verified at
+  /// this moment (the explanation says so). The warning stays until
+  /// [acknowledgeRejection]. Creates a placeholder row (empty key / number —
+  /// recomputed by the verify screen) when absent.
   Future<void> markIdentityRejected({required String snowchatId}) async {
     if (snowchatId.isEmpty) return;
     final nowMs = DateTime.now().millisecondsSinceEpoch;
-    final existing = await getCurrentByPeer(snowchatId);
+    // Any row of the peer (an older algorithm's too — the primary key is the
+    // peer); only a current one's verified mark counts.
+    final existing = await getByPeer(snowchatId);
     if (existing == null) {
       await into(identityVerifications).insert(
         IdentityVerificationsCompanion.insert(
@@ -64,7 +75,7 @@ class IdentityVerificationDao extends DatabaseAccessor<SnowDatabase>
           safetyNumber: '',
           verified: const Value(false),
           lastChangedAt: Value(nowMs),
-          wasPreviouslyVerified: const Value(true),
+          wasPreviouslyVerified: const Value(false),
           algorithmVersion: const Value(currentVersion),
           createdAt: nowMs,
           updatedAt: nowMs,
@@ -75,10 +86,24 @@ class IdentityVerificationDao extends DatabaseAccessor<SnowDatabase>
     await (update(identityVerifications)
           ..where((v) => v.peerSnowchatId.equals(snowchatId)))
         .write(IdentityVerificationsCompanion(
-      verified: const Value(false),
-      verifiedAt: const Value(null),
       lastChangedAt: Value(nowMs),
-      wasPreviouslyVerified: const Value(true),
+      wasPreviouslyVerified: Value(
+          existing.verified && existing.algorithmVersion >= currentVersion),
+      updatedAt: Value(nowMs),
+    ));
+  }
+
+  /// The user read the warning of a rejected identity of [snowchatId] (the
+  /// explanation on the verify screen): it goes. The verified mark is not
+  /// touched. Idempotent.
+  Future<void> acknowledgeRejection(String snowchatId) async {
+    if (snowchatId.isEmpty) return;
+    final nowMs = DateTime.now().millisecondsSinceEpoch;
+    await (update(identityVerifications)
+          ..where((v) => v.peerSnowchatId.equals(snowchatId)))
+        .write(IdentityVerificationsCompanion(
+      lastChangedAt: const Value(null),
+      wasPreviouslyVerified: const Value(false),
       updatedAt: Value(nowMs),
     ));
   }
@@ -94,6 +119,11 @@ class IdentityVerificationDao extends DatabaseAccessor<SnowDatabase>
           ..where((v) => v.peerSnowchatId.equals(snowchatId)))
         .getSingleOrNull();
   }
+
+  /// Every row, each time one changes (the trust marks of the conversation
+  /// list are read from one query, not one per row).
+  Stream<List<IdentityVerification>> watchAll() =>
+      select(identityVerifications).watch();
 
   /// Reactive single-row stream — drift fires on any write to the table
   /// affecting this peer. Drives the chat-screen banner and verify screen.

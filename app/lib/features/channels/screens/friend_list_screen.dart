@@ -9,7 +9,12 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-04-09
-/// @lastUpdated 2026-11-22 (the friend sheet offers "Resend friend request" — a friend that does not
+/// @lastUpdated 2026-12-07 (a row shows the trust shield after the name — green verified, grey not verified, red
+///              a refused key; a tap opens the safety number — design 2026-12-07-peer-trust-shield).
+///              Earlier 2026-12-07 (the friend sheet offers "Edit name" — the name this user gives the account; a row
+///              shows a mark after the name of an account whose safety number was verified; the name a
+///              row shows is that alias first — Contact.displayName; design
+///              2026-12-07-nickname-rename-notice-alias §4, §5). Earlier 2026-11-22 (the friend sheet offers "Resend friend request" — a friend that does not
 ///              show this user as one (it reinstalled without a backup, or never got the acceptance)
 ///              answers it; Block at the 5,000-account cap says so). Earlier 2026-11-22 (friend graph off the server — the tab reshaped to the label table of §5.1:
 ///              sections Requests received / Friends / Requests sent, each row with its short
@@ -29,8 +34,8 @@
 ///  - _receivedTile(): a received request — Accept / Decline / Block
 ///  - _friendTile(): a friend — tap opens the chat, long-press or the more button opens the sheet
 ///  - _sentTile(): a sent request — "Requested", Resend / Cancel
-///  - _showFriendOptions(): the friend sheet (Send message / Voice call / Resend friend request /
-///    Remove)
+///  - _showFriendOptions(): the friend sheet (Send message / Voice call / Edit name / Resend friend
+///    request / Remove)
 ///  - _placeVoiceCall(): a call from the sheet — the first-call policy dialog, the peer's name from
 ///    this device, CallNotifier.startCall (app.dart pushes /call)
 ///  - _confirmRemove() / _confirmBlock(): the confirmation dialogs
@@ -52,6 +57,8 @@ import '../../chat/services/start_direct_chat.dart';
 import '../../../core/blocking/block_list.dart' show BlockLimitReached;
 import '../../contacts/blocked_peer_prompt.dart';
 import '../../contacts/contact_provider.dart';
+import '../../contacts/widgets/peer_name_sheet.dart';
+import '../../security/peer_trust.dart';
 import '../../settings/settings_provider.dart';
 
 /// The name a row of the list shows: its name, else the short snowId.
@@ -153,15 +160,22 @@ class _FriendListScreenState extends ConsumerState<FriendListScreen> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Text(
-          friendListName(c),
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-          style: const TextStyle(
-            color: SnowColors.textPrimary,
-            fontWeight: FontWeight.w500,
-            fontSize: 15,
-          ),
+        Row(
+          children: [
+            Flexible(
+              child: Text(
+                friendListName(c),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                  color: SnowColors.textPrimary,
+                  fontWeight: FontWeight.w500,
+                  fontSize: 15,
+                ),
+              ),
+            ),
+            TrustShield(peer: c.snowChatId, name: friendListName(c)),
+          ],
         ),
         const SizedBox(height: 2),
         Text(
@@ -510,6 +524,21 @@ class _FriendListScreenState extends ConsumerState<FriendListScreen> {
               onTap: () {
                 Navigator.pop(sheetContext);
                 unawaited(_placeVoiceCall(c));
+              },
+            ),
+            ListTile(
+              key: ValueKey('edit-name:${c.snowChatId}'),
+              leading:
+                  const Icon(Icons.edit_outlined, color: SnowColors.primary),
+              title: const Text('Edit name',
+                  style: TextStyle(color: SnowColors.textPrimary)),
+              subtitle: const Text(
+                'A name only you see',
+                style: TextStyle(color: SnowColors.textTertiary, fontSize: 12),
+              ),
+              onTap: () {
+                Navigator.pop(sheetContext);
+                unawaited(showPeerNameSheet(context, c.snowChatId));
               },
             ),
             ListTile(

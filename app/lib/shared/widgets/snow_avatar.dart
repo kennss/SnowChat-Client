@@ -3,12 +3,16 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-03-29
-/// @lastUpdated 2026-11-22 (imageBytes replaces avatarUrl / authHeader: the image is fetched by the
+/// @lastUpdated 2026-12-07 (initialsFor(): a name is split on runs of whitespace and empty parts are skipped, and
+///              an initial is a character (grapheme), not a UTF-16 unit — "al  ice" threw a RangeError,
+///              which a release build draws as a grey box, and an emoji first gave half a surrogate).
+///              Earlier 2026-11-22 (imageBytes replaces avatarUrl / authHeader: the image is fetched by the
 ///              caller — POST /files/fetch, the file id is never in a URL — and shown from memory).
 ///              Earlier 2026-04-28 (an uploaded image when there is one, else the initials)
 ///
 /// @functions
 ///  - SnowAvatar: deterministic colored avatar StatelessWidget
+///  - SnowAvatar.initialsFor(displayName, snowId): the one or two initials shown (never throws)
 
 import 'dart:typed_data';
 
@@ -38,7 +42,7 @@ class SnowAvatar extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final color = _colorFromId(snowId);
-    final initials = _initials();
+    final initials = initialsFor(displayName, snowId);
 
     final fallback = Container(
       width: size,
@@ -78,20 +82,26 @@ class SnowAvatar extends StatelessWidget {
     );
   }
 
-  String _initials() {
-    if (displayName != null && displayName!.isNotEmpty) {
-      final parts = displayName!.trim().split(' ');
-      if (parts.length >= 2) {
-        return '${parts[0][0]}${parts[1][0]}'.toUpperCase();
-      }
-      return parts[0][0].toUpperCase();
-    }
+  /// The initials of [displayName]: the first character of its first two
+  /// words (runs of whitespace split words; a character is a grapheme, so an
+  /// emoji stays whole). No name, or nothing but whitespace: the two
+  /// characters after "snow" in [snowId]. Never throws.
+  static String initialsFor(String? displayName, String snowId) {
+    final words = (displayName ?? '')
+        .split(_whitespace)
+        .where((w) => w.isNotEmpty)
+        .take(2)
+        .map((w) => w.characters.first)
+        .join();
+    if (words.isNotEmpty) return words.toUpperCase();
     // Fallback: use first 2 chars after "snow" prefix
     if (snowId.length >= 6) {
       return snowId.substring(4, 6).toUpperCase();
     }
     return '??';
   }
+
+  static final RegExp _whitespace = RegExp(r'\s+');
 
   static Color _colorFromId(String id) {
     if (id.length < 8) return SnowColors.primary;

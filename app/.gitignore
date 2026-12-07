@@ -43,3 +43,7 @@ app.*.map.json
 /android/app/debug
 /android/app/profile
 /android/app/release
+
+# Local pub overrides (e.g. the CallKit fork checkout while working on it) —
+# never committed; the release scripts refuse to build with one (SC-30).
+pubspec_overrides.yaml

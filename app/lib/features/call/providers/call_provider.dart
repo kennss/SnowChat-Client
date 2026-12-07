@@ -5,7 +5,9 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-04-17
-/// @lastUpdated 2026-12-06 (the build-1012 diagnostic callTrace lines are gone again; owner decision A: the iOS CallKit line carries the safety number once it is known —
+/// @lastUpdated 2026-12-06 (the missed-call row of a call_end that waited in the 1:1 queue shows the
+///              server's time of it (missedCallTime) — after a BFU wait it showed when the app got to the
+///              signal; §3.5-1 of the 1130 fixes design). Earlier 2026-12-06 (the build-1012 diagnostic callTrace lines are gone again; owner decision A: the iOS CallKit line carries the safety number once it is known —
 ///              "4781 · Alice", or "SnowChat Call · 4781" with the name setting off; _labelSystemCallWindow sends a
 ///              label whenever it changes (was: a name once per window)).
 ///              Earlier 2026-12-01 (comments translated to English). Earlier 2026-12-01 (SC-36 / SC-43 / SC-48: system call windows are read from the plugin
@@ -137,6 +139,7 @@
 ///  - CallNotifier.toggleMute() / toggleSpeaker()
 ///  - CallNotifier._onCallKitEvent(): Phase E-1 system UI action routing
 ///  - CallNotifier._maybeInsertMissedCallMessage(): V1.0.1 missed-call system message
+///  - missedCallTime(queuedAt, now): the time a missed-call row shows (server time of a queued end)
 ///  - CallNotifier.acceptPendingVoipCall(): Phase I FCM Voice Push — nonce path accept
 ///  - CallNotifier._labelSystemCallWindow(windowId): the system call UI line — name (setting on), safety number in front (iOS)
 ///  - CallNotifier.systemCallLabel(name, sas): that line, "4781 · Alice" / "SnowChat Call · 4781"
@@ -349,6 +352,16 @@ class CallState {
       inAppIncoming: inAppIncoming ?? this.inAppIncoming,
     );
   }
+}
+
+/// The time a missed-call row shows, in local time: when the server took the
+/// call_end in ([queuedAt], a signal that waited in the 1:1 queue — e.g.
+/// through a wait before the first unlock), else [now]. A server time ahead
+/// of this device's clock shows [now] — never a time still to come. The
+/// sender's own timestamp is never used (its clock).
+DateTime missedCallTime({DateTime? queuedAt, required DateTime now}) {
+  if (queuedAt == null || queuedAt.isAfter(now)) return now;
+  return queuedAt.toLocal();
 }
 
 class CallNotifier extends StateNotifier<CallState> with WidgetsBindingObserver {
@@ -958,7 +971,8 @@ class CallNotifier extends StateNotifier<CallState> with WidgetsBindingObserver 
       _closeSystemWindow(id);
     }
     if (end.missedCall) {
-      _maybeInsertMissedCallMessage(end.senderSnowchatId, end.senderDisplayName);
+      _maybeInsertMissedCallMessage(end.senderSnowchatId, end.senderDisplayName,
+          queuedAt: end.queuedAt);
     }
   }
 
@@ -1667,7 +1681,12 @@ class CallNotifier extends StateNotifier<CallState> with WidgetsBindingObserver 
   ///  - 60s per-peer rate limit (in-memory map, no persistence)
   ///  - skip if no existing 1:1 conversation (V1.x may add auto-create)
   ///  - reuses the existing system_message_bubble infrastructure
-  void _maybeInsertMissedCallMessage(String peerSnowId, String? peerName) {
+  ///
+  /// [queuedAt]: the server's time of a call_end that waited in the 1:1
+  /// queue — the time shown (missedCallTime). The 5 min lifetime still
+  /// starts now.
+  void _maybeInsertMissedCallMessage(String peerSnowId, String? peerName,
+      {DateTime? queuedAt}) {
     final ref = _ref;
     if (ref == null) return; // _IdleCallNotifier — no dao access
     final now = DateTime.now();
@@ -1692,8 +1711,9 @@ class CallNotifier extends StateNotifier<CallState> with WidgetsBindingObserver 
             : (peerSnowId.length > 12
                 ? peerSnowId.substring(0, 12)
                 : peerSnowId);
+        final at = missedCallTime(queuedAt: queuedAt, now: now);
         final time =
-            '${now.hour.toString().padLeft(2, '0')}:${now.minute.toString().padLeft(2, '0')}';
+            '${at.hour.toString().padLeft(2, '0')}:${at.minute.toString().padLeft(2, '0')}';
         final text = 'Missed voice call from $caller · $time';
 
         await ref.read(messageDaoProvider).insertLocalSystemMessage(

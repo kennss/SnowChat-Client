@@ -4,7 +4,8 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-03-30
-/// @lastUpdated 2026-11-29 (A-15: markOutgoingAsDelivered() replaces markOutgoingDelivered() — the
+/// @lastUpdated 2026-12-07 (insertLocalSystemMessage(idKey:) — a key in the row id, so two lines written in the
+///              same millisecond for different peers do not replace each other). Earlier 2026-11-29 (A-15: markOutgoingAsDelivered() replaces markOutgoingDelivered() — the
 ///              delivered mark comes from the peer's sealed delivery receipt, batch, with the guard of
 ///              markOutgoingAsRead (this user's rows in the receipt sender's room, from 'sent' only)).
 ///              Earlier 2026-11-22 (markOutgoingDelivered(): the server delivered an outgoing 1:1 message —
@@ -192,13 +193,16 @@ class MessageDao extends DatabaseAccessor<SnowDatabase>
     required String conversationId,
     required String text,
     String? eventType,
+    String? idKey,
     Map<String, dynamic>? metadata,
     int? expiresInSeconds,
   }) async {
     final nowMs = DateTime.now().millisecondsSinceEpoch;
     // Stable client-side ID — synthesized so retry / dedupe works at the
     // upsert layer if the same handler fires twice in quick succession.
-    final id = 'sys_${eventType ?? 'event'}_$nowMs';
+    final id = idKey == null
+        ? 'sys_${eventType ?? 'event'}_$nowMs'
+        : 'sys_${eventType ?? 'event'}_${idKey}_$nowMs';
 
     final mergedMetadata = <String, dynamic>{
       if (eventType != null) 'eventType': eventType,

@@ -17,7 +17,10 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-04-26
-/// @lastUpdated 2026-12-01 (SC-37: started once per process from main(), never from a build — it
+/// @lastUpdated 2026-12-06 (SC-60: an invite link becomes a route only when its code is an invite code —
+///              12 hex characters (normalizeInviteCode), encoded into the route; a decoded segment
+///              carrying "../" or "?" opened other screens with chosen arguments. A user link needs a
+///              canonical snowId (IdentityBindingV1.isValidSnowId)). Earlier 2026-12-01 (SC-37: started once per process from main(), never from a build — it
 ///              re-read the launch link on every rebuild, so each token refresh opened /add-friend
 ///              again; links arrive from the app_links stream only (it carries the launch link
 ///              once); a link already delivered in this process is not taken again; every link
@@ -39,6 +42,8 @@ import 'dart:async';
 import 'package:app_links/app_links.dart';
 import 'package:flutter/foundation.dart';
 
+import '../core/crypto/identity_binding.dart';
+import '../features/channels/invite_code.dart';
 import 'pending_navigation.dart';
 
 /// Internal /add-friend route for a first-contact deeplink. B-2: forwards the
@@ -100,12 +105,24 @@ class DeeplinkHandler {
   @visibleForTesting
   String? internalPathFor(Uri uri) => _extractInternalPath(uri);
 
+  ///
+  /// SC-60: the token is a decoded path segment ("..%2F" is "../", "%3F" is
+  /// "?"), so it never goes into a route as it is: an invite code must be an
+  /// invite code and a user id a canonical snowId — anything else is no
+  /// SnowChat link.
   String? _extractInternalPath(Uri uri) {
-    final code = _extractSegment(uri, snowchatHost: 'invite', httpsSeg: 'invite');
-    if (code != null) return '/invite/$code';
+    final rawCode =
+        _extractSegment(uri, snowchatHost: 'invite', httpsSeg: 'invite');
+    if (rawCode != null) {
+      final code = normalizeInviteCode(rawCode);
+      return code == null ? null : invitePath(code);
+    }
     final id = _extractSegment(uri, snowchatHost: 'user', httpsSeg: 'u');
-    // B-2: forward the inviter's account key (`?k=`) when present.
-    if (id != null) return addFriendDeeplinkPath(id, uri.queryParameters['k']);
+    if (id != null) {
+      if (!IdentityBindingV1.isValidSnowId(id)) return null;
+      // B-2: forward the inviter's account key (`?k=`) when present.
+      return addFriendDeeplinkPath(id, uri.queryParameters['k']);
+    }
     return null;
   }
 

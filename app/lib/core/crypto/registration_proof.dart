@@ -2,7 +2,7 @@
 /// @description Registration proof v1 (SC-46, design 2026-11-30-audit-1130-fixes §3.3-2): the account key signs
 ///              that it registers this snowId with this nickname at this time, so nobody can register an account
 ///              for a key they do not hold. Sent with POST /auth/register; the server verifies it and requires it
-///              from stage G (MIN_CLIENT_BUILD 1010).
+///              on every registration (stage G, design 2026-12-07-stage-g-min-build — not tied to MIN_CLIENT_BUILD).
 ///
 ///              Signed message:
 ///                0xFF ‖ "SnowChat_Register_v1" (20 ASCII) ‖ snowId (36 ASCII) ‖ registeredAtMs (u64 BE)
@@ -12,7 +12,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-12-01
-/// @lastUpdated 2026-12-01
+/// @lastUpdated 2026-12-07 (comment: the server always requires the proof — stage G)
 ///
 /// @functions
 ///  - RegistrationProofV1.buildMessage(): encode the message

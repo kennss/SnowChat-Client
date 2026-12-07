@@ -3,7 +3,13 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-03-29
-/// @lastUpdated 2026-12-06 (voipPushServiceProvider takes the VoIP token from CallKitManager.voipTokenUpdates —
+/// @lastUpdated 2026-12-07 (nameCertServiceProvider: a peer's changed name writes a rename line in its 1:1 room
+///              — not for a blocked account, not where there is no room; this account's own certificate
+///              sets the name this device shows for itself (the server's, as others see it); a changed
+///              alias makes the contact backup due soon — design 2026-12-07-nickname-rename-notice-alias).
+///              Earlier 2026-12-06 (injectVoipEnvelope hands the queue row's server time on to
+///              CallSignaling.injectEnvelope(queuedAt) — §3.5-1 of the 1130 fixes design). Earlier 2026-12-06
+///              (voipPushServiceProvider takes the VoIP token from CallKitManager.voipTokenUpdates —
 ///              the plugin keeps one native event sink, and VoipPushService's own listener took it from
 ///              CallKitManager). Earlier 2026-12-01 (comments translated to English). Earlier 2026-12-01 (SC-36 / SC-43 / SC-48: CallService gets isVouched; CallSignaling's
 ///              knownCallPeer is CallService.isCallPeer; the native accept fetch is gone — no
@@ -955,7 +961,10 @@ final contactDaoProvider = Provider<ContactDao>(
 
 /// Names from name certificates: this account's own (fetched, cached) and
 /// the peers' (verified offline against the pinned Sealed Sender keys).
-final nameCertServiceProvider = Provider<NameCertService>((ref) {
+// Typed: it and contactBackupProvider read each other (lazily, inside
+// closures), which top-level inference cannot follow.
+final Provider<NameCertService> nameCertServiceProvider =
+    Provider<NameCertService>((ref) {
   final api = ref.read(apiClientProvider);
   final service = NameCertService(
     dao: ref.read(contactDaoProvider),
@@ -970,6 +979,35 @@ final nameCertServiceProvider = Provider<NameCertService>((ref) {
     trustedKeys: sealedTrustedServerKeys,
     mySnowId: () => ref.read(currentSnowIdProvider) ?? '',
   );
+  // A peer renamed itself: one line in its 1:1 room (design
+  // 2026-12-07-nickname-rename-notice-alias §3). The words are drawn by
+  // SystemMessageBubble from the metadata; the text is what a screen without
+  // it shows.
+  service.onPeerRenamed = (peer, from, to) async {
+    if (await ref.read(blockListProvider).isBlocked(peer)) return;
+    if (await ref.read(conversationDaoProvider).getConversation(peer) == null) {
+      return;
+    }
+    await ref.read(messageDaoProvider).insertLocalSystemMessage(
+      conversationId: peer,
+      text: to == null
+          ? '$from removed their name'
+          : '$from changed their name to $to',
+      eventType: peerRenamedEventType,
+      idKey: peer,
+      metadata: {'from': from, 'to': to},
+    );
+  };
+  // The name the server keeps for this account (its own certificate) is the
+  // one this device shows for itself — not what was typed.
+  service.onOwnName = (name) async {
+    if (name == null || name.isEmpty) return;
+    final storage = ref.read(secureStorageProvider);
+    if (await storage.getDisplayName() == name) return;
+    await storage.storeDisplayName(name);
+    ref.read(currentDisplayNameProvider.notifier).state = name;
+  };
+  service.onAliasChanged = () => unawaited(ref.read(contactBackupProvider).writeSoon());
   // The names an incoming call reads synchronously (cachedName).
   unawaited(service.warmUp());
   return service;
@@ -994,7 +1032,8 @@ final contactLookupProvider =
     Provider<ContactLookup>((ref) => ContactLookup(ref.read(apiClientProvider)));
 
 /// The sealed contact backup. A block or an unblock writes it at once.
-final contactBackupProvider = Provider<ContactBackup>((ref) {
+final Provider<ContactBackup> contactBackupProvider =
+    Provider<ContactBackup>((ref) {
   final blocks = ref.read(blockListProvider);
   final verified = ref.read(verifiedIdentityStoreProvider);
   final backup = ContactBackup(
@@ -1009,6 +1048,9 @@ final contactBackupProvider = Provider<ContactBackup>((ref) {
         await verified.vouch(snowId, VouchSource.restored);
         if (accountPub != null) await verified.pinAccountKey(snowId, accountPub);
       },
+      // Restored names (and the names this user gives accounts) reach the
+      // names an incoming call reads synchronously.
+      afterRestore: () => ref.read(nameCertServiceProvider).warmUp(),
     ),
   );
   blocks.onUserChange = () => unawaited(backup.writeSoon());
@@ -1151,10 +1193,10 @@ final messageQueueProvider = Provider<MessageQueue>((ref) {
     // ref.read inside the lambda so we resolve callSignalingProvider lazily
     // (it depends on SignalSessionManager + SealedSenderService which may
     // not be ready at messageQueueProvider construction).
-    injectVoipEnvelope: (envelopeBase64) async {
+    injectVoipEnvelope: (envelopeBase64, queuedAt) async {
       final signaling = ref.read(callSignalingProvider);
       if (signaling == null) return;
-      await signaling.injectEnvelope(envelopeBase64);
+      await signaling.injectEnvelope(envelopeBase64, queuedAt: queuedAt);
     },
   );
   // Group protocol v2 invites are kept on disk here, before their message
@@ -1299,7 +1341,10 @@ final gv2RuntimeProvider = Provider<Gv2Runtime?>((ref) {
       ttlSeconds: m.payload.ttlSeconds,
       viewing: m.viewing,
       groupName: m.groupName,
-      senderName: m.senderName,
+      // The name this user gives the sender comes first (design
+      // 2026-12-07-nickname-rename-notice-alias §4).
+      senderName:
+          ref.read(nameCertServiceProvider).cachedAlias(m.senderSnowId) ?? m.senderName,
       receivedAtMs: m.receivedAtMs,
     ),
     onRemoved: queue.gv2MessagesRemoved,

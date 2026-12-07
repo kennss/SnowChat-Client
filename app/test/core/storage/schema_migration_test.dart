@@ -9,7 +9,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-11-13
-/// @lastUpdated 2026-11-27 (v18 → v19: the four wallet tables and their indexes go, the other rows
+/// @lastUpdated 2026-12-07 (v19 → v20: peer_aliases comes, empty; the contact rows stay). Earlier 2026-11-27 (v18 → v19: the four wallet tables and their indexes go, the other rows
 ///              stay; the fresh install makes seven hand-made indexes, not ten). Earlier 2026-11-22 (v17 → v18 marks the contact restore done with the block replace due — an
 ///              install upgraded in place has no backup). Earlier 2026-11-22 (v17 → v18: the contacts table goes; contact_list, peer_names and
 ///              contact_sync_state come; blocked_accounts.nickname). Earlier 2026-11-21 (v16 → v17: direct_outbox and local_messages.peer_client_id with its
@@ -172,6 +172,7 @@ void main() {
       'direct_outbox',
       'contact_list',
       'peer_names',
+      'peer_aliases',
       'contact_sync_state',
     });
     // v18 dropped the never-written contacts table, v19 the wallet tables.
@@ -523,6 +524,26 @@ void main() {
     expect((await db.select(db.conversations).getSingle()).id, peer);
     expect((await db.messageDao.getMessageById('m1'))!.plaintext, 'kept');
     expect((await db.blockListDao.allRows()).single.snowId, peer);
+  });
+
+  test('v19 → v20 adds peer_aliases empty, keeps the contact rows', () async {
+    final schema = await verifier.schemaAt(19);
+    final raw = schema.rawDatabase;
+    const peer = 'snow0123456789abcdef0123456789abcdef';
+    raw.execute(
+        'INSERT INTO contact_list (snow_id, in_my_list, added_me, nickname, '
+        "not_found_count, created_at_ms, updated_at_ms) VALUES (?, 1, 1, 'alice', 0, 1, 2)",
+        [peer]);
+    final db = SnowDatabase(schema.newConnection());
+    addTearDown(db.close);
+    await verifier.migrateAndValidate(db, 20, options: strict);
+
+    expect(await db.contactDao.allAliases(), isEmpty);
+    final (row, alias) = (await db.contactDao.rowWithAlias(peer))!;
+    expect(row.nickname, 'alice');
+    expect(alias, isNull);
+    await db.contactDao.putAlias(peer, 'Mom', 3);
+    expect((await db.contactDao.allRowsWithAliases()).single.$2, 'Mom');
   });
 
   test('a new install (no upgrade) makes the sync state on first use: not '

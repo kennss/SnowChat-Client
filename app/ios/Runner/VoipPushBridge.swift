@@ -29,7 +29,16 @@
 // @author      Kennt Kim
 // @company     Calida Lab
 // @created     2026-04-29
-// @lastUpdated 2026-12-01 (SC-36: the call id the push carries is kept in process memory per
+// @lastUpdated 2026-12-06 (KeychainUnlockProbe also looks at the app's own keys when its item does
+//              not exist yet — an update installed and the device restarted before the app ran rang as
+//              before on 1016; the probe's status codes go to os_log as public values).
+//              Earlier 2026-12-06 (SC-48 BFU: a push that arrives before the first unlock after a
+//              boot is reported and at once ended as failed (fork reportUnanswerableIncoming) —
+//              the app can read none of its keys then, and the accepted-looking window it used
+//              to leave neither reached the caller nor closed when the caller hung up. Told by
+//              KeychainUnlockProbe: a one-byte, non-secret keychain item of this bridge with the
+//              same accessibility as the app's keys; errSecInteractionNotAllowed = before the
+//              first unlock). Earlier 2026-12-01 (SC-36: the call id the push carries is kept in process memory per
 //              nonce (callIdByNonce) — Dart reads it over snowchat/voip_native (pushCallIds) to
 //              know which call a PushKit window belongs to; dropped when that call ends
 //              (AppDelegate onDecline / onEnd / onTimeOut), all of it on a CallKit reset; never
@@ -41,8 +50,85 @@
 
 import Foundation
 import PushKit
+import Security
 import UIKit
 import flutter_callkit_incoming
+import os.log
+
+/// Tells whether the device has been unlocked since it started (SC-48 BFU,
+/// design 2026-11-30-audit-1130-fixes-design.md §3.5-1).
+///
+/// Before the first unlock a keychain lookup that has to open an item of the
+/// AfterFirstUnlock classes fails with errSecInteractionNotAllowed (-25308);
+/// after it such items open, locked or not (1016 on device: -25308 in BFU,
+/// the call reported and ended in 0.18 s). Two lookups, both returning
+/// attributes only — no secret value is ever read:
+///  1. this bridge's own item (a single byte, not a secret), written the
+///     first time protected data is available;
+///  2. when that item does not exist yet (an update installed and the device
+///     restarted before the app ran — 1016 on device: the lookup said "not
+///     found" in BFU and the call rang as before), any generic-password item
+///     of this app with the accessibility every app key has
+///     (AfterFirstUnlockThisDeviceOnly, secure_storage.dart).
+/// UIApplication.isProtectedDataAvailable cannot tell this — it is false on
+/// any locked device, also after the first unlock.
+private enum KeychainUnlockProbe {
+    private static let ownItem: [String: Any] = [
+        kSecClass as String: kSecClassGenericPassword,
+        kSecAttrService as String: "ai.calidalab.snowchat.unlock-probe",
+        kSecAttrAccount as String: "probe",
+    ]
+
+    private static let anyAppKey: [String: Any] = [
+        kSecClass as String: kSecClassGenericPassword,
+        kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
+    ]
+
+    private static let log = OSLog(subsystem: "ai.calidalab.snowchat", category: "voip.push")
+
+    /// Writes the own item when it is missing. A no-op before the first
+    /// unlock (the write fails there and is tried again on the next cue).
+    static func ensure() {
+        var lookup = ownItem
+        lookup[kSecMatchLimit as String] = kSecMatchLimitOne
+        guard SecItemCopyMatching(lookup as CFDictionary, nil) == errSecItemNotFound else { return }
+        var item = ownItem
+        item[kSecValueData as String] = Data([1])
+        item[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        let status = SecItemAdd(item as CFDictionary, nil)
+        if status != errSecSuccess && status != errSecDuplicateItem {
+            os_log("[VoipPushBridge] unlock probe not written status=%{public}d", log: log, type: .default, status)
+        }
+    }
+
+    /// Attributes-only lookup of one item matching [query].
+    private static func lookup(_ query: [String: Any]) -> OSStatus {
+        var q = query
+        q[kSecMatchLimit as String] = kSecMatchLimitOne
+        q[kSecReturnAttributes as String] = true
+        var result: CFTypeRef?
+        return SecItemCopyMatching(q as CFDictionary, &result)
+    }
+
+    /// True only when the keychain says the device was not unlocked since it
+    /// started. Any other answer (found, nothing to look at, an other error)
+    /// is false: the push takes the normal path. Only status codes are
+    /// logged.
+    static func isBeforeFirstUnlock() -> Bool {
+        let own = lookup(ownItem)
+        if own == errSecInteractionNotAllowed {
+            os_log("[VoipPushBridge] unlock probe own=%{public}d — before first unlock", log: log, type: .default, own)
+            return true
+        }
+        if own != errSecItemNotFound {
+            os_log("[VoipPushBridge] unlock probe own=%{public}d", log: log, type: .default, own)
+            return false
+        }
+        let any = lookup(anyAppKey)
+        os_log("[VoipPushBridge] unlock probe own=%{public}d any=%{public}d", log: log, type: .default, own, any)
+        return any == errSecInteractionNotAllowed
+    }
+}
 
 @objc class VoipPushBridge: NSObject, PKPushRegistryDelegate {
 
@@ -113,6 +199,18 @@ import flutter_callkit_incoming
         self.registry = registry
         NSLog("[VoipPushBridge] PKPushRegistry started (queue=com.calidalab.snowchat.pushkit)")
 
+        // SC-48 BFU: the unlock probe exists from the first launch on; a
+        // launch before the first unlock (a PushKit cold start) writes it on
+        // the first unlock.
+        KeychainUnlockProbe.ensure()
+        NotificationCenter.default.addObserver(
+            forName: UIApplication.protectedDataDidBecomeAvailableNotification,
+            object: nil,
+            queue: .main
+        ) { _ in
+            KeychainUnlockProbe.ensure()
+        }
+
         // Diagnostic: poll for an existing token (set on a previous launch).
         // PKPushRegistry can return the cached token here even before
         // didUpdate fires for the new session. Helpful to distinguish
@@ -176,8 +274,11 @@ import flutter_callkit_incoming
         let callId = VoipPushBridge.isLowerUuid(pushedCallId) ? pushedCallId : ""
         NSLog("[VoipPushBridge] didReceive incoming call push")
 
-        // Build the plugin's expected NSDictionary. Anonymous display per §2.6.1
-        // ("SnowChat Call" / handle:""). The push carries no caller; the main
+        // Build the plugin's expected NSDictionary. The same dict on every
+        // path, the BFU one included: the plugin creates its CXProvider once
+        // per process from the first call it is given (initCallkitProvider).
+        // Anonymous display per §2.6.1 ("SnowChat Call" / handle:"").
+        // The push carries no caller; the main
         // isolate names the window after it decrypts the invite, if the user
         // lets it (CallNotifier → CallKitManager.updateCallerName).
         // iconName intentionally OMITTED — `Unable to load icon` warning during
@@ -215,6 +316,24 @@ import flutter_callkit_incoming
                 "ringtonePath": "system_ringtone_default"
             ]
         ]
+
+        // SC-48 BFU (§3.5-1): before the first unlock the app can read none of
+        // its keys — Dart startup waits, nothing can open the invite or answer
+        // it. A ringing window there could only be accepted into a call that
+        // never connects (the caller keeps ringing, and a hang-up cannot close
+        // it). iOS still wants the push reported: report it, end it as failed.
+        // The caller's no-answer timeout ends its side; after the unlock the
+        // queued call_end adds the missed-call row. Not remembered in
+        // callIdByNonce — there is no window to match.
+        if KeychainUnlockProbe.isBeforeFirstUnlock() {
+            NSLog("[VoipPushBridge] before first unlock — call reported and ended")
+            DispatchQueue.main.sync {
+                let data = flutter_callkit_incoming.Data(args: params as NSDictionary)
+                SwiftFlutterCallkitIncomingPlugin.sharedInstance?.reportUnanswerableIncoming(data)
+            }
+            completion()
+            return
+        }
 
         // CallKit / CXProvider must run on the main thread. We're on the
         // dedicated pushKitQueue here, so dispatch synchronously to main and

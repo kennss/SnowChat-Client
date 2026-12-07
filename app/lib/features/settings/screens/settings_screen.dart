@@ -3,7 +3,12 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-03-29
-/// @lastUpdated 2026-12-01 (the reset ends the device's session on the server first — POST /auth/logout, SC-45;
+/// @lastUpdated 2026-12-06 (SC-61: the reset holds a token in memory, closes the TokenManager, wipes
+///              the identity and only then logs out with the held token (postWithAccessToken) — a
+///              request refused meanwhile could refresh, raise expiredHard and log in again while the
+///              identity was still there; the providers are read once at the start and the restart
+///              goes through RestartWidget.restartRoot, whatever became of this screen).
+///              Earlier 2026-12-01 (the reset ends the device's session on the server first — POST /auth/logout, SC-45;
 ///              the "Push Notifications" switch is gone — D2; the privacy switches are persisted —
 ///              SC-44 §3.1; the link preview line says previews are made when sending — SC-39).
 ///              Earlier 2026-11-29 (Notifications: "Notification Content" — name and message / name only /
@@ -863,26 +868,39 @@ class SettingsScreen extends ConsumerWidget {
   }
 
   Future<void> _performReset(BuildContext context, WidgetRef ref) async {
-    // 0. SC-45 §3.2: end this device's session on the server first — its
-    //    refresh state, access tokens and sockets end there too. Best effort
-    //    and short: after an account deletion there is no session left (401),
-    //    and offline the reset goes on regardless.
+    // Everything the reset uses, read once: the screen may go away while it
+    // runs (account deletion resets whatever became of it).
+    final tokenManager = ref.read(tokenManagerProvider);
+    final apiClient = ref.read(apiClientProvider);
+    final socketManager = ref.read(socketManagerProvider);
+    final sessionManager = ref.read(signalSessionManagerProvider);
+    final database = ref.read(snowDatabaseProvider);
+    final secureStorage = ref.read(secureStorageProvider);
+
+    // 0. SC-61 (design 2026-12-06-next-app-build §2): the token to log out
+    //    with, held in memory only. The logout itself comes last — after the
+    //    identity is gone — so that a request refused meanwhile cannot log
+    //    this device in again.
+    String? logoutToken;
     try {
-      await ref
-          .read(apiClientProvider)
-          .post<dynamic>(ApiEndpoints.authLogout)
+      final snap = await tokenManager
+          .ensureFresh(reason: 'reset-logout')
           .timeout(const Duration(seconds: 3));
+      logoutToken = snap.access;
     } catch (_) {}
 
-    // 1. Disconnect socket
-    ref.read(socketManagerProvider).disconnect();
+    // 1. Close the TokenManager, then wipe it (v2 envelope + legacy slots;
+    //    emits logout so listeners — sealed sender, push — tear down). From
+    //    here no refresh runs, no expiredHard is raised and no login is
+    //    stored; a refresh already in flight is dropped when it lands.
+    tokenManager.close();
+    await tokenManager.clear();
 
-    // 2. Wipe E2EE session data (sessions + signal_session_store.bin)
-    await ref.read(signalSessionManagerProvider).resetSessionData();
+    // 2. Disconnect socket
+    socketManager.disconnect();
 
-    // 3. Clear TokenManager (Phase 11) — wipes the v2 envelope + legacy slots
-    //    and emits logout event so listeners (sealedSender / push) tear down.
-    await ref.read(tokenManagerProvider).clear();
+    // 3. Wipe E2EE session data (sessions + signal_session_store.bin)
+    await sessionManager.resetSessionData();
 
     // 4. Delete the encrypted drift database. Close the connection first to
     //    release the handle, then remove the DB (+ WAL/SHM) and only THEN its
@@ -891,25 +909,40 @@ class SettingsScreen extends ConsumerWidget {
     //    connection, leaving the file on disk → a new identity reopened it and
     //    inherited the prior account's conversations and messages
     //    (data-isolation leak). Runs before step 5 for that ordering reason.
-    await ref.read(snowDatabaseProvider).close();
-    await deleteDriftDatabaseFile(ref.read(secureStorageProvider));
+    await database.close();
+    await deleteDriftDatabaseFile(secureStorage);
     // SC-22: no share copy survives the account either.
     await ShareTempFiles.purge();
 
     // 5. Clear secure storage (identity, PIN, Signal keys — token already
-    //    wiped in step 3, DB key in step 4, deleteAll covers everything else).
-    await ref.read(secureStorageProvider).deleteAll();
+    //    wiped in step 1, DB key in step 4, deleteAll covers everything else).
+    //    With the identity gone nothing can sign a login challenge any more.
+    await secureStorage.deleteAll();
 
-    // 6. Full in-app restart. Wiping secure storage + the drift file is not
+    // 6. SC-45 §3.2 / SC-61: end this device's session on the server with
+    //    the token held since step 0 — its refresh state, access tokens and
+    //    sockets end there too. Best effort and short: after an account
+    //    deletion there is no session left (401), and offline the reset is
+    //    done regardless.
+    if (logoutToken != null) {
+      try {
+        await apiClient
+            .postWithAccessToken<dynamic>(ApiEndpoints.authLogout,
+                accessToken: logoutToken)
+            .timeout(const Duration(seconds: 3));
+      } catch (_) {}
+    }
+
+    // 7. Full in-app restart. Wiping secure storage + the drift file is not
     //    enough on its own: identity-scoped providers (conversation list,
     //    contacts, channels, display name) keep the previous account's data in
     //    memory until the next cold start, so an identity created in the same
     //    session would still see the old chats. Rebuilding the root
-    //    ProviderScope disposes all of that and re-runs startup against the
-    //    now-empty storage → the router lands on /welcome with a clean slate.
-    //    (Supersedes the manual currentSnowId/displayName/onboarded resets and
-    //    a GoRouter navigation — the restart clears every provider at once.)
-    if (context.mounted) {
+    //    ProviderScope disposes all of that — the closed TokenManager too —
+    //    and re-runs startup against the now-empty storage → the router lands
+    //    on /welcome with a clean slate. From the root, not from this screen's
+    //    context: it must happen whatever became of the screen (SC-61).
+    if (!RestartWidget.restartRoot() && context.mounted) {
       RestartWidget.restartApp(context);
     }
   }

@@ -5,7 +5,10 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-04-17
-/// @lastUpdated 2026-12-01 (SC-43 §2.5: a decrypt failure recovers only towards a known peer —
+/// @lastUpdated 2026-12-06 (CallSignalingEvent.queuedAt — the server's time a signal that waited in
+///              the 1:1 queue was taken in (injectEnvelope(queuedAt:)); the missed-call row shows it
+///              instead of the time the app got round to the signal — §3.5-1 of the 1130 fixes design).
+///              Earlier 2026-12-01 (SC-43 §2.5: a decrypt failure recovers only towards a known peer —
 ///              SignalSessionManager.recoverAfterFailedDecrypt(knownPeer: the bound peer of the call in
 ///              progress, CallService.isCallPeer via knownCallPeer); the retry receipt goes only when a
 ///              reset ran; no force (the cooldown and the device-wide 6/min budget apply). SC-08: the
@@ -44,6 +47,7 @@ class CallSignalingEvent {
     required this.senderSnowchatId,
     required this.data,
     required this.timestamp,
+    this.queuedAt,
   });
 
   /// `call_invite` | `call_answer` | `call_end` | `rtc_offer` | `rtc_answer`
@@ -56,8 +60,13 @@ class CallSignalingEvent {
   /// Per-event payload. Example: `{callId, sdp, fingerprint, fingerprintSignature}`.
   final Map<String, dynamic> data;
 
-  /// Sender-side timestamp (ISO 8601).
+  /// Sender-side timestamp (ISO 8601). The sender's clock — never trusted
+  /// for anything shown.
   final String timestamp;
+
+  /// When the server took the signal in, for a signal that waited in the
+  /// 1:1 queue (the queue row's serverTimestamp); null for a live one.
+  final DateTime? queuedAt;
 }
 
 /// VoIP signaling Sealed Sender wrapper.
@@ -308,7 +317,7 @@ class CallSignaling {
   }
 
   /// Incoming: envelope unseal → DR decrypt → parse inner JSON → emit on stream.
-  Future<void> _onIncoming(Map<String, dynamic> data) async {
+  Future<void> _onIncoming(Map<String, dynamic> data, {DateTime? queuedAt}) async {
     // [Main thread yield — 2026-04-19]
     // If SocketManager calls this function immediately from the socket.on('sealed_call_signaling', ...)
     // callback, an envelope batch (e.g. ICE flood) holds the main thread serially →
@@ -417,6 +426,7 @@ class CallSignaling {
         senderSnowchatId: senderId,
         data: innerData,
         timestamp: timestamp,
+        queuedAt: queuedAt,
       ));
     } catch (e) {
       // Don't log event type/content — Zero-Trace §23
@@ -492,8 +502,11 @@ class CallSignaling {
   ///
   /// Returns void. Decrypt results emit on the [onSignalingEvent] stream, so the caller
   /// can expect [CallService] state transition (incoming) after this Future completes.
-  Future<void> injectEnvelope(String envelopeBase64) async {
-    await _onIncoming({'envelope': envelopeBase64});
+  ///
+  /// [queuedAt]: the server's time of a signal that waited in the 1:1 queue
+  /// (MessageQueue); it rides on the event as [CallSignalingEvent.queuedAt].
+  Future<void> injectEnvelope(String envelopeBase64, {DateTime? queuedAt}) async {
+    await _onIncoming({'envelope': envelopeBase64}, queuedAt: queuedAt);
   }
 
   /// Clear the envelope dedup cache. Called from CallService._cleanup() at

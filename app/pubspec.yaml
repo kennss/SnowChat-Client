@@ -1,7 +1,7 @@
 name: snowchat
 description: E2EE Messenger
 publish_to: 'none'
-version: 1.0.0+1014
+version: 1.0.0+1019
 
 environment:
   sdk: ^3.11.0
@@ -132,9 +132,15 @@ dependencies:
   # flutter_callkit_incoming — fork with self-managed Telecom ConnectionService
   # 실제 구현. upstream 은 PhoneAccount 등록만 하고 addNewIncomingCall + Connection
   # overrides 가 전부 stub. Samsung Knox 같은 OEM keyguard bypass 목적으로 필요.
-  # fork 위치: ../external/flutter_callkit_incoming (PR 준비 후 upstream 반영 목표).
+  # Pinned to a fork commit (SC-30, design 2026-12-06-next-app-build §3): the
+  # lock file records it, so every build — the public source included — gets
+  # exactly this commit. Changing the fork: commit and push it, then move ref.
+  # Local experiments: an uncommitted pubspec_overrides.yaml (the release
+  # scripts refuse to build with one).
   flutter_callkit_incoming:
-    path: ../external/flutter_callkit_incoming
+    git:
+      url: https://github.com/kennss/flutter_callkit_incoming.git
+      ref: a6098951884a40a9e6cbde50cc7f4aa1ad3e0a49
   # iOS PushKit은 네이티브 Swift 직접 통합 (Phase E). pub.dev에 안정 패키지 부재 — MethodChannel 패턴.
   screen_protector: ^1.5.1         # Android FLAG_SECURE + iOS 백그라운드 스냅샷 차단 (flutter_windowmanager 대체 — namespace 이슈로 폐기)
 

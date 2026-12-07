@@ -10,7 +10,13 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-11-22
-/// @lastUpdated 2026-11-22 (review fixes: the own certificate is renewed by this device's own clock —
+/// @lastUpdated 2026-12-07 (design 2026-12-07-nickname-rename-notice-alias: the name this user gives an
+///              account (PeerAliases — setAlias() / aliasOf()) comes before the certificate's in
+///              nameOf / cachedName / warmUp / resolveName and in the 1:1 title; certifiedNameOf() is the
+///              account's own; a newer certificate whose name differs from the one this device knew
+///              calls onPeerRenamed (the rename line), never for a first name or a renewal; this
+///              account's own certificate — fetched, or the stored one at warmUp — tells onOwnName the
+///              name the server keeps, so the device shows what others see). Earlier 2026-11-22 (review fixes: the own certificate is renewed by this device's own clock —
 ///              seven days after it was fetched here, not after the server's issue time — and checked
 ///              for signature and subject only (a phone whose clock is off still sends it); a fetch
 ///              that failed is not tried again before a growing wait (30 s doubling to an hour), so
@@ -28,8 +34,15 @@
 ///  - NameCertService.forgetAnnounced(): a peer may have lost this account's name — sent again
 ///  - NameCertService.certToAttach(): the certificate to put in the next message to a peer, or null
 ///  - NameCertService.markAnnounced(): the server took a message carrying the certificate
-///  - NameCertService.receive(): a certificate a peer sent — verified, newer only
-///  - NameCertService.nameOf(): the name this device knows for a peer (contact → certificate)
+///  - NameCertService.receive(): a certificate a peer sent — verified, newer only; a changed name
+///    calls onPeerRenamed
+///  - NameCertService.nameOf(): the name this device shows for a peer (alias → contact →
+///    certificate)
+///  - NameCertService.certifiedNameOf(): the peer's own name (contact → certificate), no alias
+///  - NameCertService.aliasOf() / setAlias() / cachedAlias(): the name this user gives a peer on this
+///    device
+///  - NameCertService.onPeerRenamed / onOwnName / onAliasChanged / onNameChanged: what the app
+///    does with a change
 ///  - NameCertService.warmUp() / cachedName(): the known names in memory, for a synchronous read
 ///    (an incoming call must be named before its signaling event returns)
 ///  - NameCertService.resolveName(): nameOf, else the 1:1 conversation's title (the name order of §5.6
@@ -50,6 +63,11 @@ import '../storage/daos/conversation_dao.dart';
 import '../storage/database.dart';
 import 'contact_backup.dart' show drawContactWritePeriodMs;
 import 'name_certificate.dart';
+import 'peer_alias.dart';
+
+/// The eventType of the local system line a peer's rename writes in its 1:1
+/// room (metadata: from, to — to is null when the name was removed).
+const String peerRenamedEventType = 'peer_renamed';
 
 class NameCertService {
   final ContactDao _dao;
@@ -97,9 +115,29 @@ class NameCertService {
   /// in step by [receive] and [nameOf].
   final Map<String, String> _cache = {};
 
+  /// The names this user gives accounts, by account — [cachedAlias]. Filled
+  /// by [warmUp], kept in step by [setAlias].
+  final Map<String, String> _aliases = {};
+
   /// Called when a peer's name changed on this device (the conversation
   /// list and the contact list re-read it).
   void Function(String peer)? onNameChanged;
+
+  /// A newer certificate of [peer] names [to] (null: no name any more)
+  /// where this device knew it as [from] (not empty) — the rename line.
+  /// Awaited before receive() returns, so the line comes before the message
+  /// that carried the certificate. Not called for a first name or for a
+  /// renewal with the same name.
+  Future<void> Function(String peer, String from, String? to)? onPeerRenamed;
+
+  /// This account's own certificate (signature checked) names [name] (null:
+  /// no name) — what the server keeps and others see. Called after each
+  /// fetch and once by [warmUp] with the stored certificate.
+  Future<void> Function(String? name)? onOwnName;
+
+  /// The user changed the name they give an account (the contact backup is
+  /// written soon).
+  void Function()? onAliasChanged;
 
   /// This account's certificate: the cached one while it was fetched less
   /// than [nameCertRefreshAfter] ago (this device's clock — the server's
@@ -160,6 +198,7 @@ class NameCertService {
       ));
       _failures = 0;
       _retryAtMs = 0;
+      await _tellOwnName(cert.name);
       return cert;
     } catch (e) {
       _failures++;
@@ -171,6 +210,14 @@ class NameCertService {
       _retryAtMs = _nowMs() + wait;
       debugPrint('[NameCert] own certificate not renewed: ${e.runtimeType}');
       return null;
+    }
+  }
+
+  Future<void> _tellOwnName(String? name) async {
+    try {
+      await onOwnName?.call(name);
+    } catch (e) {
+      debugPrint('[NameCert] own name not applied: ${e.runtimeType}');
     }
   }
 
@@ -258,17 +305,20 @@ class NameCertService {
       debugPrint('[NameCert] certificate refused (${e.reason.name})');
       return false;
     }
-    final changed = await _dao.transaction(() async {
+    final (changed, previous) = await _dao.transaction(() async {
       final row = await _dao.peerName(sender);
       final stored = row?.issuedAtMs;
-      if (stored != null && stored >= cert.issuedAtMs) return false;
+      if (stored != null && stored >= cert.issuedAtMs) return (false, null);
+      final contact = await _dao.row(sender);
+      // The name this device knew: the last certificate's, else the contact
+      // row's (a restored row has a name but no certificate yet).
+      final previous = stored != null ? row?.name : contact?.nickname;
       await _dao.putPeerName(PeerNameRow(
         peer: sender,
         name: cert.name,
         issuedAtMs: cert.issuedAtMs,
         announcedIssuedAtMs: row?.announcedIssuedAtMs,
       ));
-      final contact = await _dao.row(sender);
       if (contact != null) {
         await _dao.putRow(contact.copyWith(
           nickname: Value(cert.name),
@@ -276,42 +326,92 @@ class NameCertService {
           updatedAtMs: _nowMs(),
         ));
       }
-      return true;
+      return (true, previous);
     });
     if (!changed) return false;
-    final name = cert.name;
-    await nameOf(sender);
-    if (name != null && name.isNotEmpty) {
+    // The 1:1 room shows the name this device shows (an alias stays).
+    final shown = await nameOf(sender);
+    if (shown != null && shown.isNotEmpty) {
       try {
         // A 1:1 room is keyed by the peer's snowId.
         if (await _conversations.getConversation(sender) != null) {
-          await _conversations.updateTitle(sender, name);
+          await _conversations.updateTitle(sender, shown);
         }
       } catch (e) {
         debugPrint('[NameCert] conversation title not updated: ${e.runtimeType}');
+      }
+    }
+    final from = previous?.trim() ?? '';
+    final to = cert.name?.trim() ?? '';
+    if (from.isNotEmpty && from != to) {
+      try {
+        await onPeerRenamed?.call(sender, from, to.isEmpty ? null : to);
+      } catch (e) {
+        debugPrint('[NameCert] rename line not written: ${e.runtimeType}');
       }
     }
     onNameChanged?.call(sender);
     return true;
   }
 
-  /// The name this device knows for [peer]: its contact row's, else the
-  /// newest certificate's; null when none.
+  /// The name this device shows for [peer]: the one this user gives it
+  /// ([aliasOf]), else [certifiedNameOf]; null when none.
   Future<String?> nameOf(String peer) async {
-    final contact = await _dao.row(peer);
-    final fromContact = contact?.nickname;
-    final fromCert = (fromContact != null && fromContact.isNotEmpty)
-        ? null
-        : (await _dao.peerName(peer))?.name;
-    final name = (fromContact != null && fromContact.isNotEmpty)
-        ? fromContact
-        : (fromCert != null && fromCert.isNotEmpty ? fromCert : null);
-    if (name != null) _cache[peer] = name;
+    final alias = await _dao.aliasOf(peer);
+    final name = (alias != null && alias.isNotEmpty)
+        ? alias
+        : await certifiedNameOf(peer);
+    if (name != null) {
+      _cache[peer] = name;
+    } else {
+      _cache.remove(peer);
+    }
     return name;
   }
 
+  /// The peer's own name, whatever this user calls it: its contact row's,
+  /// else the newest certificate's; null when none.
+  Future<String?> certifiedNameOf(String peer) async {
+    final fromContact = (await _dao.row(peer))?.nickname;
+    if (fromContact != null && fromContact.isNotEmpty) return fromContact;
+    final fromCert = (await _dao.peerName(peer))?.name;
+    return (fromCert != null && fromCert.isNotEmpty) ? fromCert : null;
+  }
+
+  /// The name this user gives [peer] on this device, or null.
+  Future<String?> aliasOf(String peer) => _dao.aliasOf(peer);
+
+  /// Give [peer] the name [raw] on this device (normalizePeerAlias); a name
+  /// that is empty after trimming removes it. A refusal changes nothing.
+  /// Otherwise the 1:1 room's title becomes the name shown now, and the
+  /// lists re-read it (onNameChanged); the contact backup is written soon
+  /// (onAliasChanged). Returns the outcome.
+  Future<PeerAliasInput> setAlias(String peer, String raw) async {
+    final input = normalizePeerAlias(raw);
+    switch (input) {
+      case PeerAliasRefused():
+        return input;
+      case PeerAliasCleared():
+        await _dao.deleteAlias(peer);
+        _aliases.remove(peer);
+      case PeerAliasName(:final alias):
+        await _dao.putAlias(peer, alias, _nowMs());
+        _aliases[peer] = alias;
+    }
+    final shown = await nameOf(peer);
+    if (await _conversations.getConversation(peer) != null) {
+      // No name at all: the snowId stands in, as for a room nobody named.
+      await _conversations.updateTitle(peer, shown ?? peer);
+    }
+    onNameChanged?.call(peer);
+    onAliasChanged?.call();
+    return input;
+  }
+
   /// Read every known name into memory (certificates first, contact rows
-  /// over them — the order of [nameOf]). Never throws.
+  /// over them, the names this user gives over both — the order of
+  /// [nameOf]), and tell [onOwnName] the name of this account's stored
+  /// certificate. Never throws.
   Future<void> warmUp() async {
     try {
       for (final row in await _dao.allPeerNames()) {
@@ -322,14 +422,40 @@ class NameCertService {
         final name = row.nickname;
         if (name != null && name.isNotEmpty) _cache[row.snowId] = name;
       }
+      for (final row in await _dao.allAliases()) {
+        if (row.alias.isNotEmpty) {
+          _cache[row.peer] = row.alias;
+          _aliases[row.peer] = row.alias;
+        }
+      }
     } catch (e) {
       debugPrint('[NameCert] names not read: ${e.runtimeType}');
+    }
+    await _tellStoredOwnName();
+  }
+
+  /// The name in this account's stored certificate, when its signature and
+  /// subject check out (no clock: the device may be off).
+  Future<void> _tellStoredOwnName() async {
+    final keys = _trustedKeys;
+    if (keys == null || onOwnName == null) return;
+    try {
+      final cert = _parse((await _dao.syncState())?.ownNameCert);
+      if (cert == null) return;
+      cert.verifyOrigin(trustedKeys: keys, expectedSnowId: _me());
+      await _tellOwnName(cert.name);
+    } catch (e) {
+      debugPrint('[NameCert] stored own certificate not read: ${e.runtimeType}');
     }
   }
 
   /// The name of [peer] as last read on this device ([warmUp], [nameOf],
   /// [receive]), or null. Synchronous.
   String? cachedName(String peer) => _cache[peer];
+
+  /// The name this user gives [peer], as last read on this device ([warmUp],
+  /// [setAlias]), or null. Synchronous.
+  String? cachedAlias(String peer) => _aliases[peer];
 
   /// The name of [peer] for display: [nameOf], else its 1:1 conversation's
   /// title when that is not the snowId itself; null when none (the caller

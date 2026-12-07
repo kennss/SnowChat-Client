@@ -11,7 +11,9 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-03-29
-/// @lastUpdated 2026-12-01 (a 401 forces one refresh of the refused token — SC-07 / SC-45). Earlier 2026-11-30 (ClientBuildInterceptor first: every request carries X-SnowChat-Build, a 426 CLIENT_UPGRADE_REQUIRED shows the update screen — client_build.dart; once refused, requests fail at once instead of refreshing and asking again). Earlier 2026-11-22 (/auth/server-key left the auth-exempt set — the app pins the Sealed key and never calls it). Earlier 2026-11-12 (the logging interceptor printed every request and response body and header in ALL build modes — tokens included; replaced by a debug-only method/path/status trace). Earlier 2026-05-03 (Phase 11 — onTokenRefresh callback removed; pre-flight + 401 retry both go through TokenManager.ensureFresh)
+/// @lastUpdated 2026-12-06 (postWithAccessToken: a request that carries a token the caller holds — no
+///              pre-flight ensureFresh, no 401 refresh; the app reset logs out with it after the
+///              TokenManager is closed and the identity wiped — SC-61). Earlier 2026-12-01 (a 401 forces one refresh of the refused token — SC-07 / SC-45). Earlier 2026-11-30 (ClientBuildInterceptor first: every request carries X-SnowChat-Build, a 426 CLIENT_UPGRADE_REQUIRED shows the update screen — client_build.dart; once refused, requests fail at once instead of refreshing and asking again). Earlier 2026-11-22 (/auth/server-key left the auth-exempt set — the app pins the Sealed key and never calls it). Earlier 2026-11-12 (the logging interceptor printed every request and response body and header in ALL build modes — tokens included; replaced by a debug-only method/path/status trace). Earlier 2026-05-03 (Phase 11 — onTokenRefresh callback removed; pre-flight + 401 retry both go through TokenManager.ensureFresh)
 ///
 /// @functions
 ///  - ApiClient: Dio-based HTTP client class with TokenManager integration
@@ -19,6 +21,7 @@
 ///  - ApiClient.get(): GET request
 ///  - ApiClient.post(): POST request
 ///  - ApiClient.postRaw(): raw binary POST request (file upload)
+///  - ApiClient.postWithAccessToken(): POST with a token the caller holds — TokenManager left out (SC-61)
 ///  - ApiClient.put(): PUT request
 ///  - ApiClient.patch(): PATCH request
 ///  - ApiClient.delete(): DELETE request
@@ -110,6 +113,10 @@ class ApiClient {
         if (_authExemptPaths.contains(options.path)) {
           return handler.next(options);
         }
+        // SC-61: the caller set the token itself (postWithAccessToken).
+        if (options.extra[_presetAuthorizationKey] == true) {
+          return handler.next(options);
+        }
         final tm = tokenProvider?.call();
         if (tm == null) {
           // Token plumbing not wired yet — let the request go out unauthenticated;
@@ -137,6 +144,10 @@ class ApiClient {
           // refresh / challenge / verify produced 401 — let it propagate.
           return handler.next(error);
         }
+        // SC-61: a caller-held token is not refreshed — the 401 is the answer.
+        if (options.extra[_presetAuthorizationKey] == true) {
+          return handler.next(error);
+        }
         final tm = tokenProvider?.call();
         if (tm == null) {
           return handler.next(error);
@@ -158,7 +169,29 @@ class ApiClient {
     ));
   }
 
+  /// Marks a request whose Authorization the caller set (postWithAccessToken).
+  static const String _presetAuthorizationKey = 'presetAuthorization';
+
   // --- HTTP Methods ---
+
+  /// POST carrying [accessToken], a token the caller holds in memory. The
+  /// TokenManager is left out: no pre-flight refresh and no refresh on 401.
+  /// SC-61: the app reset closes the manager and wipes the identity before it
+  /// logs out with the token it kept, so nothing can log in again meanwhile.
+  Future<Response<T>> postWithAccessToken<T>(
+    String path, {
+    required String accessToken,
+    dynamic data,
+  }) {
+    return _dio.post<T>(
+      path,
+      data: data,
+      options: Options(
+        headers: {'Authorization': 'Bearer $accessToken'},
+        extra: {_presetAuthorizationKey: true},
+      ),
+    );
+  }
 
   Future<Response<T>> get<T>(
     String path, {

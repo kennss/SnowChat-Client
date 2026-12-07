@@ -5,14 +5,16 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-08-03
-/// @lastUpdated 2026-11-22 (a rename the server took drops this account's cached name
+/// @lastUpdated 2026-12-07 (the name kept on this device is the one the server answers — as stored: NFKC,
+///              inner runs of spaces as one — never what was typed; design
+///              2026-12-07-nickname-rename-notice-alias §2.2). Earlier 2026-11-22 (a rename the server took drops this account's cached name
 ///              certificate — NameCertService.invalidateOwn — so the next message to each peer
 ///              carries the new name; the server sends no profile_updated any more)
 ///
 /// @functions
 ///  - ProfileEditScreen: nickname edit form
 ///  - _ProfileEditScreenState._save(): validate + PUT /users/profile + drop the own name
-///    certificate + persist locally + pop
+///    certificate + keep the name the server answered + pop
 ///  - _ProfileEditScreenState._load(): pre-fill the field with the current nickname
 
 import 'package:dio/dio.dart';
@@ -77,7 +79,7 @@ class _ProfileEditScreenState extends ConsumerState<ProfileEditScreen> {
       _error = null;
     });
     try {
-      await ref.read(apiClientProvider).put(
+      final res = await ref.read(apiClientProvider).put(
         ApiEndpoints.userProfile,
         data: {'displayName': name},
       );
@@ -85,12 +87,19 @@ class _ProfileEditScreenState extends ConsumerState<ProfileEditScreen> {
       // fetches a new one, and each peer gets it with its next message
       // (design 2026-11-22 §5.6 — the server tells no one).
       await ref.read(nameCertServiceProvider).invalidateOwn();
-      // Persist locally so the Settings header / PIN screen reflect it offline.
-      await ref.read(secureStorageProvider).storeDisplayName(name);
-      // Push into the reactive display-name state so the Settings header (and
-      // anything else watching it) updates immediately on pop instead of only
-      // after the next rebuild.
-      ref.read(currentDisplayNameProvider.notifier).state = name;
+      // Keep the name as the server stored it — what others see — so the
+      // Settings header / PIN screen show it offline. An answer without it
+      // keeps nothing here: the next own name certificate sets it
+      // (NameCertService.onOwnName).
+      final data = res.data;
+      final stored = data is Map ? data['displayName'] : null;
+      if (stored is String && stored.isNotEmpty) {
+        await ref.read(secureStorageProvider).storeDisplayName(stored);
+        // Push into the reactive display-name state so the Settings header
+        // (and anything else watching it) updates immediately on pop instead
+        // of only after the next rebuild.
+        ref.read(currentDisplayNameProvider.notifier).state = stored;
+      }
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('Profile updated')),

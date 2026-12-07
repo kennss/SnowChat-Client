@@ -3,7 +3,9 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-03-29
-/// @lastUpdated 2026-11-22 (a 1:1 row's name comes from resolvePeerName — the friend list, the
+/// @lastUpdated 2026-12-07 (a 1:1 row shows the trust shield after the name — green verified, grey not verified,
+///              red a refused key; a tap on it opens the safety number, the row still opens the chat —
+///              design 2026-12-07-peer-trust-shield). Earlier 2026-11-22 (a 1:1 row's name comes from resolvePeerName — the friend list, the
 ///              chat's name, a name certificate, the short snowId; never the server). Earlier
 ///              2026-11-22 (no presence: the online dot and "last seen" are gone — the server keeps
 ///              and sends no presence). Earlier 2026-04-26 (header English translation; previous: 2026-03-30)
@@ -17,6 +19,7 @@ import '../../../app/providers.dart';
 import '../../../shared/constants/colors.dart';
 import '../../../shared/constants/sizes.dart';
 import '../../../shared/widgets/snow_avatar.dart';
+import '../../security/peer_trust.dart';
 import '../models/conversation.dart';
 import '../utils/sender_name_resolver.dart';
 
@@ -104,6 +107,9 @@ class ConversationTile extends ConsumerWidget {
                           overflow: TextOverflow.ellipsis,
                         ),
                       ),
+                      if (conversation.type == ConversationType.direct &&
+                          otherSnowId.isNotEmpty)
+                        TrustShield(peer: otherSnowId, name: title),
                       if (conversation.lastMessageTime != null)
                         Text(
                           _formatTime(conversation.lastMessageTime!),

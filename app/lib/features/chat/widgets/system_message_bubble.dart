@@ -4,7 +4,11 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-03-31
-/// @lastUpdated 2026-11-27 (wallet removed: no transfer_completed bubble, no explorer link).
+/// @lastUpdated 2026-12-07 (_PeerRenamedLine: a 1:1 peer's rename — "<from> changed their name to <to>", the
+///              name this user gives the peer first when there is one, "Same account — SnowChat ID
+///              unchanged" under it; a tap opens the safety number — design
+///              2026-12-07-nickname-rename-notice-alias §3).
+///              Earlier 2026-11-27 (wallet removed: no transfer_completed bubble, no explorer link).
 ///              Earlier 2026-11-21 (no safety_number_changed bubble — nothing writes that event since the legacy TOFU policy is gone). Earlier 2026-11-20 (group protocol v2: a line that carries a group event is worded here
 ///              with the names the user knows the accounts by — _Gv2EventLine; a v2 message
 ///              whose key has not come says that it may still arrive).
@@ -22,13 +26,16 @@
 /// @functions
 ///  - SystemMessageBubble: StatelessWidget rendering WhatsApp-style system messages
 ///  - _buildDecryptionFailedBubble(): decryption-failed placeholder UI (lock icon + guidance copy)
+///  - _PeerRenamedLine: a 1:1 peer changed or removed its name
 ///  - _Gv2EventLine: a change of a group protocol v2 group, worded with local names
 ///  - _MissedCallBubble: missed call — 5-min countdown + red call_missed icon (StatefulWidget)
 
 import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import '../../../app/providers.dart' show currentSnowIdProvider;
+import 'package:go_router/go_router.dart';
+import '../../../app/providers.dart' show currentSnowIdProvider, nameCertServiceProvider;
+import '../../../core/contacts/name_cert_service.dart' show peerRenamedEventType;
 import '../../../core/group_v2/gv2_events.dart' show gv2EventText;
 import '../../group/providers/group_detail_provider.dart';
 import '../../group/providers/gv2_group_provider.dart';
@@ -86,6 +93,9 @@ class SystemMessageBubble extends StatelessWidget {
     // nickname or id).
     if (metadata['gv2Event'] is String) {
       return _Gv2EventLine(message: message, metadata: metadata);
+    }
+    if (eventType == peerRenamedEventType && metadata['from'] is String) {
+      return _PeerRenamedLine(message: message, metadata: metadata);
     }
 
     return _plainLine(message.plaintext);
@@ -279,6 +289,69 @@ class _MissedCallBubbleState extends State<_MissedCallBubble> {
                 ),
               ),
             ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// The line a 1:1 peer's rename wrote in its room (design
+/// 2026-12-07-nickname-rename-notice-alias §3). The row holds {from, to}; the
+/// name this user gives the peer goes first when there is one. Says that the
+/// account is the same (the certificate names the same snowId) — not that the
+/// safety number is: a tap opens it, to check.
+class _PeerRenamedLine extends ConsumerWidget {
+  final Message message;
+  final Map<String, dynamic> metadata;
+
+  const _PeerRenamedLine({required this.message, required this.metadata});
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final peer = message.conversationId;
+    final from = metadata['from'] as String;
+    final to = metadata['to'];
+    final alias = ref.read(nameCertServiceProvider).cachedAlias(peer);
+    final who = alias == null ? from : '$alias ($from)';
+    final text = to is String && to.isNotEmpty
+        ? '$who changed their name to $to'
+        : '$who removed their name';
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 24),
+      child: Center(
+        child: InkWell(
+          borderRadius: BorderRadius.circular(8),
+          onTap: () => context.push(
+              '/safety/$peer?name=${Uri.encodeQueryComponent(alias ?? (to is String && to.isNotEmpty ? to : from))}'),
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+            decoration: BoxDecoration(
+              color: SnowColors.surface.withValues(alpha: 0.5),
+              borderRadius: BorderRadius.circular(8),
+            ),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  text,
+                  style: const TextStyle(
+                    color: SnowColors.textTertiary,
+                    fontSize: 12,
+                  ),
+                  textAlign: TextAlign.center,
+                ),
+                const SizedBox(height: 2),
+                const Text(
+                  'Same account — SnowChat ID unchanged',
+                  style: TextStyle(
+                    color: SnowColors.textTertiary,
+                    fontSize: 11,
+                  ),
+                  textAlign: TextAlign.center,
+                ),
+              ],
+            ),
           ),
         ),
       ),

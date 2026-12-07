@@ -14106,6 +14106,285 @@ class PeerNamesCompanion extends UpdateCompanion<PeerNameRow> {
   }
 }
 
+class $PeerAliasesTable extends PeerAliases
+    with TableInfo<$PeerAliasesTable, PeerAliasRow> {
+  @override
+  final GeneratedDatabase attachedDatabase;
+  final String? _alias;
+  $PeerAliasesTable(this.attachedDatabase, [this._alias]);
+  static const VerificationMeta _peerMeta = const VerificationMeta('peer');
+  @override
+  late final GeneratedColumn<String> peer = GeneratedColumn<String>(
+    'peer',
+    aliasedName,
+    false,
+    additionalChecks: GeneratedColumn.checkTextLength(
+      minTextLength: 36,
+      maxTextLength: 36,
+    ),
+    type: DriftSqlType.string,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _aliasMeta = const VerificationMeta('alias');
+  @override
+  late final GeneratedColumn<String> alias = GeneratedColumn<String>(
+    'alias',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _updatedAtMsMeta = const VerificationMeta(
+    'updatedAtMs',
+  );
+  @override
+  late final GeneratedColumn<int> updatedAtMs = GeneratedColumn<int>(
+    'updated_at_ms',
+    aliasedName,
+    false,
+    type: DriftSqlType.int,
+    requiredDuringInsert: true,
+  );
+  @override
+  List<GeneratedColumn> get $columns => [peer, alias, updatedAtMs];
+  @override
+  String get aliasedName => _alias ?? actualTableName;
+  @override
+  String get actualTableName => $name;
+  static const String $name = 'peer_aliases';
+  @override
+  VerificationContext validateIntegrity(
+    Insertable<PeerAliasRow> instance, {
+    bool isInserting = false,
+  }) {
+    final context = VerificationContext();
+    final data = instance.toColumns(true);
+    if (data.containsKey('peer')) {
+      context.handle(
+        _peerMeta,
+        peer.isAcceptableOrUnknown(data['peer']!, _peerMeta),
+      );
+    } else if (isInserting) {
+      context.missing(_peerMeta);
+    }
+    if (data.containsKey('alias')) {
+      context.handle(
+        _aliasMeta,
+        alias.isAcceptableOrUnknown(data['alias']!, _aliasMeta),
+      );
+    } else if (isInserting) {
+      context.missing(_aliasMeta);
+    }
+    if (data.containsKey('updated_at_ms')) {
+      context.handle(
+        _updatedAtMsMeta,
+        updatedAtMs.isAcceptableOrUnknown(
+          data['updated_at_ms']!,
+          _updatedAtMsMeta,
+        ),
+      );
+    } else if (isInserting) {
+      context.missing(_updatedAtMsMeta);
+    }
+    return context;
+  }
+
+  @override
+  Set<GeneratedColumn> get $primaryKey => {peer};
+  @override
+  PeerAliasRow map(Map<String, dynamic> data, {String? tablePrefix}) {
+    final effectivePrefix = tablePrefix != null ? '$tablePrefix.' : '';
+    return PeerAliasRow(
+      peer: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}peer'],
+      )!,
+      alias: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}alias'],
+      )!,
+      updatedAtMs: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}updated_at_ms'],
+      )!,
+    );
+  }
+
+  @override
+  $PeerAliasesTable createAlias(String alias) {
+    return $PeerAliasesTable(attachedDatabase, alias);
+  }
+}
+
+class PeerAliasRow extends DataClass implements Insertable<PeerAliasRow> {
+  /// The account ("snow" + 32 hex). Not tied to a contact row: the name is
+  /// this user's note on the account (its key), kept when the account leaves
+  /// the list or is blocked.
+  final String peer;
+
+  /// The name, already normalized (core/contacts/peer_alias.dart). Never
+  /// empty: removing the name removes the row.
+  final String alias;
+
+  /// When the user set it (local clock, ms).
+  final int updatedAtMs;
+  const PeerAliasRow({
+    required this.peer,
+    required this.alias,
+    required this.updatedAtMs,
+  });
+  @override
+  Map<String, Expression> toColumns(bool nullToAbsent) {
+    final map = <String, Expression>{};
+    map['peer'] = Variable<String>(peer);
+    map['alias'] = Variable<String>(alias);
+    map['updated_at_ms'] = Variable<int>(updatedAtMs);
+    return map;
+  }
+
+  PeerAliasesCompanion toCompanion(bool nullToAbsent) {
+    return PeerAliasesCompanion(
+      peer: Value(peer),
+      alias: Value(alias),
+      updatedAtMs: Value(updatedAtMs),
+    );
+  }
+
+  factory PeerAliasRow.fromJson(
+    Map<String, dynamic> json, {
+    ValueSerializer? serializer,
+  }) {
+    serializer ??= driftRuntimeOptions.defaultSerializer;
+    return PeerAliasRow(
+      peer: serializer.fromJson<String>(json['peer']),
+      alias: serializer.fromJson<String>(json['alias']),
+      updatedAtMs: serializer.fromJson<int>(json['updatedAtMs']),
+    );
+  }
+  @override
+  Map<String, dynamic> toJson({ValueSerializer? serializer}) {
+    serializer ??= driftRuntimeOptions.defaultSerializer;
+    return <String, dynamic>{
+      'peer': serializer.toJson<String>(peer),
+      'alias': serializer.toJson<String>(alias),
+      'updatedAtMs': serializer.toJson<int>(updatedAtMs),
+    };
+  }
+
+  PeerAliasRow copyWith({String? peer, String? alias, int? updatedAtMs}) =>
+      PeerAliasRow(
+        peer: peer ?? this.peer,
+        alias: alias ?? this.alias,
+        updatedAtMs: updatedAtMs ?? this.updatedAtMs,
+      );
+  PeerAliasRow copyWithCompanion(PeerAliasesCompanion data) {
+    return PeerAliasRow(
+      peer: data.peer.present ? data.peer.value : this.peer,
+      alias: data.alias.present ? data.alias.value : this.alias,
+      updatedAtMs: data.updatedAtMs.present
+          ? data.updatedAtMs.value
+          : this.updatedAtMs,
+    );
+  }
+
+  @override
+  String toString() {
+    return (StringBuffer('PeerAliasRow(')
+          ..write('peer: $peer, ')
+          ..write('alias: $alias, ')
+          ..write('updatedAtMs: $updatedAtMs')
+          ..write(')'))
+        .toString();
+  }
+
+  @override
+  int get hashCode => Object.hash(peer, alias, updatedAtMs);
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      (other is PeerAliasRow &&
+          other.peer == this.peer &&
+          other.alias == this.alias &&
+          other.updatedAtMs == this.updatedAtMs);
+}
+
+class PeerAliasesCompanion extends UpdateCompanion<PeerAliasRow> {
+  final Value<String> peer;
+  final Value<String> alias;
+  final Value<int> updatedAtMs;
+  final Value<int> rowid;
+  const PeerAliasesCompanion({
+    this.peer = const Value.absent(),
+    this.alias = const Value.absent(),
+    this.updatedAtMs = const Value.absent(),
+    this.rowid = const Value.absent(),
+  });
+  PeerAliasesCompanion.insert({
+    required String peer,
+    required String alias,
+    required int updatedAtMs,
+    this.rowid = const Value.absent(),
+  }) : peer = Value(peer),
+       alias = Value(alias),
+       updatedAtMs = Value(updatedAtMs);
+  static Insertable<PeerAliasRow> custom({
+    Expression<String>? peer,
+    Expression<String>? alias,
+    Expression<int>? updatedAtMs,
+    Expression<int>? rowid,
+  }) {
+    return RawValuesInsertable({
+      if (peer != null) 'peer': peer,
+      if (alias != null) 'alias': alias,
+      if (updatedAtMs != null) 'updated_at_ms': updatedAtMs,
+      if (rowid != null) 'rowid': rowid,
+    });
+  }
+
+  PeerAliasesCompanion copyWith({
+    Value<String>? peer,
+    Value<String>? alias,
+    Value<int>? updatedAtMs,
+    Value<int>? rowid,
+  }) {
+    return PeerAliasesCompanion(
+      peer: peer ?? this.peer,
+      alias: alias ?? this.alias,
+      updatedAtMs: updatedAtMs ?? this.updatedAtMs,
+      rowid: rowid ?? this.rowid,
+    );
+  }
+
+  @override
+  Map<String, Expression> toColumns(bool nullToAbsent) {
+    final map = <String, Expression>{};
+    if (peer.present) {
+      map['peer'] = Variable<String>(peer.value);
+    }
+    if (alias.present) {
+      map['alias'] = Variable<String>(alias.value);
+    }
+    if (updatedAtMs.present) {
+      map['updated_at_ms'] = Variable<int>(updatedAtMs.value);
+    }
+    if (rowid.present) {
+      map['rowid'] = Variable<int>(rowid.value);
+    }
+    return map;
+  }
+
+  @override
+  String toString() {
+    return (StringBuffer('PeerAliasesCompanion(')
+          ..write('peer: $peer, ')
+          ..write('alias: $alias, ')
+          ..write('updatedAtMs: $updatedAtMs, ')
+          ..write('rowid: $rowid')
+          ..write(')'))
+        .toString();
+  }
+}
+
 class $ContactSyncStatesTable extends ContactSyncStates
     with TableInfo<$ContactSyncStatesTable, ContactSyncStateRow> {
   @override
@@ -14932,6 +15211,7 @@ abstract class _$SnowDatabase extends GeneratedDatabase {
   );
   late final $ContactListTable contactList = $ContactListTable(this);
   late final $PeerNamesTable peerNames = $PeerNamesTable(this);
+  late final $PeerAliasesTable peerAliases = $PeerAliasesTable(this);
   late final $ContactSyncStatesTable contactSyncStates =
       $ContactSyncStatesTable(this);
   late final Index idxMessagesPeerClient = Index(
@@ -15005,6 +15285,7 @@ abstract class _$SnowDatabase extends GeneratedDatabase {
     directOutboxJobs,
     contactList,
     peerNames,
+    peerAliases,
     contactSyncStates,
     idxMessagesPeerClient,
     idxGv2MembersSnow,
@@ -21845,6 +22126,170 @@ typedef $$PeerNamesTableProcessedTableManager =
       PeerNameRow,
       PrefetchHooks Function()
     >;
+typedef $$PeerAliasesTableCreateCompanionBuilder =
+    PeerAliasesCompanion Function({
+      required String peer,
+      required String alias,
+      required int updatedAtMs,
+      Value<int> rowid,
+    });
+typedef $$PeerAliasesTableUpdateCompanionBuilder =
+    PeerAliasesCompanion Function({
+      Value<String> peer,
+      Value<String> alias,
+      Value<int> updatedAtMs,
+      Value<int> rowid,
+    });
+
+class $$PeerAliasesTableFilterComposer
+    extends Composer<_$SnowDatabase, $PeerAliasesTable> {
+  $$PeerAliasesTableFilterComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  ColumnFilters<String> get peer => $composableBuilder(
+    column: $table.peer,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get alias => $composableBuilder(
+    column: $table.alias,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<int> get updatedAtMs => $composableBuilder(
+    column: $table.updatedAtMs,
+    builder: (column) => ColumnFilters(column),
+  );
+}
+
+class $$PeerAliasesTableOrderingComposer
+    extends Composer<_$SnowDatabase, $PeerAliasesTable> {
+  $$PeerAliasesTableOrderingComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  ColumnOrderings<String> get peer => $composableBuilder(
+    column: $table.peer,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get alias => $composableBuilder(
+    column: $table.alias,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<int> get updatedAtMs => $composableBuilder(
+    column: $table.updatedAtMs,
+    builder: (column) => ColumnOrderings(column),
+  );
+}
+
+class $$PeerAliasesTableAnnotationComposer
+    extends Composer<_$SnowDatabase, $PeerAliasesTable> {
+  $$PeerAliasesTableAnnotationComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  GeneratedColumn<String> get peer =>
+      $composableBuilder(column: $table.peer, builder: (column) => column);
+
+  GeneratedColumn<String> get alias =>
+      $composableBuilder(column: $table.alias, builder: (column) => column);
+
+  GeneratedColumn<int> get updatedAtMs => $composableBuilder(
+    column: $table.updatedAtMs,
+    builder: (column) => column,
+  );
+}
+
+class $$PeerAliasesTableTableManager
+    extends
+        RootTableManager<
+          _$SnowDatabase,
+          $PeerAliasesTable,
+          PeerAliasRow,
+          $$PeerAliasesTableFilterComposer,
+          $$PeerAliasesTableOrderingComposer,
+          $$PeerAliasesTableAnnotationComposer,
+          $$PeerAliasesTableCreateCompanionBuilder,
+          $$PeerAliasesTableUpdateCompanionBuilder,
+          (
+            PeerAliasRow,
+            BaseReferences<_$SnowDatabase, $PeerAliasesTable, PeerAliasRow>,
+          ),
+          PeerAliasRow,
+          PrefetchHooks Function()
+        > {
+  $$PeerAliasesTableTableManager(_$SnowDatabase db, $PeerAliasesTable table)
+    : super(
+        TableManagerState(
+          db: db,
+          table: table,
+          createFilteringComposer: () =>
+              $$PeerAliasesTableFilterComposer($db: db, $table: table),
+          createOrderingComposer: () =>
+              $$PeerAliasesTableOrderingComposer($db: db, $table: table),
+          createComputedFieldComposer: () =>
+              $$PeerAliasesTableAnnotationComposer($db: db, $table: table),
+          updateCompanionCallback:
+              ({
+                Value<String> peer = const Value.absent(),
+                Value<String> alias = const Value.absent(),
+                Value<int> updatedAtMs = const Value.absent(),
+                Value<int> rowid = const Value.absent(),
+              }) => PeerAliasesCompanion(
+                peer: peer,
+                alias: alias,
+                updatedAtMs: updatedAtMs,
+                rowid: rowid,
+              ),
+          createCompanionCallback:
+              ({
+                required String peer,
+                required String alias,
+                required int updatedAtMs,
+                Value<int> rowid = const Value.absent(),
+              }) => PeerAliasesCompanion.insert(
+                peer: peer,
+                alias: alias,
+                updatedAtMs: updatedAtMs,
+                rowid: rowid,
+              ),
+          withReferenceMapper: (p0) => p0
+              .map((e) => (e.readTable(table), BaseReferences(db, table, e)))
+              .toList(),
+          prefetchHooksCallback: null,
+        ),
+      );
+}
+
+typedef $$PeerAliasesTableProcessedTableManager =
+    ProcessedTableManager<
+      _$SnowDatabase,
+      $PeerAliasesTable,
+      PeerAliasRow,
+      $$PeerAliasesTableFilterComposer,
+      $$PeerAliasesTableOrderingComposer,
+      $$PeerAliasesTableAnnotationComposer,
+      $$PeerAliasesTableCreateCompanionBuilder,
+      $$PeerAliasesTableUpdateCompanionBuilder,
+      (
+        PeerAliasRow,
+        BaseReferences<_$SnowDatabase, $PeerAliasesTable, PeerAliasRow>,
+      ),
+      PeerAliasRow,
+      PrefetchHooks Function()
+    >;
 typedef $$ContactSyncStatesTableCreateCompanionBuilder =
     ContactSyncStatesCompanion Function({
       Value<int> slot,
@@ -22255,6 +22700,8 @@ class $SnowDatabaseManager {
       $$ContactListTableTableManager(_db, _db.contactList);
   $$PeerNamesTableTableManager get peerNames =>
       $$PeerNamesTableTableManager(_db, _db.peerNames);
+  $$PeerAliasesTableTableManager get peerAliases =>
+      $$PeerAliasesTableTableManager(_db, _db.peerAliases);
   $$ContactSyncStatesTableTableManager get contactSyncStates =>
       $$ContactSyncStatesTableTableManager(_db, _db.contactSyncStates);
 }

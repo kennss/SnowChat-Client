@@ -3,7 +3,14 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-03-29
-/// @lastUpdated 2026-12-01 (SC-37: setProfile tells the app lock a passcode is set — no
+/// @lastUpdated 2026-12-07 (setProfile keeps the name the server answers for PUT /users/profile — as stored,
+///              not as typed; a name claimed at registration is set from this account's own name
+///              certificate — NameCertService.onOwnName; design 2026-12-07-nickname-rename-notice-alias
+///              §2.2). Earlier 2026-12-06 (SC-60: _joinPendingInvite is gone — it read a 'pending_invite_code' key no
+///              code writes, posted to a path the server does not have (/invite/<code>/join, the route
+///              is /channels/invite/<code>/join) and logged the code; an invite link that arrives
+///              before onboarding waits in the navigation queue and opens the invite preview after it).
+///              Earlier 2026-12-01 (SC-37: setProfile tells the app lock a passcode is set — no
 ///              isLockedProvider). Earlier 2026-11-27 (wallet removed: sign-up, restore and register derive and register no
 ///              wallet — _deriveAndRegisterWallet / _deriveWalletLocally are gone). Earlier 2026-11-23 (no display name in a log line). Earlier 2026-11-22 (no account or conversation id in a log line — logRef). Earlier 2026-11-22 (setProfile: a nickname the server took drops this account's cached
 ///              name certificate — NameCertService.invalidateOwn). Earlier 2026-11-22 (friend graph off the server: sign-up never overwrites an identity on this
@@ -126,11 +133,18 @@ class OnboardingNotifier extends StateNotifier<OnboardingState> {
       final token = _ref.read(authTokenProvider);
       if (token != null) {
         final apiClient = _ref.read(apiClientProvider);
-        await apiClient.put('/users/profile', data: {
+        final res = await apiClient.put('/users/profile', data: {
           'displayName': nickname,
         });
         // A certificate cached under the old name is not carried any more.
         await _ref.read(nameCertServiceProvider).invalidateOwn();
+        // The name as the server stored it is the one this device shows.
+        final data = res.data;
+        final stored = data is Map ? data['displayName'] : null;
+        if (stored is String && stored.isNotEmpty && stored != nickname) {
+          await secureStorage.storeDisplayName(stored);
+          _ref.read(currentDisplayNameProvider.notifier).state = stored;
+        }
       }
     } catch (e) {
       debugPrint('[Onboarding] Server profile update failed: $e');
@@ -500,25 +514,6 @@ class OnboardingNotifier extends StateNotifier<OnboardingState> {
     _ref.read(currentSnowIdProvider.notifier).state = snowId;
     _ref.read(isOnboardedProvider.notifier).state = true;
     state = state.copyWith(step: OnboardingStep.complete);
-
-    // Auto-join pending invite channel (if user came via invite link)
-    _joinPendingInvite();
-  }
-
-  /// Join channel from pending invite code saved during deep link.
-  Future<void> _joinPendingInvite() async {
-    try {
-      final secureStorage = _ref.read(secureStorageProvider);
-      final code = await secureStorage.read('pending_invite_code');
-      if (code == null || code.isEmpty) return;
-
-      final apiClient = _ref.read(apiClientProvider);
-      await apiClient.post('/invite/$code/join');
-      await secureStorage.delete('pending_invite_code');
-      debugPrint('[Onboarding] Auto-joined channel via invite: $code');
-    } catch (e) {
-      debugPrint('[Onboarding] Auto-join failed: $e');
-    }
   }
 
   /// Upload initial E2EE pre-key bundle with retry logic.

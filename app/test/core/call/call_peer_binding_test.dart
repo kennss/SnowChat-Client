@@ -12,7 +12,8 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-12-01
-/// @lastUpdated 2026-12-01
+/// @lastUpdated 2026-12-06 (an unbound call_end that waited in the 1:1 queue carries its server time
+///              to UnboundCallEnd.queuedAt — the time the missed-call row shows; §3.5-1)
 ///
 /// @functions
 ///  - _Signaling: records sealed signaling, retry receipts and envelope-cache clears; pushes events
@@ -187,6 +188,7 @@ void main() {
     bool restart = false,
     String? reason,
     String tag = 'remote',
+    DateTime? queuedAt,
   }) {
     final sdp = _sdp(tag);
     return CallSignalingEvent(
@@ -202,6 +204,7 @@ void main() {
         'reason': ?reason,
       },
       timestamp: DateTime.now().toIso8601String(),
+      queuedAt: queuedAt,
     );
   }
 
@@ -415,6 +418,20 @@ void main() {
         async.flushMicrotasks();
         expect(unbound.single.windowIds, isEmpty);
         expect(unbound.single.missedCall, isTrue);
+        expect(unbound.single.queuedAt, isNull, reason: 'a live call_end');
+      });
+    });
+
+    test('a queued call_end (e.g. after a wait before the first unlock) carries the '
+        "server's time to the missed-call row", () {
+      fakeAsync((async) {
+        service();
+        final queued = DateTime.utc(2026, 12, 6, 13, 40, 5);
+        signaling.push(signal('call_end', _friend, reason: 'timeout', queuedAt: queued));
+        async.flushMicrotasks();
+        expect(unbound.single.windowIds, isEmpty);
+        expect(unbound.single.missedCall, isTrue);
+        expect(unbound.single.queuedAt, queued);
       });
     });
 

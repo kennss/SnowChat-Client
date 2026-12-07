@@ -2,17 +2,19 @@
 /// @description Inline chat-screen banner shown after an identity binding of
 ///              the peer was rejected or missing (latched by the identity-
 ///              change handler in IdentityVerificationDao) and until the user
-///              verifies again. Always critical (red): someone may be trying
-///              to impersonate the contact.
+///              reads the explanation on the safety number screen ("I
+///              understand"). Always critical (red): someone may be trying to
+///              impersonate the contact.
 ///
 ///              Actions:
-///                - Verify  → /safety/:peerSnowId
+///                - Verify  → /safety/:peerSnowId (the explanation first)
 ///                - Dismiss → in-memory dismissal for this screen instance
-///                            (the latch stays until the user marks verified)
+///                            (the latch stays until the user acknowledges it)
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-04-18
-/// @lastUpdated 2026-11-21 (one meaning left — a rejected or missing identity binding: no amber "safety number changed" variant, which only the removed legacy TOFU policy produced)
+/// @lastUpdated 2026-12-07 (comment: the warning goes when the user acknowledges it on the safety number screen, not
+///              when they mark verified — design 2026-12-07-peer-trust-shield). Earlier 2026-11-21 (one meaning left — a rejected or missing identity binding: no amber "safety number changed" variant, which only the removed legacy TOFU policy produced)
 ///
 /// @functions
 ///  - IdentityChangeBanner: identity-rejection chat banner widget

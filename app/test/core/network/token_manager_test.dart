@@ -6,7 +6,8 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-05-03
-/// @lastUpdated 2026-12-01 (a refused token forces one refresh — SC-45). Earlier 2026-11-29 (A-10: RefreshFn takes the attemptId; new group — the retries of one
+/// @lastUpdated 2026-12-06 (SC-61: close() — no refresh, no expiredHard, no login stored, a refresh in
+///              flight dropped, clear() still wipes). Earlier 2026-12-01 (a refused token forces one refresh — SC-45). Earlier 2026-11-29 (A-10: RefreshFn takes the attemptId; new group — the retries of one
 ///              refresh carry the same attemptId, the next refresh a new one, always 32 hex chars)
 ///
 /// @functions
@@ -14,6 +15,7 @@
 ///  - _makeJwt(): build a synthetic JWT with the given exp seconds
 ///  - test groups: mutex, sequential, retry/backoff, expiredHard, hydrate
 
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/services.dart';
@@ -331,6 +333,102 @@ void main() {
       expect(await storage.read('auth_tokens_v2'), isNull);
       expect(events.where((e) => e.type == TokenEventType.logout).length, 1);
       tm.dispose();
+    });
+  });
+
+  group('SC-61: a closed manager refreshes, logs in and loads nothing', () {
+    test('a refused token after close: no refresh, no expiredHard', () async {
+      final storage = _MemoryStorage();
+      var refreshCount = 0;
+      final tm = TokenManager(
+        storage: storage,
+        refreshFn: (_, _) async {
+          refreshCount++;
+          return _makeSnapshot(version: 2);
+        },
+      );
+      final events = <TokenEvent>[];
+      tm.events.listen(events.add);
+      await tm.setFromLogin(_makeSnapshot(expInSeconds: 3600, version: 1));
+      final held = tm.snapshot!;
+      tm.close();
+      expect(tm.isClosed, isTrue);
+      await expectLater(
+          tm.ensureFresh(reason: 'on-401', rejectedAccess: held.access),
+          throwsA(isA<TokenManagerClosed>()));
+      await expectLater(tm.ensureFresh(reason: 'pre-flight'),
+          throwsA(isA<TokenManagerClosed>()));
+      await Future<void>.delayed(Duration.zero);
+      expect(refreshCount, 0);
+      expect(events.where((e) => e.type == TokenEventType.expiredHard), isEmpty);
+      tm.dispose();
+    });
+
+    test('a login after close is refused and stores nothing', () async {
+      final storage = _MemoryStorage();
+      final tm = TokenManager(
+        storage: storage,
+        refreshFn: (_, _) async => throw StateError('should not be called'),
+      );
+      final events = <TokenEvent>[];
+      tm.events.listen(events.add);
+      tm.close();
+      await expectLater(tm.setFromLogin(_makeSnapshot(version: 1)),
+          throwsA(isA<TokenManagerClosed>()));
+      await Future<void>.delayed(Duration.zero);
+      expect(tm.snapshot, isNull);
+      expect(await storage.read('auth_tokens_v2'), isNull);
+      expect(events.where((e) => e.type == TokenEventType.login), isEmpty);
+      tm.dispose();
+    });
+
+    test('a refresh in flight when the manager closes is dropped, not stored', () async {
+      final storage = _MemoryStorage();
+      final release = Completer<void>();
+      final tm = TokenManager(
+        storage: storage,
+        refreshFn: (_, _) async {
+          await release.future;
+          return _makeSnapshot(expInSeconds: 3600, version: 2);
+        },
+      );
+      final events = <TokenEvent>[];
+      tm.events.listen(events.add);
+      // Inside the 5 min threshold: ensureFresh refreshes.
+      await tm.setFromLogin(_makeSnapshot(expInSeconds: 60, version: 1));
+      final inflight = tm.ensureFresh(reason: 'pre-flight');
+      tm.close();
+      await tm.clear();
+      release.complete();
+      await expectLater(inflight, throwsA(isA<TokenManagerClosed>()));
+      await Future<void>.delayed(Duration.zero);
+      expect(tm.snapshot, isNull);
+      expect(await storage.read('auth_tokens_v2'), isNull,
+          reason: 'the rotated pair never reaches the store');
+      expect(events.where((e) => e.type == TokenEventType.refreshed), isEmpty);
+      expect(events.where((e) => e.type == TokenEventType.expiredHard), isEmpty);
+      tm.dispose();
+    });
+
+    test('hydrate after close loads nothing; clear() still wipes', () async {
+      final storage = _MemoryStorage();
+      final tm = TokenManager(
+        storage: storage,
+        refreshFn: (_, _) async => throw StateError('should not be called'),
+      );
+      await tm.setFromLogin(_makeSnapshot(version: 1));
+      final other = TokenManager(
+        storage: storage,
+        refreshFn: (_, _) async => throw StateError('should not be called'),
+      );
+      other.close();
+      await other.hydrateFromStorage();
+      expect(other.snapshot, isNull);
+      tm.close();
+      await tm.clear();
+      expect(await storage.read('auth_tokens_v2'), isNull);
+      tm.dispose();
+      other.dispose();
     });
   });
 

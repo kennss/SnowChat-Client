@@ -8,7 +8,9 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-03-29
-/// @lastUpdated 2026-11-22 (blockContact: its queued notices and messages leave the outbox, the
+/// @lastUpdated 2026-12-07 (Contact.displayName is the name this user gives the account when there is one —
+///              ContactEntry.shownName — and Contact.certifiedName the account's own; design
+///              2026-12-07-nickname-rename-notice-alias §4). Earlier 2026-11-22 (blockContact: its queued notices and messages leave the outbox, the
 ///              block list takes the account — what it sends is refused from then on — and only then
 ///              does its row go, so an in-flight notice cannot bring the row back; canBlock() / blockLimitText — the 5,000-account cap). Earlier 2026-11-22 (Contact.isUnavailable — sends the server refused again and again as
 ///              not existing; nameTakenBy also looks at the 1:1 chats' names). Earlier 2026-11-22
@@ -55,8 +57,14 @@ const String blockLimitText =
 class Contact {
   final String snowChatId;
 
-  /// The name from the account's name certificate (or the lookup), or null.
+  /// The name shown: the one this user gives the account on this device,
+  /// else the one from its name certificate (or the lookup); null when
+  /// neither is known.
   final String? displayName;
+
+  /// The account's own name (its name certificate, or the lookup), whatever
+  /// this user calls it; null when not known.
+  final String? certifiedName;
 
   /// friend / request sent / request received; null for a blocked account.
   final ContactLabel? label;
@@ -73,6 +81,7 @@ class Contact {
   const Contact({
     required this.snowChatId,
     this.displayName,
+    this.certifiedName,
     this.label,
     this.isBlocked = false,
     this.isUnavailable = false,
@@ -81,7 +90,8 @@ class Contact {
 
   factory Contact.fromEntry(ContactEntry e) => Contact(
         snowChatId: e.snowId,
-        displayName: e.nickname,
+        displayName: e.shownName,
+        certifiedName: e.nickname,
         label: e.label,
         isUnavailable: e.isUnavailable,
         addedAt: DateTime.fromMillisecondsSinceEpoch(e.createdAtMs),

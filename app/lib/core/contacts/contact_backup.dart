@@ -10,7 +10,10 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-11-22
-/// @lastUpdated 2026-11-22 (review fixes: every write of the sync state is a patch of its own columns
+/// @lastUpdated 2026-12-07 (the names this user gives accounts go into the backup — "aliases", read as none when a
+///              backup has no such key — and a restore takes each one this install has no name for;
+///              ContactBackupHooks.afterRestore — the names in memory are read again; design
+///              2026-12-07-nickname-rename-notice-alias §4). Earlier 2026-11-22 (review fixes: every write of the sync state is a patch of its own columns
 ///              (the name certificate writes the same row); a backup the server holds that does not
 ///              open is not "no backup" — nothing is restored, replaced or written over it, every sync
 ///              tries again and the user is told (ContactBackupUnreadable, retryRestore()); the merge
@@ -26,7 +29,8 @@
 /// @functions
 ///  - deriveContactBackupKey(): HKDF-SHA256(account seed, salt "SnowChat_Contacts_Backup_v1")
 ///  - sealContactBackup() / openContactBackup(): the blob
-///  - ContactBackupPlain / ContactBackupContact / ContactBackupBlock: what the blob holds
+///  - ContactBackupPlain / ContactBackupContact / ContactBackupBlock / ContactBackupAlias: what the
+///    blob holds
 ///  - mergeRestoredContact(): a backed-up row merged into the row this device has
 ///  - drawContactWritePeriodMs(): the per-install write period
 ///  - ContactBackupApi / ContactBackupBlob / ContactBackupUnreachable: the server's two calls
@@ -47,7 +51,9 @@
 ///  - Blob: 0x01 ‖ nonce(24) ‖ XSalsa20-Poly1305(key, nonce, plain); plain = UTF-8 JSON
 ///    followed by 0x00 bytes up to the smallest of 4, 8, 16, 32, 64, 128, 256 KiB it fits in.
 ///    JSON: {"v":1,"savedAtMs":…,"contacts":[{"snowId","inMyList","addedMe","hiddenAtMs",
-///    "accountPub","nickname","nameIssuedAtMs"}…],"blocks":[{"snowId","nickname"}…]};
+///    "accountPub","nickname","nameIssuedAtMs"}…],"blocks":[{"snowId","nickname"}…],
+///    "aliases":[{"snowId","alias","updatedAtMs"}…]} — "aliases" is written only when there is one,
+///    and a backup without it holds none.
 ///    accountPub is lowercase hex (64 characters) or null. JSON text never holds a 0x00 byte
 ///    (jsonEncode escapes it), so the first 0x00 ends it.
 ///  - A write names the tag of the blob it replaces; when the server holds another (409 — an
@@ -71,6 +77,7 @@ import '../crypto/hkdf.dart';
 import '../crypto/identity_binding.dart';
 import '../storage/daos/contact_dao.dart';
 import '../storage/database.dart';
+import 'peer_alias.dart';
 
 /// First byte of a contact backup blob.
 const int contactBackupVersion = 0x01;
@@ -223,17 +230,48 @@ class ContactBackupBlock {
   }
 }
 
+/// The name this user gives an account (PeerAliases) in the backup.
+class ContactBackupAlias {
+  final String snowId;
+  final String alias;
+  final int updatedAtMs;
+  const ContactBackupAlias({
+    required this.snowId,
+    required this.alias,
+    required this.updatedAtMs,
+  });
+
+  Map<String, Object?> toJson() =>
+      {'snowId': snowId, 'alias': alias, 'updatedAtMs': updatedAtMs};
+
+  /// Null for an entry that is not well formed, or whose name the input
+  /// rules (normalizePeerAlias) do not take as it is.
+  static ContactBackupAlias? fromJson(Object? json) {
+    if (json is! Map) return null;
+    final snowId = json['snowId'];
+    final alias = json['alias'];
+    final at = json['updatedAtMs'];
+    if (snowId is! String || !IdentityBindingV1.isValidSnowId(snowId)) return null;
+    if (alias is! String || at is! int) return null;
+    final input = normalizePeerAlias(alias);
+    if (input is! PeerAliasName || input.alias != alias) return null;
+    return ContactBackupAlias(snowId: snowId, alias: alias, updatedAtMs: at);
+  }
+}
+
 /// What a backup holds.
 class ContactBackupPlain {
   /// When it was written (the writer's clock, ms).
   final int savedAtMs;
   final List<ContactBackupContact> contacts;
   final List<ContactBackupBlock> blocks;
+  final List<ContactBackupAlias> aliases;
 
   const ContactBackupPlain({
     required this.savedAtMs,
     required this.contacts,
     required this.blocks,
+    this.aliases = const [],
   });
 
   Map<String, Object?> toJson() => {
@@ -241,6 +279,9 @@ class ContactBackupPlain {
         'savedAtMs': savedAtMs,
         'contacts': [for (final c in contacts) c.toJson()],
         'blocks': [for (final b in blocks) b.toJson()],
+        // Only when there is one: a backup with none is laid out as before
+        // the names existed (and read the same way).
+        if (aliases.isNotEmpty) 'aliases': [for (final a in aliases) a.toJson()],
       };
 }
 
@@ -303,7 +344,11 @@ ContactBackupPlain? openContactBackup(Uint8List key, Uint8List blob) {
   final saved = json['savedAtMs'];
   final contacts = json['contacts'];
   final blocks = json['blocks'];
-  if (saved is! int || contacts is! List || blocks is! List) return null;
+  // Written since 2026-12-07; a backup without the key holds no names.
+  final aliases = json['aliases'] ?? const [];
+  if (saved is! int || contacts is! List || blocks is! List || aliases is! List) {
+    return null;
+  }
   return ContactBackupPlain(
     savedAtMs: saved,
     contacts: [
@@ -311,6 +356,9 @@ ContactBackupPlain? openContactBackup(Uint8List key, Uint8List blob) {
     ],
     blocks: [
       for (final b in blocks) ?ContactBackupBlock.fromJson(b),
+    ],
+    aliases: [
+      for (final a in aliases) ?ContactBackupAlias.fromJson(a),
     ],
   );
 }
@@ -427,11 +475,16 @@ class ContactBackupHooks {
   final Future<void> Function(String snowId, Uint8List? accountPub)
       restoredInMyList;
 
+  /// The restore changed names on this device (the names held in memory
+  /// are read again — NameCertService.warmUp).
+  final Future<void> Function()? afterRestore;
+
   const ContactBackupHooks({
     required this.blockedAccounts,
     required this.mergeBlocks,
     required this.replaceServerBlocks,
     required this.restoredInMyList,
+    this.afterRestore,
   });
 }
 
@@ -721,6 +774,12 @@ class ContactBackup {
           await _dao.putRow(merged);
           if (c.inMyList) restoredInMyList.add(merged);
         }
+        // A name this user gives an account: the one set on this install
+        // (before the restore ran) is newer than the backup's.
+        for (final a in plain.aliases) {
+          if (await _dao.aliasOf(a.snowId) != null) continue;
+          await _dao.putAlias(a.snowId, a.alias, a.updatedAtMs);
+        }
       });
     }
     // A blocked account has no row (blocking removes it): neither one the
@@ -737,6 +796,13 @@ class ContactBackup {
         await _hooks.restoredInMyList(r.snowId, r.accountPub);
       } catch (_) {
         // The mark is only for the group pickers: a failure loses nothing.
+      }
+    }
+    if (plain != null) {
+      try {
+        await _hooks.afterRestore?.call();
+      } catch (_) {
+        // Only the names in memory: they are read again at the next start.
       }
     }
     lastRestore = ContactRestoreReport(
@@ -771,6 +837,11 @@ class ContactBackup {
       blocks: [
         for (final e in blocks.entries)
           ContactBackupBlock(snowId: e.key, nickname: e.value),
+      ],
+      aliases: [
+        for (final a in await _dao.allAliases())
+          ContactBackupAlias(
+              snowId: a.peer, alias: a.alias, updatedAtMs: a.updatedAtMs),
       ],
     );
     final blob = sealContactBackup(await _key(), plain);

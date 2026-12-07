@@ -4,11 +4,14 @@
 ///              one-sided contact list per account. The server holds no friend relation; what
 ///              a row says comes from this user's actions (inMyList, hiddenAtMs) and from the
 ///              peer's sealed notices (addedMe). Also the names learned from name certificates
-///              (any peer, not only contacts) and the state of the contact backup.
+///              (any peer, not only contacts), the names this user gives accounts (PeerAliases,
+///              v20) and the state of the contact backup.
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-03-29
-/// @lastUpdated 2026-11-22 (v18, before its release: ContactList.removedMeAtMs — a contact_removed
+/// @lastUpdated 2026-12-07 (v20: PeerAliases — the name this user gives an account on this device,
+///              shown before the account's own; design 2026-12-07-nickname-rename-notice-alias §4).
+///              Earlier 2026-11-22 (v18, before its release: ContactList.removedMeAtMs — a contact_removed
 ///              received on this install, so a later restore does not bring back the backup's
 ///              addedMe; ContactSyncStates.restoreUnreadable — the server's backup did not open,
 ///              nothing was restored or overwritten). Earlier 2026-11-22 (v18, before its release: ContactList.notFoundCount — "Account
@@ -22,6 +25,7 @@
 ///    (data class ContactRow)
 ///  - PeerNames: per peer, the newest verified name certificate received and the newest
 ///    of this account's own certificates announced to it (data class PeerNameRow)
+///  - PeerAliases: per account, the name this user gives it here (data class PeerAliasRow)
 ///  - ContactSyncStates: the single row of the contact backup / block replace / own name
 ///    certificate state (data class ContactSyncStateRow)
 ///
@@ -105,6 +109,27 @@ class PeerNames extends Table {
   /// Issue time of the newest certificate of this account the server took on
   /// its way to the peer, or null when none was announced yet.
   IntColumn get announcedIssuedAtMs => integer().nullable()();
+
+  @override
+  Set<Column> get primaryKey => {peer};
+}
+
+@DataClassName('PeerAliasRow')
+class PeerAliases extends Table {
+  @override
+  String get tableName => 'peer_aliases';
+
+  /// The account ("snow" + 32 hex). Not tied to a contact row: the name is
+  /// this user's note on the account (its key), kept when the account leaves
+  /// the list or is blocked.
+  TextColumn get peer => text().withLength(min: 36, max: 36)();
+
+  /// The name, already normalized (core/contacts/peer_alias.dart). Never
+  /// empty: removing the name removes the row.
+  TextColumn get alias => text()();
+
+  /// When the user set it (local clock, ms).
+  IntColumn get updatedAtMs => integer()();
 
   @override
   Set<Column> get primaryKey => {peer};

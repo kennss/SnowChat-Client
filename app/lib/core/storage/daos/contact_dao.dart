@@ -1,12 +1,15 @@
 /// @file        contact_dao.dart
 /// @description The rows of the friend list (ContactList), of the names learned from name
-///              certificates (PeerNames) and of the contact sync state (ContactSyncStates).
+///              certificates (PeerNames), of the names this user gives accounts (PeerAliases) and of
+///              the contact sync state (ContactSyncStates).
 ///              Written only through ContactStore, NameCertService and ContactBackup
 ///              (core/contacts/) — the rules live there, this file only reads and writes rows.
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-11-22
-/// @lastUpdated 2026-11-22 (ensureSyncState(restored:) — the v17 → v18 upgrade makes the row as
+/// @lastUpdated 2026-12-07 (PeerAliases: aliasOf() / allAliases() / putAlias() / deleteAlias(); the contact rows
+///              with their alias — watchAllWithAliases() / allRowsWithAliases() / rowWithAlias()).
+///              Earlier 2026-11-22 (ensureSyncState(restored:) — the v17 → v18 upgrade makes the row as
 ///              restored; deleteTombstones() — the rows whose only mark was a contact_removed; the new
 ///              restoreUnreadable column). Earlier 2026-11-22 (watchSyncState(); patchSyncState() — a write of some columns of the
 ///              sync state only, so writers that do not share a queue (the name certificate, the
@@ -16,6 +19,8 @@
 ///  - ContactDao.watchAll() / allRows() / row(): contact rows
 ///  - ContactDao.putRow() / deleteRow(): write or remove one contact row
 ///  - ContactDao.peerName() / allPeerNames() / putPeerName(): per-peer name certificate state
+///  - ContactDao.aliasOf() / allAliases() / putAlias() / deleteAlias(): the name this user gives an account
+///  - ContactDao.watchAllWithAliases() / allRowsWithAliases() / rowWithAlias(): contact rows with that name
 ///  - ContactDao.accountsNamed(): the accounts known here under a name (contact rows, certificates)
 ///  - ContactDao.deleteTombstones(): drop the rows that hold neither mark (kept only until the
 ///    restore of this install ran)
@@ -32,7 +37,7 @@ import '../tables/contacts_table.dart';
 
 part 'contact_dao.g.dart';
 
-@DriftAccessor(tables: [ContactList, PeerNames, ContactSyncStates])
+@DriftAccessor(tables: [ContactList, PeerNames, PeerAliases, ContactSyncStates])
 class ContactDao extends DatabaseAccessor<SnowDatabase> with _$ContactDaoMixin {
   ContactDao(super.db);
 
@@ -89,6 +94,51 @@ class ContactDao extends DatabaseAccessor<SnowDatabase> with _$ContactDaoMixin {
 
   Future<void> putPeerName(PeerNameRow row) =>
       into(peerNames).insertOnConflictUpdate(row.toCompanion(false));
+
+  /// The name this user gives [peer] here, or null.
+  Future<String?> aliasOf(String peer) async =>
+      (await (select(peerAliases)..where((a) => a.peer.equals(peer)))
+              .getSingleOrNull())
+          ?.alias;
+
+  /// Every name this user gives an account.
+  Future<List<PeerAliasRow>> allAliases() => select(peerAliases).get();
+
+  /// Set the name of [peer] ([alias] already normalized, not empty).
+  Future<void> putAlias(String peer, String alias, int nowMs) =>
+      into(peerAliases).insertOnConflictUpdate(
+          PeerAliasRow(peer: peer, alias: alias, updatedAtMs: nowMs));
+
+  Future<void> deleteAlias(String peer) =>
+      (delete(peerAliases)..where((a) => a.peer.equals(peer))).go();
+
+  JoinedSelectStatement<HasResultSet, dynamic> _withAliases() =>
+      select(contactList).join([
+        leftOuterJoin(
+            peerAliases, peerAliases.peer.equalsExp(contactList.snowId)),
+      ])
+        ..orderBy([OrderingTerm.asc(contactList.snowId)]);
+
+  (ContactRow, String?) _rowAndAlias(TypedResult r) =>
+      (r.readTable(contactList), r.readTableOrNull(peerAliases)?.alias);
+
+  /// Every contact row with the name this user gives it (null: none), by
+  /// snowId, each time either changes.
+  Stream<List<(ContactRow, String?)>> watchAllWithAliases() => _withAliases()
+      .watch()
+      .map((rows) => [for (final r in rows) _rowAndAlias(r)]);
+
+  /// Every contact row with the name this user gives it, by snowId.
+  Future<List<(ContactRow, String?)>> allRowsWithAliases() async =>
+      [for (final r in await _withAliases().get()) _rowAndAlias(r)];
+
+  /// The contact row of [snowId] with its alias, or null when there is no
+  /// row.
+  Future<(ContactRow, String?)?> rowWithAlias(String snowId) async {
+    final row = await this.row(snowId);
+    if (row == null) return null;
+    return (row, await aliasOf(snowId));
+  }
 
   Future<ContactSyncStateRow?> syncState() =>
       select(contactSyncStates).getSingleOrNull();

@@ -6,7 +6,10 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-08-03
-/// @lastUpdated 2026-11-22 (resolvePeerName(): the name of a 1:1 peer for the chat header and the
+/// @lastUpdated 2026-12-07 (resolveSenderName(): the name this user gives the sender comes before the name stored
+///              with the message — a group message carries the member's nickname — design
+///              2026-12-07-nickname-rename-notice-alias §4; the friend list's names already put it
+///              first). Earlier 2026-11-22 (resolvePeerName(): the name of a 1:1 peer for the chat header and the
 ///              Chats list — the friend list, then the chat's own name, then a certificate's, then
 ///              the short snowId). Earlier 2026-11-22 (friend graph off the server — the name order of design §5.6: the friend
 ///              list on this device, then the name from a verified name certificate, then the group
@@ -14,7 +17,8 @@
 ///
 /// @functions
 ///  - resolveSenderName(ref, snowId, {roomId, envelopeName}): best-effort name
-///    via envelope → contacts → name certificate → group roster → truncated snow-id.
+///    via this user's alias → envelope → contacts → name certificate → group roster →
+///    truncated snow-id.
 ///  - resolvePeerName(ref, snowId, {conversationTitle}): a 1:1 peer's name via
 ///    the friend list → the chat's title → name certificate → truncated snow-id.
 ///  - groupDisplayNameFallback(ref, roomId, {mySnowId}): roster-derived group
@@ -30,7 +34,8 @@ import '../../group/providers/group_detail_provider.dart';
 
 /// Resolve [snowId] to a display name.
 ///
-/// Order: [envelopeName] (a name stored with the message) → the friend list
+/// Order: the name this user gives [snowId] → [envelopeName] (a name stored
+/// with the message) → the friend list
 /// on this device → the name from the sender's verified name certificate →
 /// group roster member (when [roomId] is a group) → truncated snow-id. Uses
 /// `ref.watch` for the list and the roster, so the label fills in reactively.
@@ -41,6 +46,8 @@ String resolveSenderName(
   String? roomId,
   String? envelopeName,
 }) {
+  final alias = ref.read(nameCertServiceProvider).cachedAlias(snowId);
+  if (alias != null) return alias;
   if (envelopeName != null && envelopeName.isNotEmpty) return envelopeName;
 
   // 1. The friend list on this device.

@@ -3,7 +3,8 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-03-29
-/// @lastUpdated 2026-12-01 (comments translated to English). Earlier 2026-12-01 (SC-08: no diagLog — the diagnostic channel is gone; SC-48: no native base-URL push). Earlier 2026-12-01 (SC-37: a startup that cannot read the keychain (BFU) shows a content-free
+/// @lastUpdated 2026-12-06 (SC-61: the expiredHard listener does nothing once the TokenManager is
+///              closed — the app reset — so no login starts while the reset runs). Earlier 2026-12-01 (comments translated to English). Earlier 2026-12-01 (SC-08: no diagLog — the diagnostic channel is gone; SC-48: no native base-URL push). Earlier 2026-12-01 (SC-37: a startup that cannot read the keychain (BFU) shows a content-free
 ///              waiting screen and runs again on protected-data-available / resume only; notification
 ///              taps, FCM taps and deeplinks go through the navigation queue (push_tap_routing.dart,
 ///              pending_navigation.dart) — nothing routes past the lock; DeeplinkHandler is started
@@ -368,6 +369,8 @@ class SnowChatApp extends ConsumerWidget {
           _tokenEventListenerRegistered = true;
           ref.read(tokenManagerProvider).events.listen((event) async {
             if (event.type != TokenEventType.expiredHard) return;
+            // SC-61: the app reset closed the manager — no login now.
+            if (ref.read(tokenManagerProvider).isClosed) return;
             if (_autoReauthInflight) {
               debugPrint('[TokenManager:expiredHard] auto re-auth already '
                   'in-flight — second event suppressed');
@@ -381,6 +384,8 @@ class SnowChatApp extends ConsumerWidget {
               final identityManager = ref.read(identityManagerProvider);
               final hasLocal = await identityManager.hasIdentity();
 
+              // SC-61: closed while the identity was being checked.
+              if (ref.read(tokenManagerProvider).isClosed) return;
               if (hasLocal) {
                 try {
                   final authService = ref.read(authServiceProvider);

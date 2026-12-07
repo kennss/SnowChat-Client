@@ -23,7 +23,10 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-11-22
-/// @lastUpdated 2026-11-22 (review fixes: unreadable backup, merge of addedMe, blocked rows dropped,
+/// @lastUpdated 2026-12-07 (the names this user gives accounts: written only when there is one (the golden
+///              vector, which has none, seals the same), a name the input rules refuse is skipped, a
+///              restore takes each name this install has none for and calls afterRestore).
+///              Earlier 2026-11-22 (review fixes: unreadable backup, merge of addedMe, blocked rows dropped,
 ///              writeSoon, key version from the fetch, markNewAccount keeps the replace due).
 ///              Earlier 2026-11-22 (the restore notice)
 ///
@@ -125,6 +128,8 @@ void main() {
       expect(opened.contacts.last.hiddenAtMs, 1794000000000);
       expect(opened.blocks.single.snowId, _mallory);
       expect(opened.blocks.single.nickname, 'mallory');
+      // Written before the names this user gives accounts existed: none.
+      expect(opened.aliases, isEmpty);
       // Sealing the same plaintext with the same nonce gives the same bytes.
       expect(sealContactBackup(key, opened, nonce: nonce), blob);
     });
@@ -153,6 +158,29 @@ void main() {
       expect(() => sealContactBackup(key, many(2000)), throwsArgumentError);
     });
 
+    test('the names this user gives accounts round-trip; one the input rules '
+        'refuse is skipped, not the backup', () {
+      final key = Uint8List.fromList(List.filled(32, 3));
+      final blob = sealContactBackup(
+          key,
+          const ContactBackupPlain(
+            savedAtMs: 1,
+            contacts: [],
+            blocks: [],
+            aliases: [
+              ContactBackupAlias(snowId: _alice, alias: 'Mom', updatedAtMs: 5),
+              // A right-to-left override (U+202E): refused by the input rules.
+              ContactBackupAlias(
+                  snowId: _bob, alias: 'Bob\u{202E}xod', updatedAtMs: 6),
+              // Not as the input rules store it (two spaces).
+              ContactBackupAlias(snowId: _carol, alias: 'Uncle  Joe', updatedAtMs: 7),
+            ],
+          ));
+      final opened = openContactBackup(key, blob)!;
+      expect(opened.aliases.map((a) => (a.snowId, a.alias, a.updatedAtMs)),
+          [(_alice, 'Mom', 5)]);
+    });
+
     test('another key, version or padding: not opened', () {
       final key = Uint8List.fromList(List.filled(32, 1));
       final blob = sealContactBackup(key, many(1));
@@ -175,6 +203,7 @@ void main() {
     late List<String> replaced;
     late bool replaceOk;
     late List<(String, Uint8List?)> restoredMarks;
+    late int afterRestoreCalls;
     late int clock;
     late ContactBackup backup;
     late ContactStore store;
@@ -187,6 +216,7 @@ void main() {
       replaced = [];
       replaceOk = true;
       restoredMarks = [];
+      afterRestoreCalls = 0;
       clock = 1000000;
       backup = ContactBackup(
         dao: db.contactDao,
@@ -204,6 +234,7 @@ void main() {
             return replaceOk;
           },
           restoredInMyList: (id, pub) async => restoredMarks.add((id, pub)),
+          afterRestore: () async => afterRestoreCalls++,
         ),
         nowMs: () => clock,
       );
@@ -260,6 +291,46 @@ void main() {
       await backup.sync();
       expect(server.fetches, fetches);
       expect(replaced, hasLength(1));
+    });
+
+    test('the names this user gives accounts: a restore takes each one this '
+        'install has none for (one set here first is kept), then the names in '
+        'memory are read again; the write carries them', () async {
+      server.blob = sealContactBackup(
+          key,
+          const ContactBackupPlain(
+            savedAtMs: 500,
+            contacts: [
+              ContactBackupContact(snowId: _alice, inMyList: true, addedMe: true),
+            ],
+            blocks: [],
+            aliases: [
+              ContactBackupAlias(snowId: _alice, alias: 'Mom', updatedAtMs: 40),
+              ContactBackupAlias(snowId: _bob, alias: 'Old Bob', updatedAtMs: 41),
+              // Not a contact: the name is kept all the same.
+              ContactBackupAlias(snowId: _carol, alias: 'Carol', updatedAtMs: 42),
+            ],
+          ));
+      // Set on this install before the restore ran: newer than the backup's.
+      await db.contactDao.putAlias(_bob, 'Bobby', 900);
+
+      expect(await backup.sync(), isTrue);
+      expect(await db.contactDao.aliasOf(_alice), 'Mom');
+      expect(await db.contactDao.aliasOf(_bob), 'Bobby');
+      expect(await db.contactDao.aliasOf(_carol), 'Carol');
+      expect(afterRestoreCalls, 1);
+      // The list reads the name with the row.
+      final alice = (await store.entry(_alice))!;
+      expect(alice.alias, 'Mom');
+      expect(alice.shownName, 'Mom');
+
+      // The next write carries every name.
+      clock = await backup.nextWriteAtMs();
+      expect(await backup.sync(), isTrue);
+      final written = openContactBackup(key, server.blob!)!;
+      expect(
+          {for (final a in written.aliases) a.snowId: a.alias},
+          {_alice: 'Mom', _bob: 'Bobby', _carol: 'Carol'});
     });
 
     test('no backup: nothing restored, reported; the tags are still replaced',

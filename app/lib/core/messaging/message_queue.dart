@@ -8,7 +8,10 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-04-07
-/// @lastUpdated 2026-12-01 (comments translated to English; SC-38 §1.3-5: a duplicate prekey message is acknowledged and dropped — no retry, placeholder
+/// @lastUpdated 2026-12-06 (a queued VoIP signal goes to injectVoipEnvelope with its row's
+///              serverTimestamp — the missed-call row shows when the server took the call_end in, not
+///              when this device got to it; §3.5-1 of the 1130 fixes design).
+///              Earlier 2026-12-01 (comments translated to English; SC-38 §1.3-5: a duplicate prekey message is acknowledged and dropped — no retry, placeholder
 ///              or reset; SC-44 §3.1: a peer's read receipt is not shown while read receipts are off; SC-43 §2.5: a failed decrypt resets only with an account this user chose (recoverAfterFailedDecrypt),
 ///              any other's sessions are archived locally and nothing is sent; SC-40 §2.2-6: the 1:1 fetch follows `more` while a page brings ids not seen in the round).
 ///              Earlier 2026-12-01 (SC-37: a 1:1 message that is not seen gets the OS notification while the
@@ -300,7 +303,11 @@ class MessageQueue {
   /// peer is permanently lost (user report 2026-05-04: outgoing iPhone
   /// disconnects during long-idle Galaxy cold launch → Galaxy's
   /// call_answer never reaches iPhone → infinite ringback).
-  final Future<void> Function(String envelopeBase64)? injectVoipEnvelope;
+  ///
+  /// [queuedAt] is the row's serverTimestamp (when the server took the
+  /// signal in); null when the row carries none that parses.
+  final Future<void> Function(String envelopeBase64, DateTime? queuedAt)?
+      injectVoipEnvelope;
 
   MessageQueue({
     required SignalSessionManager sessionManager,
@@ -1066,8 +1073,12 @@ class MessageQueue {
       if (voipEnvelope != null && voipEnvelope.isNotEmpty &&
           injectVoipEnvelope != null) {
         debugPrint('[DIAG:Sealed] $messageId VOIP route to CallSignaling');
+        final queuedAtStr =
+            envelope['serverTimestamp'] ?? envelope['createdAt'];
+        final queuedAt =
+            queuedAtStr is String ? DateTime.tryParse(queuedAtStr) : null;
         try {
-          await injectVoipEnvelope!(voipEnvelope);
+          await injectVoipEnvelope!(voipEnvelope, queuedAt);
         } catch (e) {
           debugPrint('[DIAG:Sealed] $messageId VOIP inject failed: '
               '${e.runtimeType}');

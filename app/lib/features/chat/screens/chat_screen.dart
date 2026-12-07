@@ -3,7 +3,11 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-03-29
-/// @lastUpdated 2026-12-01 (comments translated to English; SC-39 §2.1: no fetch for a URL in a received message — the bubble draws the preview
+/// @lastUpdated 2026-12-07 (1:1 header: the trust shield — green / grey / red — after the name, a tap opens the
+///              safety number; the red banner shows while a refused key's warning is unread, verified
+///              or not — design 2026-12-07-peer-trust-shield). Earlier 2026-12-07 (1:1: "Edit name" in the menu — the name this user gives the peer — and a mark after
+///              the header name when its safety number was verified; design
+///              2026-12-07-nickname-rename-notice-alias §4, §5). Earlier 2026-12-01 (comments translated to English; SC-39 §2.1: no fetch for a URL in a received message — the bubble draws the preview
 ///              that came with it; the input previews the first https link of the message being written
 ///              (LinkPreviewDraft, only while the Link Previews switch is on) and a sent message takes that
 ///              preview only if it is ready at that moment). Earlier 2026-12-01 (SC-37: the screen registers its route with MarkReadHelper — the chat
@@ -55,6 +59,8 @@ import '../../../shared/constants/sizes.dart';
 import '../../../shared/widgets/snow_avatar.dart';
 import '../../call/screens/voip_policy_dialog.dart';
 import '../../contacts/contact_provider.dart';
+import '../../contacts/widgets/peer_name_sheet.dart';
+import '../../security/peer_trust.dart';
 import '../../../shared/widgets/snowflake_background.dart';
 import '../providers/chat_provider.dart';
 import '../providers/conversation_list_provider.dart';
@@ -1206,12 +1212,22 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with RouteAware {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text(
-                      title,
-                      style: const TextStyle(
-                        fontSize: 16,
-                        fontWeight: FontWeight.w600,
-                      ),
+                    Row(
+                      children: [
+                        Flexible(
+                          child: Text(
+                            title,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              fontSize: 16,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ),
+                        if (!isGroup && otherSnowId.isNotEmpty)
+                          TrustShield(peer: otherSnowId, name: title),
+                      ],
                     ),
                     if (isGroup)
                       const Text(
@@ -1310,6 +1326,12 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with RouteAware {
                     '/group-info/${conversation?.groupId ?? widget.conversationId}',
                   );
                   break;
+                case 'edit_name':
+                  // The name this user gives the peer on this device.
+                  if (otherSnowId.isNotEmpty) {
+                    unawaited(showPeerNameSheet(context, otherSnowId));
+                  }
+                  break;
                 case 'verify_identity':
                   // P0-2: Safety Number verification for the 1:1 peer.
                   if (otherSnowId.isNotEmpty) {
@@ -1354,6 +1376,20 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with RouteAware {
                           color: SnowColors.textSecondary, size: 20),
                       SizedBox(width: 12),
                       Text('Group info',
+                          style: TextStyle(color: SnowColors.textPrimary)),
+                    ],
+                  ),
+                ),
+              // 1:1: the name this user gives the peer
+              if (isDirect && otherSnowId.isNotEmpty)
+                const PopupMenuItem(
+                  value: 'edit_name',
+                  child: Row(
+                    children: [
+                      Icon(Icons.edit_outlined,
+                          color: SnowColors.textSecondary, size: 20),
+                      SizedBox(width: 12),
+                      Text('Edit name',
                           style: TextStyle(color: SnowColors.textPrimary)),
                     ],
                   ),
@@ -1498,11 +1534,10 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with RouteAware {
                 builder: (_, snap) {
                   final row = snap.data;
                   if (row == null) return const SizedBox.shrink();
+                  // The red warning: a refused key the user has not read
+                  // about yet — whether or not the peer was verified.
                   final lastChangedAt = row.lastChangedAt as int?;
-                  final verified = (row.verified as bool?) ?? false;
-                  if (lastChangedAt == null ||
-                      lastChangedAt <= 0 ||
-                      verified) {
+                  if (lastChangedAt == null) {
                     return const SizedBox.shrink();
                   }
                   return IdentityChangeBanner(

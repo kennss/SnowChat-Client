@@ -12,7 +12,9 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-11-13
-/// @lastUpdated 2026-11-22 (SC-18: sends carry no noPush). Earlier 2026-11-20 (the credentials take the dev server keys this build trusts)
+/// @lastUpdated 2026-12-07 (stage G: registration carries the proof of key ownership, which the server
+///              always requires; the login Dio sends this app's build (pubspec) like the app, so the test also
+///              runs against a server whose minimum build gate is on). Earlier 2026-11-22 (SC-18: sends carry no noPush). Earlier 2026-11-20 (the credentials take the dev server keys this build trusts)
 ///
 /// @functions
 ///  - main(): one ordered scenario.
@@ -54,6 +56,7 @@ import 'package:snowchat/core/group_v2/gv2_store.dart';
 import 'package:snowchat/core/group_v2/gv2_sync.dart';
 import 'package:snowchat/core/group_v2/gv2_transport.dart';
 import 'package:snowchat/core/group_v2/gv2_trusted_keys.dart';
+import 'package:snowchat/core/network/client_build.dart';
 import 'package:snowchat/core/storage/database.dart';
 import 'package:snowchat/core/storage/tables/gv2_tables.dart';
 import 'package:snowchat_zkgroup/snowchat_zkgroup.dart';
@@ -66,6 +69,15 @@ Uint8List _random(int length) {
   final random = Random.secure();
   return Uint8List.fromList(List.generate(length, (_) => random.nextInt(256)));
 }
+
+/// This app's build number from pubspec.yaml (`version: x.y.z+N`) — what a
+/// release build sends as X-SnowChat-Build. flutter test runs in app/.
+final int _appBuild = () {
+  final match = RegExp(r'^version:\s*\S+\+(\d+)\s*$', multiLine: true)
+      .firstMatch(File('pubspec.yaml').readAsStringSync());
+  if (match == null) throw StateError('pubspec.yaml has no +build in version');
+  return int.parse(match.group(1)!);
+}();
 
 String _uuid() {
   final b = _random(16);
@@ -94,7 +106,8 @@ class _Device {
 
   final SnowDatabase db = SnowDatabase(NativeDatabase.memory());
   late final Gv2Store store = db.gv2Store;
-  late final Dio _login = Dio(BaseOptions(baseUrl: baseUrl));
+  late final Dio _login = Dio(BaseOptions(baseUrl: baseUrl))
+    ..interceptors.add(ClientBuildInterceptor(buildNumber: () async => _appBuild));
   String? _bearer;
   int credentialFetches = 0;
 
@@ -123,12 +136,18 @@ class _Device {
 
   _Device(this.name, String server) : baseUrl = '$server/api/v2';
 
-  /// Register and log in the way the app does.
+  /// Register and log in the way the app does (auth_service.dart): the
+  /// registration carries the proof of key ownership.
   Future<void> register() async {
+    final proof = await identity.signRegistration(
+      registeredAtMs: DateTime.now().millisecondsSinceEpoch,
+      nickname: displayName,
+    );
     await _login.post<Object?>('/auth/register', data: {
       'publicKey': bytesToHexLower(accountPub),
       'snowchatId': snowId,
       'displayName': displayName,
+      'registrationProof': proof.toWireJson(),
     });
     final challenge = await _login
         .post<Map<String, dynamic>>('/auth/challenge', data: {'snowchatId': snowId});

@@ -9,7 +9,9 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-11-13
-/// @lastUpdated 2026-11-21 (the daily pruning of log points and own key records; drainGroup(): a group's lane before a removal of this device; P5.6: a group envelope that matches no group stays (unclassified) until this install has looked at the backup of its groups — groupsKnown; a reinstall whose backup fetch failed dropped them). Earlier 2026-11-21 (P5.6: a row that says the log moved past this device (Gv2WaitForSync.holdsLane) holds its lane — the rows after it are judged after the sync, so a member removed meanwhile cannot post under the old roster). Earlier 2026-11-21 (invite rows (Gv2InboxKind.invite) handled through Gv2InboxHandler.handleInvite). Earlier 2026-11-21 (no afterSync: a handler decides from Gv2InboxItem.syncReachedSince(lastSyncAtMs) — a sync that was only tried says nothing; gv2SyncWaitRetry). Earlier 2026-11-20
+/// @lastUpdated 2026-12-10 (a queue row's day — when the server took it in — rides to the handler, Sealed Sender v3
+///              §15.2). Earlier 2026-12-09 (a pairwise row is told by the sealed sender version constant, 0x03 — Sealed Sender v3).
+///              Earlier 2026-11-21 (the daily pruning of log points and own key records; drainGroup(): a group's lane before a removal of this device; P5.6: a group envelope that matches no group stays (unclassified) until this install has looked at the backup of its groups — groupsKnown; a reinstall whose backup fetch failed dropped them). Earlier 2026-11-21 (P5.6: a row that says the log moved past this device (Gv2WaitForSync.holdsLane) holds its lane — the rows after it are judged after the sync, so a member removed meanwhile cannot post under the old roster). Earlier 2026-11-21 (invite rows (Gv2InboxKind.invite) handled through Gv2InboxHandler.handleInvite). Earlier 2026-11-21 (no afterSync: a handler decides from Gv2InboxItem.syncReachedSince(lastSyncAtMs) — a sync that was only tried says nothing; gv2SyncWaitRetry). Earlier 2026-11-20
 ///
 /// @functions
 ///  - Gv2QueueRow.tryParse(): a server queue row (REST `gv2` list or socket
@@ -74,6 +76,7 @@ import 'package:crypto/crypto.dart' as hash;
 
 import '../storage/database.dart';
 import '../storage/tables/gv2_tables.dart';
+import '../crypto/sealed_sender.dart' show sealedSenderVersion;
 import 'gv2_codec.dart';
 import 'gv2_envelope.dart';
 import 'gv2_inbox_store.dart';
@@ -127,10 +130,14 @@ class Gv2QueueRow {
   /// The envelope: may be anything — the inbox decides.
   final Uint8List envelope;
 
+  /// The UTC day (days since the epoch) the server took the row in; null when the queue did not say.
+  final int? day;
+
   const Gv2QueueRow({
     required this.id,
     required this.seq,
     required this.envelope,
+    this.day,
   });
 
   /// The row in [json], or null when it is not one: an id that is not a
@@ -156,10 +163,12 @@ class Gv2QueueRow {
         envelope = null;
       }
     }
+    final day = json['day'];
     return Gv2QueueRow(
       id: id,
       seq: seq ?? 0,
       envelope: envelope ?? Uint8List(0),
+      day: day is int && day >= 0 ? day : null,
     );
   }
 }
@@ -184,6 +193,9 @@ class Gv2InboxItem {
   /// This device's clock, milliseconds.
   final int receivedAtMs;
 
+  /// The UTC day the server took the row in (Sealed Sender v3 §15.2), or null.
+  final int? serverDay;
+
   /// Earlier attempts that threw.
   final int attempts;
 
@@ -202,6 +214,7 @@ class Gv2InboxItem {
     required this.unsealed,
     required this.groupId,
     required this.receivedAtMs,
+    this.serverDay,
     required this.attempts,
     required this.keepOpened,
   });
@@ -455,6 +468,7 @@ class Gv2Inbox {
           digest: Uint8List.fromList(hash.sha256.convert(row.envelope).bytes),
           kind: kind,
           envelope: row.envelope,
+          serverDay: row.day,
         ),
       );
     }
@@ -466,8 +480,9 @@ class Gv2Inbox {
   static Gv2InboxKind? _kindOf(Uint8List envelope) {
     if (envelope.isEmpty || envelope.length > gv2MaxEnvelopeBytes) return null;
     if (gv2IsGroupEnvelope(envelope)) return Gv2InboxKind.group;
-    // A sealed sender envelope: version byte 0x01 (sealed_sender.dart).
-    if (envelope[0] == 0x01) return Gv2InboxKind.pairwise;
+    // A sealed sender envelope: its version byte (sealed_sender.dart — never
+    // the group envelope's 0x02).
+    if (envelope[0] == sealedSenderVersion) return Gv2InboxKind.pairwise;
     return null;
   }
 
@@ -742,6 +757,7 @@ class Gv2Inbox {
       unsealed: row.unsealed,
       groupId: groupId,
       receivedAtMs: row.receivedAtMs,
+      serverDay: row.serverDay,
       attempts: row.attempts,
       keepOpened: (opened) => _store.keepOpened(row.localId, opened),
     );

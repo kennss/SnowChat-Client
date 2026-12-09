@@ -5,7 +5,10 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-04-17
-/// @lastUpdated 2026-12-09 (a call_invite's organisation proof goes to onPeerOrgProof before the invite is
+/// @lastUpdated 2026-12-10 (§15: a queued signal's certificate is checked at the server's receive time; an
+///              unattributed failure is not recorded). Earlier 2026-12-09 (Sealed Sender v3: the sealing identity and a certificate for it before encrypt, the call
+///              context 0x03 on seal and unseal, a consumed-envelope check in memory, duplicates dropped, a recovery only
+///              for a failure attributable to the sender — design §5, §6.2, §7). Earlier 2026-12-09 (a call_invite's organisation proof goes to onPeerOrgProof before the invite is
 ///              dispatched — §6.4; the sealed envelope is marked consumed only after the DR decrypt). Earlier 2026-12-09 (the sealed envelope is marked consumed only after the DR decrypt (SealedSenderService.markConsumed)). Earlier 2026-12-06 (CallSignalingEvent.queuedAt — the server's time a signal that waited in
 ///              the 1:1 queue was taken in (injectEnvelope(queuedAt:)); the missed-call row shows it
 ///              instead of the time the app got round to the signal — §3.5-1 of the 1130 fixes design).
@@ -36,6 +39,7 @@ import 'package:flutter/foundation.dart';
 import '../crypto/identity_binding_exception.dart';
 import '../crypto/sealed_sender.dart';
 import '../crypto/sender_certificate_manager.dart';
+import '../crypto/double_ratchet.dart' show DuplicateMessageException;
 import '../crypto/signal_protocol_service.dart' show DuplicatePreKeyMessageException;
 import '../crypto/signal_session_manager.dart';
 import '../network/socket_manager.dart';
@@ -192,6 +196,22 @@ class CallSignaling {
     // Step 1: Ensure session
     await _sessionManager.ensureSession(recipientSnowchatId);
 
+    // Step 1b (Sealed Sender v3 design §5): everything that can fail goes
+    // before the ratchet moves — this device's sealing identity, a sender
+    // certificate for exactly its identity key, the recipient's identity key.
+    final sealing = _sessionManager.signal.sealingIdentity;
+    if (sealing == null) {
+      throw StateError('CallSignaling: no identity key on this device');
+    }
+    final certificate = await _senderCertificateManager.certificateFor(sealing.publicKey);
+    final recipientIk =
+        _sessionManager.signal.getRemoteIdentityKey(recipientSnowchatId);
+    if (recipientIk == null) {
+      throw StateError(
+        'CallSignaling: no cached identity key for ${logRef(recipientSnowchatId)}',
+      );
+    }
+
     // Step 2: Build inner JSON
     final innerJson = jsonEncode({
       'type': eventType,
@@ -210,23 +230,14 @@ class CallSignaling {
     );
     final drCiphertext = drResult['ciphertext'] as Uint8List;
 
-    // Step 4: Sender certificate
-    final certificate = await _senderCertificateManager.getCertificate();
-
-    // Step 5: Recipient identity key + seal
-    final recipientIk =
-        _sessionManager.signal.getRemoteIdentityKey(recipientSnowchatId);
-    if (recipientIk == null) {
-      throw StateError(
-        'CallSignaling: no cached identity key for ${logRef(recipientSnowchatId)}',
-      );
-    }
-
+    // Step 4: Seal — the call context (v3: checked by the receiver, so a call
+    // signal cannot be put into the 1:1 or group path, nor the other way).
     final sealedEnvelope = _sealedSenderService.seal(
       recipientIdentityPubKey: recipientIk,
+      sender: sealing,
       drCiphertext: drCiphertext,
       certificate: certificate,
-      messageContext: sealedType1to1,
+      messageContext: sealedTypeCall,
     );
 
     // Step 6: Transport
@@ -348,6 +359,11 @@ class CallSignaling {
     // only depends on values that were already extracted before decrypt.
     final String? envelopeBase64 = data['envelope'] as String?;
     String? senderId;
+    // Sealed Sender v3 design §6.2: the certificate's identity key (proved by
+    // the static layer) — the failure is attributed to [senderId] only when
+    // this device's bound record of it has this key.
+    Uint8List? certifiedIk;
+    UnsealedMessage? unsealedRecord;
     try {
       if (envelopeBase64 == null) return;
 
@@ -361,22 +377,32 @@ class CallSignaling {
         _processedEnvelopes.remove(_processedEnvelopes.first);
       }
 
-      final sealedEnvelope = base64Decode(envelopeBase64);
+      final sealedEnvelope = Uint8List.fromList(base64Decode(envelopeBase64));
+      // Consumed in this process already (memory only — a call leaves no
+      // record on disk, design §7.1): a copy.
+      if (_sealedSenderService.isConsumed(sealedEnvelope)) {
+        debugPrint('[CallSignaling] envelope consumed already — dropped');
+        return;
+      }
 
-      final ownPriv = _sessionManager.signal.identityPrivateKey;
-      final ownPub = _sessionManager.signal.identityPublicKey;
-      if (ownPriv == null || ownPub == null) {
+      final receiver = _sessionManager.signal.sealingIdentity;
+      if (receiver == null) {
         debugPrint('[CallSignaling] local identity keys unavailable');
         return;
       }
 
       final unsealed = _sealedSenderService.unseal(
-        myIdentityPrivateKey: ownPriv,
-        myIdentityPublicKey: ownPub,
-        sealedEnvelope: Uint8List.fromList(sealedEnvelope),
+        receiver: receiver,
+        sealedEnvelope: sealedEnvelope,
+        expectedContext: sealedTypeCall,
+        // A signal that waited in the 1:1 queue: its certificate must have
+        // been valid when the server took it in (design §15.2).
+        receivedAtMs: queuedAt?.millisecondsSinceEpoch,
       );
 
       senderId = unsealed.senderSnowchatId;
+      certifiedIk = unsealed.senderIdentityKey;
+      unsealedRecord = unsealed;
       final senderDeviceId = unsealed.senderDeviceId;
 
       // 2026-05-04 fix: self-sender envelope block. The client-side defense
@@ -473,8 +499,9 @@ class CallSignaling {
       // SC-38 §1.3-5: a prekey message whose base key already made a state
       // that cannot open it — a replay or a late copy. Dropped: no reset, no
       // retry receipt (either would let a replayer drive our sessions).
-      if (e is DuplicatePreKeyMessageException) {
-        debugPrint('[CallSignaling] duplicate prekey message — dropped');
+      if (e is DuplicatePreKeyMessageException || e is DuplicateMessageException) {
+        // Sealed Sender v3 design §7.2: a copy of a message already opened.
+        debugPrint('[CallSignaling] duplicate message — dropped');
         return;
       }
       // Note (F3): a Sealed Sender Step 9 identity mismatch from
@@ -491,10 +518,20 @@ class CallSignaling {
       // its bundle. The cooldown is the session manager's (no force — the
       // 2026-05-05 P1 bypass is gone) and so is the device-wide budget of 6
       // a minute; the retry receipt goes only when a reset actually ran.
-      if (envelopeBase64 == null || senderId == null) {
+      if (envelopeBase64 == null || senderId == null || certifiedIk == null) {
         debugPrint('[CallSignaling] recovery skipped — unseal itself failed');
         return;
       }
+      // Sealed Sender v3 design §6.2: nothing in [senderId]'s name unless the
+      // failure may be attributed to it — and an unattributed failure is not
+      // recorded either (§15.5: records are kept per sender).
+      if (!await _sessionManager.attributeFailure(senderId, certifiedIk)) {
+        debugPrint('[CallSignaling] failure not attributable — dropped');
+        return;
+      }
+      // The outcome is final from here: this envelope is not handled again.
+      final record = unsealedRecord;
+      if (record != null) _sealedSenderService.markConsumed(record);
       try {
         final reset = await _sessionManager.recoverAfterFailedDecrypt(
           senderId,
@@ -551,13 +588,12 @@ class CallSignaling {
   /// Returns the inner CallSignalingEvent (decrypted), or null when decrypt fails.
   Future<CallSignalingEvent?> parseEnvelope(String envelopeBase64) async {
     try {
-      final ownPriv = _sessionManager.signal.identityPrivateKey;
-      final ownPub = _sessionManager.signal.identityPublicKey;
-      if (ownPriv == null || ownPub == null) return null;
+      final receiver = _sessionManager.signal.sealingIdentity;
+      if (receiver == null) return null;
       final unsealed = _sealedSenderService.unseal(
-        myIdentityPrivateKey: ownPriv,
-        myIdentityPublicKey: ownPub,
+        receiver: receiver,
         sealedEnvelope: Uint8List.fromList(base64Decode(envelopeBase64)),
+        expectedContext: sealedTypeCall,
       );
       final senderId = unsealed.senderSnowchatId;
       // self-sender check

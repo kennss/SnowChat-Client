@@ -3,7 +3,9 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-03-29
-/// @lastUpdated 2026-12-08 (ensureFreshSession() replaces refreshPeerIdentity() + ensureSession(): the identity directory is asked once for a group invite or a contact notice, not twice — P5.5). Earlier 2026-12-01 (comments translated to English; SC-43 §2.5: archiveAndResetSession returns whether it ran and records the cooldown when it
+/// @lastUpdated 2026-12-10 (decrypt keepOpenedAs, openedFor, forgetOpened — Sealed Sender v3 §15.3; no directory lookup on
+///              receive — §15.8). Earlier 2026-12-09 (attributeFailure — Sealed Sender v3 design §6.2: a failure is the sender's only when this
+///              device's bound record of it has the certificate's identity key; no network). Earlier 2026-12-08 (ensureFreshSession() replaces refreshPeerIdentity() + ensureSession(): the identity directory is asked once for a group invite or a contact notice, not twice — P5.5). Earlier 2026-12-01 (comments translated to English; SC-43 §2.5: archiveAndResetSession returns whether it ran and records the cooldown when it
 ///              starts; recoverAfterFailedDecrypt() — a reset only for a vouched account within a device-wide 6/min budget,
 ///              others archived locally; SC-08: no raw snowId in the missing-bundle exception; SC-38 §1.3: a server count of 0 one-time prekeys no longer deletes every session — it is
 ///              refilled; a new device row (hasIdentityBinding false AND count 0) archives the sessions once until the
@@ -57,6 +59,7 @@ import 'identity_binding_exception.dart';
 import 'identity_manager.dart';
 import 'session_store.dart';
 import 'signal_protocol_service.dart';
+import 'double_ratchet.dart' show DuplicateMessageException;
 import 'verified_identity_store.dart';
 import '../diagnostics/log_ref.dart';
 
@@ -88,11 +91,6 @@ class SignalSessionManager {
       _identityRejections = {};
   static const Duration _identityRejectionCooldown = Duration(minutes: 10);
 
-  /// B-2: non-consuming identity directory cache (per snowId, short TTL) for
-  /// binding-less senders on the receive path.
-  final Map<String, ({DateTime at, Future<RemoteIdentityDirectory?> future})>
-      _directoryCache = {};
-  static const Duration _directoryCacheTtl = Duration(minutes: 10);
 
   /// Number of one-time pre-keys to generate per batch.
   static const int preKeyBatchSize = 100;
@@ -1086,7 +1084,6 @@ class SignalSessionManager {
   /// Clear the hard-rejection memo for [snowId] (verify screen re-check).
   void clearIdentityRejection(String snowId) {
     _identityRejections.remove(snowId);
-    _directoryCache.remove(snowId);
   }
 
   /// B-2 device selection over a raw bundle `devices` list.
@@ -1418,6 +1415,28 @@ class SignalSessionManager {
     return true;
   }
 
+  /// Sealed Sender v3 design §15.3 — the kept plaintext of a 1:1 envelope this device opened (by the SHA-256 of its
+  /// ephemeral key) whose result the queue has not stored yet, or null.
+  Uint8List? openedFor(Uint8List ekHash) => _signal.openedFor(ekHash);
+
+  /// The queue stored the result of [ekHash]'s envelope: drop its kept plaintext (saved with the next store write).
+  void forgetOpened(Uint8List ekHash) {
+    if (_signal.forgetOpened(ekHash)) _scheduleSaveSessionStore();
+  }
+
+  /// Sealed Sender v3 design §6.2 — whether a failure to open a sealed message from [snowId], whose certificate
+  /// (and static layer) named [certifiedIdentityKey], may be attributed to that account: only when this device's
+  /// record of it is bound and its identity key is [certifiedIdentityKey]. A bound record with another key (a
+  /// reinstall whose old envelope came late, or a server's own key) and no bound record at all are not attributed
+  /// — nothing in that account's name happens, no alarm is raised. No network: a lookup would tell the server
+  /// whether this device knows the account. Judged when the failure happens — a prekey message's admission has
+  /// bound the record by then.
+  Future<bool> attributeFailure(String snowId, Uint8List certifiedIdentityKey) async {
+    final record = await _identityStore.getFresh(snowId);
+    final ik = record?.identityKey;
+    return record != null && record.bound && ik != null && constantTimeEquals(ik, certifiedIdentityKey);
+  }
+
   /// SC-43 §2.5: a decrypt from [snowId] failed. Only an account this user
   /// chose (isVouched) gets a reset (bundle fetch, session_reset notice) —
   /// within the cooldown and the device-wide budget; any other account's
@@ -1511,6 +1530,7 @@ class SignalSessionManager {
     int messageType, {
     required Uint8List certifiedIdentityKey,
     String? envelopeDeviceId,
+    Uint8List? keepOpenedAs,
   }) async {
     _assertInitialized();
 
@@ -1524,7 +1544,7 @@ class SignalSessionManager {
         messageType: messageType,
         certifiedIdentityKey: certifiedIdentityKey,
         envelopeDeviceId: envelopeDeviceId,
-        identityDirectoryLookup: () => _cachedIdentityDirectory(senderId),
+        keepOpenedAs: keepOpenedAs,
       );
       final cipherMs = sw.elapsedMilliseconds;
 
@@ -1546,6 +1566,10 @@ class SignalSessionManager {
           'ctextLen=${ciphertext.length}');
 
       return result;
+    } on DuplicateMessageException {
+      // A copy of a message already opened (Sealed Sender v3 §7.2) — the
+      // caller decides; not an error.
+      rethrow;
     } on SignalProtocolException catch (e, st) {
       debugPrint('[SignalSessionManager] Decrypt error: $e\n$st');
       rethrow;
@@ -1553,22 +1577,6 @@ class SignalSessionManager {
       debugPrint('[SignalSessionManager] Decrypt unexpected error: $e\n$st');
       rethrow;
     }
-  }
-
-  /// Cached (TTL) non-consuming identity directory for [snowId]. A failed
-  /// fetch is evicted so the next attempt retries.
-  Future<RemoteIdentityDirectory?> _cachedIdentityDirectory(String snowId) {
-    final cached = _directoryCache[snowId];
-    if (cached != null &&
-        DateTime.now().difference(cached.at) < _directoryCacheTtl) {
-      return cached.future;
-    }
-    final future = fetchIdentityDirectory(snowId);
-    _directoryCache[snowId] = (at: DateTime.now(), future: future);
-    unawaited(future.then<void>((_) {}, onError: (Object _) {
-      _directoryCache.remove(snowId);
-    }));
-    return future;
   }
 
   // ---------------------------------------------------------------------------

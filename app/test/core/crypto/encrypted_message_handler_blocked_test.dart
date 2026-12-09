@@ -10,7 +10,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-11-21
-/// @lastUpdated 2026-11-29 (A-14: decrypt takes the sealed certificate's identity key — certifiedIdentityKey). Earlier 2026-11-27 (an older build's wallet transfer notices are unknown types). Earlier
+/// @lastUpdated 2026-12-10 (the kept plaintext of a copy is processed — §15.3). Earlier 2026-12-09 (Sealed Sender v3 failures: not unsealed, attributed or not, a copy, a blocked account). Earlier 2026-12-09 (Sealed Sender v3: seal takes the sending identity; unseal the receiving one and the context; certificates for an identity key). Earlier 2026-11-29 (A-14: decrypt takes the sealed certificate's identity key — certifiedIdentityKey). Earlier 2026-11-27 (an older build's wallet transfer notices are unknown types). Earlier
 ///              2026-11-22 (a contact notice also says whether it is an answer). Earlier 2026-11-22
 ///              (no non-sealed 1:1 — Part 3 E; the inner-type rules of §12.4). Earlier
 ///              2026-11-22 (SealedSenderService takes trustedServerKeys). Earlier 2026-11-21
@@ -25,6 +25,7 @@ import 'dart:typed_data';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:pinenacl/ed25519.dart' as ed;
 import 'package:snowchat/core/blocking/block_list.dart';
+import 'package:snowchat/core/crypto/double_ratchet.dart' show DuplicateMessageException;
 import 'package:snowchat/core/crypto/encrypted_message_handler.dart';
 import 'package:snowchat/core/crypto/sealed_sender.dart';
 import 'package:snowchat/core/crypto/signal_protocol_service.dart';
@@ -49,6 +50,25 @@ class _Sessions extends Fake implements SignalSessionManager {
   String peekDeviceIdForIncoming(String senderId, String? envelopeDeviceId) =>
       envelopeDeviceId ?? 'device';
 
+  /// Thrown by the next decrypt when set (after the count).
+  Object? failWith;
+
+  /// What openedFor answers (design §15.3): the kept plaintext, if any.
+  Uint8List? kept;
+
+  @override
+  Uint8List? openedFor(Uint8List ekHash) => kept;
+
+  /// What attributeFailure answers; the keys it was asked about.
+  bool attributed = true;
+  final asked = <Uint8List>[];
+
+  @override
+  Future<bool> attributeFailure(String snowId, Uint8List certifiedIdentityKey) async {
+    asked.add(certifiedIdentityKey);
+    return attributed;
+  }
+
   @override
   Future<Uint8List> decrypt(
     String senderId,
@@ -56,9 +76,11 @@ class _Sessions extends Fake implements SignalSessionManager {
     Uint8List ciphertext,
     int messageType, {
     required Uint8List certifiedIdentityKey,
-    String? envelopeDeviceId,
+    String? envelopeDeviceId, Uint8List? keepOpenedAs,
   }) async {
     decrypts++;
+    final failure = failWith;
+    if (failure != null) throw failure;
     return Uint8List.fromList(utf8.encode(jsonEncode(payload)));
   }
 }
@@ -102,6 +124,7 @@ void main() {
     'sealedContent': base64Encode(
       sealed.seal(
         recipientIdentityPubKey: me.signal.identityPublicKey!,
+        sender: bob.signal.sealingIdentity!,
         drCiphertext: Uint8List.fromList([1, 2, 3, 4]),
         certificate: gv2TestCertificate(serverKey, bob),
         messageContext: sealedType1to1,
@@ -199,5 +222,88 @@ void main() {
       handler.decryptSealedMessage(sealedFromBob('c3')),
       throwsA(isA<BlockedSenderException>()),
     );
+  });
+
+  group('Sealed Sender v3 failures (design §6.2, §7.2)', () {
+    test('an envelope that does not unseal: SealedUnopenedException, nothing decrypted', () async {
+      final event = sealedFromBob('f1');
+      final bytes = base64Decode(event['sealedContent'] as String)..[100] ^= 0x01;
+      event['sealedContent'] = base64Encode(bytes);
+      await expectLater(handler.decryptSealedMessage(event), throwsA(isA<SealedUnopenedException>()));
+      expect(sessions.decrypts, 0);
+    });
+
+    test("an attributable failure carries the sender; the certificate's key was asked about", () async {
+      sessions.failWith = const SignalProtocolException('ratchet out of step');
+      await expectLater(
+        handler.decryptSealedMessage(sealedFromBob('f2')),
+        throwsA(isA<SealedDecryptException>().having((e) => e.senderSnowchatId, 'sender', bob.snowId)),
+      );
+      expect(sessions.asked.single, bob.identityKey);
+    });
+
+    test('a failure that may not be attributed carries no sender', () async {
+      sessions.failWith = const SignalProtocolException('ratchet out of step');
+      sessions.attributed = false;
+      await expectLater(
+        handler.decryptSealedMessage(sealedFromBob('f3')),
+        throwsA(isA<SealedDecryptException>().having((e) => e.senderSnowchatId, 'sender', isNull)),
+      );
+    });
+
+    test('a copy of an opened message is SealedDuplicateException — either kind', () async {
+      for (final copy in <Object>[
+        const DuplicateMessageException(),
+        const DuplicatePreKeyMessageException(alreadySeen: true),
+      ]) {
+        sessions.failWith = copy;
+        await expectLater(
+          handler.decryptSealedMessage(sealedFromBob('d${copy.hashCode}')),
+          throwsA(isA<SealedDuplicateException>()),
+        );
+      }
+      expect(sessions.asked, isEmpty, reason: 'a copy is nobody\'s failure');
+    });
+
+    test('a prekey message its state cannot open stays a failure (the placeholder case)', () async {
+      sessions.failWith = const DuplicatePreKeyMessageException(alreadySeen: false);
+      await expectLater(
+        handler.decryptSealedMessage(sealedFromBob('d3')),
+        throwsA(isA<SealedDecryptException>()
+            .having((e) => e.cause, 'cause', isA<DuplicatePreKeyMessageException>())),
+      );
+    });
+
+    test("a blocked account's failure: BlockedSenderException, no trace", () async {
+      blocked.add(bob.snowId);
+      sessions.failWith = const SignalProtocolException('ratchet out of step');
+      await expectLater(
+        handler.decryptSealedMessage(sealedFromBob('f4')),
+        throwsA(isA<BlockedSenderException>()),
+      );
+      expect(sessions.asked, isEmpty);
+    });
+  });
+
+  group('the kept plaintext (design §15.3)', () {
+    test('a copy whose plaintext was kept (stored result missing) is processed from it', () async {
+      sessions.failWith = const DuplicateMessageException();
+      sessions.kept = Uint8List.fromList(utf8.encode(jsonEncode({'type': 'text', 'text': 'from the journal'})));
+      final m = await handler.decryptSealedMessage(sealedFromBob('k1'));
+      expect(m.plaintext, 'from the journal');
+      expect(m.senderSnowchatId, bob.snowId);
+    });
+
+    test('a copy of a prekey message seen before, kept: processed too', () async {
+      sessions.failWith = const DuplicatePreKeyMessageException(alreadySeen: true);
+      sessions.kept = Uint8List.fromList(utf8.encode(jsonEncode({'type': 'text', 'text': 'kept first'})));
+      expect((await handler.decryptSealedMessage(sealedFromBob('k2'))).plaintext, 'kept first');
+    });
+
+    test('a copy with nothing kept is a duplicate', () async {
+      sessions.failWith = const DuplicateMessageException();
+      sessions.kept = null;
+      await expectLater(handler.decryptSealedMessage(sealedFromBob('k3')), throwsA(isA<SealedDuplicateException>()));
+    });
   });
 }

@@ -6,7 +6,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-11-29
-/// @lastUpdated 2026-11-29
+/// @lastUpdated 2026-12-09 (Sealed Sender v3: the sender fakes give the sealing identity and certificateFor). Earlier 2026-11-29
 ///
 /// @functions
 ///  - _Socket: answers each call signal with the ack the test set
@@ -29,8 +29,11 @@ import '../crypto/identity_test_support.dart';
 import '../group_v2/gv2_session_support.dart' show gv2TestCertificate;
 
 class _Signal extends Fake implements SignalProtocolService {
-  _Signal(this.remote);
+  _Signal(this.remote, this.sealingIdentity);
   final Uint8List remote;
+
+  @override
+  final SealingIdentity sealingIdentity;
 
   @override
   Uint8List? getRemoteIdentityKey(String recipientId) => remote;
@@ -64,6 +67,9 @@ class _Certificates extends Fake implements SenderCertificateManager {
 
   @override
   Future<SenderCertificate> getCertificate() async => certificate;
+
+  @override
+  Future<SenderCertificate> certificateFor(Uint8List identityPublicKey) async => certificate;
 }
 
 /// Answers each call signal with [ack] (or with nothing when [ack] is null).
@@ -106,7 +112,7 @@ void main() {
     final serverKey = ed.SigningKey.generate();
     socket = _Socket();
     signaling = CallSignaling(
-      sessionManager: _Sessions(_Signal(bob.signal.identityPublicKey!)),
+      sessionManager: _Sessions(_Signal(bob.signal.identityPublicKey!, me.signal.sealingIdentity!)),
       sealedSenderService: SealedSenderService(
         trustedServerKeys: [Uint8List.fromList(serverKey.verifyKey.asTypedList)],
       ),

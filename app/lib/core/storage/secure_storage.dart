@@ -5,7 +5,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-03-29
-/// @lastUpdated 2026-12-08 (comment: the notification default is name only). Earlier 2026-12-01 (SC-48: no relaxed-key routing — the iOS `snowchat/keychain_relaxed`
+/// @lastUpdated 2026-12-10 (sealedConsumedTagKey — the device key of the consumed-record sender tags). Earlier 2026-12-08 (comment: the notification default is name only). Earlier 2026-12-01 (SC-48: no relaxed-key routing — the iOS `snowchat/keychain_relaxed`
 ///              channel is gone with the native accept fetch that needed it; those keys were
 ///              written with the same service, account and accessibility the plugin uses, so the
 ///              plugin reads them as they are). Earlier 2026-12-01 (read receipts / typing indicators / link previews are persisted — SC-44 §3.1).
@@ -39,6 +39,8 @@
 ///  - SecureStorageService.storePreferredLanguage(name): store translation target language
 ///  - SecureStorageService.getPreferredLanguage(): read stored translation target language
 
+import 'dart:typed_data';
+import 'dart:math';
 import 'dart:io' show Platform;
 
 import 'package:flutter/foundation.dart';
@@ -77,6 +79,21 @@ class SecureStorageService {
       debugPrint('[Perf] 🔑 secure_storage FIRST ACCESS ($op): ${elapsed}ms '
           '(includes Keystore MasterKey unwrap)');
     }
+  }
+
+  static const String _sealedConsumedTagKey = 'sealed_consumed_tag_key';
+
+  /// This device's key for the sender tags of the consumed-envelope record (Sealed Sender v3 design §15.7): 32
+  /// random bytes, made on first use and kept here. Never logged.
+  Future<Uint8List> sealedConsumedTagKey() async {
+    final stored = await read(_sealedConsumedTagKey);
+    if (stored != null && stored.length == 64) {
+      return Uint8List.fromList([for (var i = 0; i < 64; i += 2) int.parse(stored.substring(i, i + 2), radix: 16)]);
+    }
+    final rng = Random.secure();
+    final key = Uint8List.fromList(List<int>.generate(32, (_) => rng.nextInt(256)));
+    await write(_sealedConsumedTagKey, key.map((b) => b.toRadixString(16).padLeft(2, '0')).join());
+    return key;
   }
 
   Future<String?> read(String key) async {

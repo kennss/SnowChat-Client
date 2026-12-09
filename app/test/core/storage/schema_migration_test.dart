@@ -9,7 +9,8 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-11-13
-/// @lastUpdated 2026-12-09 (v23 → v24: org_peer_proofs — organisation account proofs, §6.4). Earlier 2026-12-09 (v22 → v23: gv2_listings, gv2_hidden_listings, gv2_links.listing — public listings). Earlier 2026-12-09 (v21 → v22: gv2_groups.moved_by_snow_id and moving_to — start over). Earlier 2026-12-08 (v21 also makes gv2_links, gv2_join_requests and gv2_removed_accounts; v20 → v21: the groups of format v1 go with their rows and chats, the 1:1 rooms stay; gv2_groups.valid_title_payload and gv2_members.join_name come). Earlier 2026-12-07 (v19 → v20: peer_aliases comes, empty; the contact rows stay). Earlier 2026-11-27 (v18 → v19: the four wallet tables and their indexes go, the other rows
+/// @lastUpdated 2026-12-09 (v24 → v25: sealed_consumed; v25 → v26: sealed_consumed rebuilt with sender tags, gv2_inbox.server_day — Sealed
+///              Sender v3 §7.1, §15). Earlier 2026-12-09 (v23 → v24: org_peer_proofs — organisation account proofs, §6.4). Earlier 2026-12-09 (v22 → v23: gv2_listings, gv2_hidden_listings, gv2_links.listing — public listings). Earlier 2026-12-09 (v21 → v22: gv2_groups.moved_by_snow_id and moving_to — start over). Earlier 2026-12-08 (v21 also makes gv2_links, gv2_join_requests and gv2_removed_accounts; v20 → v21: the groups of format v1 go with their rows and chats, the 1:1 rooms stay; gv2_groups.valid_title_payload and gv2_members.join_name come). Earlier 2026-12-07 (v19 → v20: peer_aliases comes, empty; the contact rows stay). Earlier 2026-11-27 (v18 → v19: the four wallet tables and their indexes go, the other rows
 ///              stay; the fresh install makes seven hand-made indexes, not ten). Earlier 2026-11-22 (v17 → v18 marks the contact restore done with the block replace due — an
 ///              install upgraded in place has no backup). Earlier 2026-11-22 (v17 → v18: the contacts table goes; contact_list, peer_names and
 ///              contact_sync_state come; blocked_accounts.nickname). Earlier 2026-11-21 (v16 → v17: direct_outbox and local_messages.peer_client_id with its
@@ -180,6 +181,7 @@ void main() {
       'gv2_listings',
       'gv2_hidden_listings',
       'org_peer_proofs',
+      'sealed_consumed',
     });
     // v18 dropped the never-written contacts table, v19 the wallet tables.
     const dropped = {
@@ -653,6 +655,33 @@ void main() {
     await verifier.migrateAndValidate(db, 24, options: strict);
     expect(await db.select(db.orgPeerProofs).get(), isEmpty);
     expect(await db.gv2LinkStore.myLinks(group, 0), hasLength(1));
+  });
+
+  test('v24 → v26: sealed_consumed comes empty with its index; the org proofs stay', () async {
+    final schema = await verifier.schemaAt(24);
+    final db = SnowDatabase(schema.newConnection());
+    addTearDown(db.close);
+    await verifier.migrateAndValidate(db, 26, options: strict);
+    expect(await db.select(db.sealedConsumed).get(), isEmpty);
+    expect(await db.select(db.orgPeerProofs).get(), isEmpty);
+  });
+
+  test('v25 → v26: the development sealed_consumed (sender snowIds) is rebuilt with sender tags, empty; '
+      'gv2_inbox.server_day comes, null on old rows', () async {
+    final schema = await verifier.schemaAt(25);
+    schema.rawDatabase.execute(
+      'INSERT INTO sealed_consumed (ek_hash, sender, expires_at_ms) '
+      "VALUES (x'${'ab' * 32}', 'snow0123456789abcdef0123456789abcdef', 99)",
+    );
+    schema.rawDatabase.execute(
+      'INSERT INTO gv2_inbox (server_row_id, digest, kind, payload, unsealed, state, received_at_ms, attempts) '
+      "VALUES ('11111111-1111-4111-8111-111111111111', x'${'aa' * 32}', 'pairwise', x'03', 0, 'ready', 5, 0)",
+    );
+    final db = SnowDatabase(schema.newConnection());
+    addTearDown(db.close);
+    await verifier.migrateAndValidate(db, 26, options: strict);
+    expect(await db.select(db.sealedConsumed).get(), isEmpty);
+    expect((await db.select(db.gv2InboxRows).get()).single.serverDay, isNull);
   });
 
   test('a new install (no upgrade) makes the sync state on first use: not '

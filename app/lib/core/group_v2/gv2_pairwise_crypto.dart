@@ -10,7 +10,11 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-11-13
-/// @lastUpdated 2026-12-09 (open() marks the sealed envelope consumed only after it decrypted). Earlier 2026-11-29 (A-14: Gv2SignalSessions.decrypt takes the certificate's identity key — only
+/// @lastUpdated 2026-12-10 (open takes the server's receive time for the certificate; any failure to parse is a
+///              failure kind, never raw; no in-memory consumed record — §15). Earlier 2026-12-09 (Sealed Sender v3: the sealing identity and a certificate for it before encrypt; unseal with
+///              the identity, group context checked inside; duplicates are Gv2PairwiseOpenFailure.duplicate (no reset);
+///              a session failure carries the sender only when attributable; takeRecoverySlot — design §5-§7).
+///              Earlier 2026-12-09 (open() marks the sealed envelope consumed only after it decrypted). Earlier 2026-11-29 (A-14: Gv2SignalSessions.decrypt takes the certificate's identity key — only
 ///              a session with that identity opens the envelope). Earlier 2026-11-21 (no IdentityKeyChangedException (the legacy identity policy is gone)). Earlier 2026-11-20
 ///
 /// @functions
@@ -43,6 +47,8 @@ import 'dart:typed_data';
 import '../crypto/identity_binding_exception.dart';
 import '../crypto/sealed_sender.dart';
 import '../crypto/sender_certificate.dart';
+import '../crypto/double_ratchet.dart' show DuplicateMessageException;
+import '../crypto/signal_protocol_service.dart' show DuplicatePreKeyMessageException;
 import '../crypto/signal_session_manager.dart';
 
 /// Why a pairwise envelope did not open.
@@ -57,8 +63,12 @@ enum Gv2PairwiseOpenFailure {
   /// not the certificate's). Dropped; a session reset cannot fix it.
   identity,
 
-  /// Certified, but the 1:1 session with the sender did not decrypt it.
+  /// Certified, but the 1:1 session with the sender did not decrypt it — and the failure may be attributed to the
+  /// sender (Sealed Sender v3 design §6.2). Without that it is [unsealed]: nothing in the sender's name.
   session,
+
+  /// A copy of a message the session already opened (design §7.2). Dropped, no reset.
+  duplicate,
 }
 
 class Gv2PairwiseOpenException implements Exception {
@@ -96,8 +106,10 @@ abstract interface class Gv2PairwiseCrypto {
   Future<Uint8List> seal(String recipient, Uint8List plaintext);
 
   /// Open a sealed envelope. Throws [Gv2PairwiseOpenException]. The 1:1
-  /// session moves: the same envelope does not open twice.
-  Future<Gv2PairwiseOpened> open(Uint8List envelope);
+  /// session moves: the same envelope does not open twice. [receivedAtMs]:
+  /// when the server took the envelope in (its queue row's day), for the
+  /// certificate's expiry (Sealed Sender v3 §15.2); null — now.
+  Future<Gv2PairwiseOpened> open(Uint8List envelope, {int? receivedAtMs});
 
   /// Give up the session with [peer] and start a new one, without telling
   /// the peer (the caller sends the first message of the new session).
@@ -107,13 +119,24 @@ abstract interface class Gv2PairwiseCrypto {
   /// next [seal] for it starts a new session. Nothing is fetched or sent.
   /// Throws when it could not even be recorded (the caller tries again).
   Future<void> forgetSession(String peer);
+
+  /// Take one slot of the device-wide automatic recovery budget (Sealed Sender v3 design §6.3 — the 1:1 budget,
+  /// SC-43); false when this minute's are spent.
+  bool takeRecoverySlot();
 }
 
 /// The 1:1 Signal sessions, narrowed to what the pairwise channel needs.
 abstract interface class Gv2SignalSessions {
-  /// This device's X25519 identity key pair (null before onboarding).
-  Uint8List? get identityPublicKey;
-  Uint8List? get identityPrivateKey;
+  /// This device's identity for seal / unseal — the private key stays in the session layer (Sealed Sender v3
+  /// design §4). Null before onboarding.
+  SealingIdentity? get sealingIdentity;
+
+  /// Whether a failure to open [peer]'s message, whose certificate named [certifiedIdentityKey], may be attributed
+  /// to [peer] (design §6.2).
+  Future<bool> attributeFailure(String peer, Uint8List certifiedIdentityKey);
+
+  /// One slot of the device-wide automatic recovery budget (SC-43).
+  bool takeRecoverySlot();
 
   /// A session with [peer] exists afterwards (X3DH when needed).
   Future<void> ensureSession(String peer);
@@ -151,12 +174,14 @@ abstract interface class Gv2SignalSessions {
 
 class Gv2SealedPairwiseCrypto implements Gv2PairwiseCrypto {
   final SealedSenderService _sealed;
-  final Future<SenderCertificate> Function() _certificate;
+  final Future<SenderCertificate> Function(Uint8List identityPublicKey) _certificate;
   final Gv2SignalSessions _sessions;
 
+  /// [certificate] returns a sender certificate for exactly the given identity key
+  /// (SenderCertificateManager.certificateFor — design §5).
   Gv2SealedPairwiseCrypto({
     required SealedSenderService sealed,
-    required Future<SenderCertificate> Function() certificate,
+    required Future<SenderCertificate> Function(Uint8List identityPublicKey) certificate,
     required Gv2SignalSessions sessions,
   }) : _sealed = sealed,
        _certificate = certificate,
@@ -165,7 +190,11 @@ class Gv2SealedPairwiseCrypto implements Gv2PairwiseCrypto {
   @override
   Future<Uint8List> seal(String recipient, Uint8List plaintext) async {
     await _sessions.ensureSession(recipient);
-    final certificate = await _certificate();
+    final sealing = _sessions.sealingIdentity;
+    if (sealing == null) {
+      throw StateError('gv2 pairwise: no identity key on this device');
+    }
+    final certificate = await _certificate(sealing.publicKey);
     final identityKey = _sessions.remoteIdentityKey(recipient);
     if (identityKey == null) {
       throw StateError('gv2 pairwise: no identity key for the recipient');
@@ -175,6 +204,7 @@ class Gv2SealedPairwiseCrypto implements Gv2PairwiseCrypto {
     final ciphertext = await _sessions.encrypt(recipient, deviceId, plaintext);
     return _sealed.seal(
       recipientIdentityPubKey: identityKey,
+      sender: sealing,
       drCiphertext: ciphertext,
       certificate: certificate,
       messageContext: sealedTypeGroup,
@@ -182,23 +212,21 @@ class Gv2SealedPairwiseCrypto implements Gv2PairwiseCrypto {
   }
 
   @override
-  Future<Gv2PairwiseOpened> open(Uint8List envelope) async {
-    final myPublic = _sessions.identityPublicKey;
-    final myPrivate = _sessions.identityPrivateKey;
-    if (myPublic == null || myPrivate == null) {
+  Future<Gv2PairwiseOpened> open(Uint8List envelope, {int? receivedAtMs}) async {
+    final receiver = _sessions.sealingIdentity;
+    if (receiver == null) {
       throw StateError('gv2 pairwise: no identity keys on this device');
     }
     final UnsealedMessage unsealed;
     try {
+      // v3: one rejection for every failure, the group context checked inside.
       unsealed = _sealed.unseal(
-        myIdentityPrivateKey: myPrivate,
-        myIdentityPublicKey: myPublic,
+        receiver: receiver,
         sealedEnvelope: envelope,
+        expectedContext: sealedTypeGroup,
+        receivedAtMs: receivedAtMs,
       );
     } on StateError {
-      throw const Gv2PairwiseOpenException(Gv2PairwiseOpenFailure.unsealed);
-    }
-    if (unsealed.messageContext != sealedTypeGroup) {
       throw const Gv2PairwiseOpenException(Gv2PairwiseOpenFailure.unsealed);
     }
     final sender = unsealed.senderSnowchatId;
@@ -212,6 +240,10 @@ class Gv2SealedPairwiseCrypto implements Gv2PairwiseCrypto {
     } on StateError {
       // A prekey message whose identity is not the certificate's.
       throw Gv2PairwiseOpenException(Gv2PairwiseOpenFailure.identity, sender);
+    } catch (_) {
+      // A header that does not parse (FormatException, a TypeError from a
+      // malformed field): dropped, nothing in the sender's name (§15.8).
+      throw const Gv2PairwiseOpenException(Gv2PairwiseOpenFailure.unsealed);
     }
     try {
       final plaintext = await _sessions.decrypt(
@@ -221,8 +253,8 @@ class Gv2SealedPairwiseCrypto implements Gv2PairwiseCrypto {
         messageType,
         unsealed.senderIdentityKey,
       );
-      // Consumed only once it decrypted (sealed_sender.dart markConsumed).
-      _sealed.markConsumed(unsealed);
+      // No in-memory consumed record here: the group inbox's gv2_seen keeps
+      // every envelope it handled (design §7.1).
       return Gv2PairwiseOpened(
         senderSnowId: sender,
         senderDeviceId: unsealed.senderDeviceId,
@@ -230,11 +262,22 @@ class Gv2SealedPairwiseCrypto implements Gv2PairwiseCrypto {
       );
     } on IdentityBindingInvalidException {
       throw Gv2PairwiseOpenException(Gv2PairwiseOpenFailure.identity, sender);
-    } on Exception {
+    } on DuplicateMessageException {
+      // Design §7.2: a copy of a message already opened — no failure.
+      throw const Gv2PairwiseOpenException(Gv2PairwiseOpenFailure.duplicate);
+    } on DuplicatePreKeyMessageException {
+      // Either kind (seen before, or a prekey message its base key's state cannot open): never a reset here — the
+      // group inbox keeps no placeholder, and a replayer must not drive our sessions.
+      throw const Gv2PairwiseOpenException(Gv2PairwiseOpenFailure.duplicate);
+    } catch (_) {
       // No session, a ratchet that does not open it, a ciphertext that does
-      // not parse: whatever the session layer refuses. (Errors — bugs — are
-      // not caught here.)
-      throw Gv2PairwiseOpenException(Gv2PairwiseOpenFailure.session, sender);
+      // not parse (including a TypeError from a malformed field): whatever
+      // the session layer refuses (§15.8). Design §6.2: the sender's only
+      // when attributable.
+      if (await _sessions.attributeFailure(sender, unsealed.senderIdentityKey)) {
+        throw Gv2PairwiseOpenException(Gv2PairwiseOpenFailure.session, sender);
+      }
+      throw const Gv2PairwiseOpenException(Gv2PairwiseOpenFailure.unsealed);
     }
   }
 
@@ -243,6 +286,9 @@ class Gv2SealedPairwiseCrypto implements Gv2PairwiseCrypto {
 
   @override
   Future<void> forgetSession(String peer) => _sessions.archive(peer);
+
+  @override
+  bool takeRecoverySlot() => _sessions.takeRecoverySlot();
 }
 
 /// [Gv2SignalSessions] over the app's session manager.
@@ -251,10 +297,14 @@ class Gv2SessionManagerSessions implements Gv2SignalSessions {
   Gv2SessionManagerSessions(this._manager);
 
   @override
-  Uint8List? get identityPublicKey => _manager.signal.identityPublicKey;
+  SealingIdentity? get sealingIdentity => _manager.signal.sealingIdentity;
 
   @override
-  Uint8List? get identityPrivateKey => _manager.signal.identityPrivateKey;
+  Future<bool> attributeFailure(String peer, Uint8List certifiedIdentityKey) =>
+      _manager.attributeFailure(peer, certifiedIdentityKey);
+
+  @override
+  bool takeRecoverySlot() => _manager.takeAutoRecoverySlot();
 
   @override
   Future<void> ensureSession(String peer) => _manager.ensureSession(peer);

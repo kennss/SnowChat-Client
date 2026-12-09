@@ -21,7 +21,8 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-11-13
-/// @lastUpdated 2026-12-09 (schema v23: gv2_listings, gv2_hidden_listings and gv2_links.listing — public listings, design 2026-12-08 §3.10). Earlier 2026-12-09 (gv2_groups.moved_by_snow_id — the member that started the group over — and moving_to — the group this account started it over into, §6.6). Earlier 2026-12-08 (schema v21: gv2_links, gv2_join_requests, gv2_removed_accounts — request links and join requests, §3.5; gv2_groups.head_entry and endorsements_response / endorsements_revision — what a change notice carries, §3.11; gv2_groups.valid_title_payload — the last valid title a rename merges into; gv2_members.join_name). Earlier 2026-11-21 (gv2_heads.stored_at_ms, gv2_groups.my_key_at_ms; P5.6: gv2_backup_state.write_due_at_ms — the delayed backup write). Earlier 2026-11-21 (Gv2InboxKind.invite — an invite kept before its 1:1 message is acknowledged). Earlier 2026-11-20 (schema v13: Gv2Groups.changeSentAtMs)
+/// @lastUpdated 2026-12-10 (gv2_inbox.server_day — the day the server took a row in, Sealed Sender v3 §15.2).
+///              Earlier 2026-12-09 (comment: a pairwise row starts with sealedSenderVersion, 0x03 — Sealed Sender v3). Earlier 2026-12-09 (schema v23: gv2_listings, gv2_hidden_listings and gv2_links.listing — public listings, design 2026-12-08 §3.10). Earlier 2026-12-09 (gv2_groups.moved_by_snow_id — the member that started the group over — and moving_to — the group this account started it over into, §6.6). Earlier 2026-12-08 (schema v21: gv2_links, gv2_join_requests, gv2_removed_accounts — request links and join requests, §3.5; gv2_groups.head_entry and endorsements_response / endorsements_revision — what a change notice carries, §3.11; gv2_groups.valid_title_payload — the last valid title a rename merges into; gv2_members.join_name). Earlier 2026-11-21 (gv2_heads.stored_at_ms, gv2_groups.my_key_at_ms; P5.6: gv2_backup_state.write_due_at_ms — the delayed backup write). Earlier 2026-11-21 (Gv2InboxKind.invite — an invite kept before its 1:1 message is acknowledged). Earlier 2026-11-20 (schema v13: Gv2Groups.changeSentAtMs)
 ///
 /// @functions
 ///  - Gv2Groups: one row per group (data class Gv2GroupRow)
@@ -156,7 +157,7 @@ enum Gv2InboxKind {
   /// 0x02: a group envelope (gv2_envelope.dart), opened with a group key.
   group,
 
-  /// 0x01: a sealed sender envelope addressed to this account alone (SKDM,
+  /// 0x03 (sealedSenderVersion): a sealed sender envelope addressed to this account alone (SKDM,
   /// head confirmation, ...), carried by the group queue (design §7.2).
   pairwise,
 
@@ -622,6 +623,12 @@ class Gv2InboxRows extends Table {
   TextColumn get waitFor => text().nullable()();
 
   IntColumn get receivedAtMs => integer()();
+
+  /// The UTC day (days since the epoch) the server took the row in, as its
+  /// queue reported it; null for a row that did not come from the queue (an
+  /// invite kept from the 1:1 path). A pairwise envelope's sender certificate
+  /// must be valid then (Sealed Sender v3 design §15.2).
+  IntColumn get serverDay => integer().nullable()();
 
   /// Failed handling attempts (the handler threw). The row is dropped after
   /// a few.

@@ -3,7 +3,13 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-03-29
-/// @lastUpdated 2026-12-09 (stage 4, design 2026-12-08 §6.4: the organisation account proof — `orgProof` — rides with
+/// @lastUpdated 2026-12-10 (Sealed Sender v3 §15: the plaintext is kept with the ratchet state and used when a copy
+///              arrives before the result was stored; the certificate is checked at the server's receive time).
+///              Earlier 2026-12-09 (Sealed Sender v3: sends take this device's sealing identity and a certificate for it before
+///              they encrypt (_sealingReady); unseal with the identity, context 1:1; a copy of an opened message is
+///              SealedDuplicateException; a blocked account's failure is BlockedSenderException; a failure carries the
+///              sender only when attributeFailure allows it; the
+///              consumed record is the queue's). Earlier 2026-12-09 (stage 4, design 2026-12-08 §6.4: the organisation account proof — `orgProof` — rides with
 ///              the name certificate and every group invite (ownOrgProof); a received one goes to onPeerOrgProof).
 ///              Earlier 2026-12-09 (the sealed envelope is marked consumed only after the DR decrypt — a retry after a passing failure opens it again). Earlier 2026-12-09 (comment: the sealed sender service is derived, not a StateProvider — B-1). Earlier 2026-12-08 (a sealed roster_join_request surfaces as metadata _isRosterJoinRequest — never a message; a group invite and a sealed payload ask the identity directory once). Earlier 2026-12-01 (SC-39 §2.1: a text message may carry the sender-built link preview — top-level
 ///              `linkPreview`, the fixed-size wire object (LinkPreview.toWire); sealedMessageFits() counts it; the
@@ -64,6 +70,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
+import 'package:crypto/crypto.dart' as crypto_hash;
 import 'package:flutter/foundation.dart';
 
 import '../blocking/block_list.dart' show BlockedSenderException;
@@ -80,7 +87,9 @@ import 'file_encryptor.dart';
 import 'identity_binding_exception.dart';
 import 'sealed_sender.dart';
 import 'sender_certificate_manager.dart';
-import 'signal_protocol_service.dart' show SignalProtocolException;
+import 'signal_protocol_service.dart' show DuplicatePreKeyMessageException, SignalProtocolException;
+import 'double_ratchet.dart' show DuplicateMessageException;
+import 'sender_certificate.dart' show SenderCertificate;
 import 'signal_session_manager.dart';
 
 /// Thrown when a Sealed Sender message unsealed successfully (so the sender is
@@ -95,7 +104,9 @@ import 'signal_session_manager.dart';
 /// found") so the queue's existing corruption/recoverable classification still
 /// applies via toString().
 class SealedDecryptException implements Exception {
-  final String senderSnowchatId;
+  /// The certificate-authenticated sender — null when the failure may not be attributed to it (Sealed Sender v3
+  /// design §6.2): nothing then happens in that account's name.
+  final String? senderSnowchatId;
   final String senderDeviceId;
   final Object cause;
   const SealedDecryptException(
@@ -104,6 +115,25 @@ class SealedDecryptException implements Exception {
   // The sender is not in the text: it ends up in log lines.
   @override
   String toString() => 'SealedDecryptException: $cause';
+}
+
+/// A sealed 1:1 envelope that did not unseal (not for this device, tampered, outside the time window, the wrong
+/// context, a certificate that does not verify) — Sealed Sender v3 design §6.2: no sender is known, so the queue
+/// acknowledges and drops it with no trace: no placeholder, retry or reset.
+class SealedUnopenedException implements Exception {
+  const SealedUnopenedException();
+
+  @override
+  String toString() => 'SealedUnopenedException';
+}
+
+/// A sealed 1:1 message that is a copy of one already opened (Sealed Sender v3 design §7.2) — the queue
+/// acknowledges and drops it, with no placeholder, retry or reset.
+class SealedDuplicateException implements Exception {
+  const SealedDuplicateException();
+
+  @override
+  String toString() => 'SealedDuplicateException';
 }
 
 /// Every sealed 1:1 plaintext is padded to a multiple of this many bytes
@@ -350,7 +380,10 @@ class EncryptedMessageHandler {
     // steps are in-memory crypto + socket emit (both effectively
     // throw-free; a message lost after that shows on the receiver as a
     // placeholder and the session is reset from there).
-    final certificate = await _senderCertificateManager!.getCertificate();
+    // Sealed Sender v3 design §5: this device's identity and a certificate for
+    // it — fetched before encrypt, so a mismatch never moves the ratchet.
+    final sealing = await _sealingReady();
+    final certificate = sealing.certificate;
     final recipientIdentityPubKey =
         _sessionManager.signal.getRemoteIdentityKey(recipientId);
     if (recipientIdentityPubKey == null) {
@@ -391,6 +424,7 @@ class EncryptedMessageHandler {
     // Step 5: Seal the DR ciphertext (in-memory crypto).
     final sealedEnvelope = _sealedSenderService!.seal(
       recipientIdentityPubKey: recipientIdentityPubKey,
+      sender: sealing.identity,
       drCiphertext: drCiphertext,
       certificate: certificate,
       messageContext: sealedType1to1,
@@ -436,7 +470,10 @@ class EncryptedMessageHandler {
       throw StateError('Socket not connected');
     }
     await _sessionManager.ensureFreshSession(recipientId);
-    final certificate = await _senderCertificateManager!.getCertificate();
+    // Sealed Sender v3 design §5: this device's identity and a certificate for
+    // it — fetched before encrypt, so a mismatch never moves the ratchet.
+    final sealing = await _sealingReady();
+    final certificate = sealing.certificate;
     final recipientIdentityPubKey =
         _sessionManager.signal.getRemoteIdentityKey(recipientId);
     if (recipientIdentityPubKey == null) {
@@ -457,6 +494,7 @@ class EncryptedMessageHandler {
     );
     final sealedEnvelope = _sealedSenderService!.seal(
       recipientIdentityPubKey: recipientIdentityPubKey,
+      sender: sealing.identity,
       drCiphertext: encrypted['ciphertext'] as Uint8List,
       certificate: certificate,
       messageContext: sealedType1to1,
@@ -629,7 +667,10 @@ class EncryptedMessageHandler {
 
     await _sessionManager.ensureSession(recipientId);
 
-    final certificate = await _senderCertificateManager!.getCertificate();
+    // Sealed Sender v3 design §5: this device's identity and a certificate for
+    // it — fetched before encrypt, so a mismatch never moves the ratchet.
+    final sealing = await _sealingReady();
+    final certificate = sealing.certificate;
     final recipientIdentityPubKey =
         _sessionManager.signal.getRemoteIdentityKey(recipientId);
     if (recipientIdentityPubKey == null) {
@@ -650,6 +691,7 @@ class EncryptedMessageHandler {
 
     final sealedEnvelope = _sealedSenderService!.seal(
       recipientIdentityPubKey: recipientIdentityPubKey,
+      sender: sealing.identity,
       drCiphertext: drCiphertext,
       certificate: certificate,
       messageContext: sealedType1to1,
@@ -704,7 +746,10 @@ class EncryptedMessageHandler {
     } on SignalProtocolException {
       return false; // the directory is not reachable: tried again later
     }
-    final certificate = await _senderCertificateManager!.getCertificate();
+    // Sealed Sender v3 design §5: this device's identity and a certificate for
+    // it — fetched before encrypt, so a mismatch never moves the ratchet.
+    final sealing = await _sealingReady();
+    final certificate = sealing.certificate;
     final recipientIdentityPubKey =
         _sessionManager.signal.getRemoteIdentityKey(recipientId);
     if (recipientIdentityPubKey == null) return false;
@@ -725,6 +770,7 @@ class EncryptedMessageHandler {
     );
     final sealedEnvelope = _sealedSenderService!.seal(
       recipientIdentityPubKey: recipientIdentityPubKey,
+      sender: sealing.identity,
       drCiphertext: encrypted['ciphertext'] as Uint8List,
       certificate: certificate,
       messageContext: sealedType1to1,
@@ -740,6 +786,39 @@ class EncryptedMessageHandler {
       },
     );
     return accepted.future.timeout(timeout, onTimeout: () => false);
+  }
+
+  /// The sealed envelope of a 1:1 row or socket event — under 'sealedContent' from the live socket relay and
+  /// 'encryptedContent' from the REST fetch (the two transports name it differently). Null when there is none or it
+  /// is not base64 (a VoIP row carries a map there).
+  static Uint8List? sealedEnvelopeOf(Map<String, dynamic> event) {
+    final content = event['sealedContent'] ?? event['encryptedContent'];
+    if (content is! String || content.isEmpty) return null;
+    try {
+      return Uint8List.fromList(base64Decode(content));
+    } on FormatException {
+      return null;
+    }
+  }
+
+  /// When the server took a queued row in (its `serverTimestamp`), or null for a live relay with none — the sender
+  /// certificate must be valid then (Sealed Sender v3 design §15.2).
+  static int? _serverReceivedAtMs(Map<String, dynamic> event) {
+    final raw = event['serverTimestamp'];
+    if (raw is! String) return null;
+    return DateTime.tryParse(raw)?.millisecondsSinceEpoch;
+  }
+
+  /// Sealed Sender v3 design §5: this device's sealing identity and a sender certificate for exactly its identity
+  /// key — called by every send before it encrypts. Throws (nothing encrypted) when there is no identity yet or the
+  /// server's certificate names another key after one refetch ([SealingIdentityMismatch]).
+  Future<({SealingIdentity identity, SenderCertificate certificate})> _sealingReady() async {
+    final identity = _sessionManager.signal.sealingIdentity;
+    if (identity == null) {
+      throw StateError('Sealed Sender: no identity key on this device');
+    }
+    final certificate = await _senderCertificateManager!.certificateFor(identity.publicKey);
+    return (identity: identity, certificate: certificate);
   }
 
   /// Decrypt an incoming Sealed Sender message.
@@ -800,9 +879,8 @@ class EncryptedMessageHandler {
     // still fires — server deletes the ciphertext, message permanently lost
     // while the push-driven badge sits at N with nothing in drift to clear
     // it with.
-    final sealedContent = (socketEvent['sealedContent'] ??
-        socketEvent['encryptedContent']) as String?;
-    if (sealedContent == null || sealedContent.isEmpty) {
+    final sealedEnvelope = sealedEnvelopeOf(socketEvent);
+    if (sealedEnvelope == null) {
       throw StateError('Sealed message missing sealedContent/encryptedContent');
     }
 
@@ -812,22 +890,32 @@ class EncryptedMessageHandler {
             ? DateTime.parse(socketEvent['timestamp'] as String)
             : DateTime.now());
 
-    // Step 1: Decode the sealed envelope
-    final sealedEnvelope = Uint8List.fromList(base64Decode(sealedContent));
-
-    // Step 2: Get our own identity keys
-    final myIdentityPublicKey = _sessionManager.signal.identityPublicKey;
-    final myIdentityPrivateKey = _sessionManager.signal.identityPrivateKey;
-    if (myIdentityPublicKey == null || myIdentityPrivateKey == null) {
+    // Step 2: Our own identity (the private key stays in the service).
+    final receiver = _sessionManager.signal.sealingIdentity;
+    if (receiver == null) {
       throw StateError('Sealed Sender: local identity keys not available');
     }
 
-    // Step 3: Unseal — reveals sender identity + DR ciphertext
-    final unsealed = _sealedSenderService!.unseal(
-      myIdentityPrivateKey: myIdentityPrivateKey,
-      myIdentityPublicKey: myIdentityPublicKey,
-      sealedEnvelope: sealedEnvelope,
-    );
+    // Step 3: Unseal (v3: the static layer proves the certificate's identity
+    // key made this envelope) — reveals sender identity + DR ciphertext.
+    final UnsealedMessage unsealed;
+    try {
+      unsealed = _sealedSenderService!.unseal(
+        receiver: receiver,
+        sealedEnvelope: sealedEnvelope,
+        expectedContext: sealedType1to1,
+        receivedAtMs: _serverReceivedAtMs(socketEvent),
+      );
+    } on StateError {
+      // Design §6.2: no sender is known — nothing in anyone's name. It is not
+      // retried: the envelope, this device's keys and the 8-day window decide,
+      // and a retry seconds later changes none of them.
+      throw const SealedUnopenedException();
+    }
+
+    // Design §15.3: the opened journal's key — SHA-256 of the envelope's
+    // ephemeral key (the consumed record's key too).
+    final ekHash = Uint8List.fromList(crypto_hash.sha256.convert(unsealed.ekSeal).bytes);
 
     final senderId = unsealed.senderSnowchatId;
     final senderDeviceId = unsealed.senderDeviceId;
@@ -856,18 +944,33 @@ class EncryptedMessageHandler {
         unsealed.senderIdentityKey,
       );
 
-      // Step 5: Decrypt with Double Ratchet
-      final plaintextBytes = await _sessionManager.decrypt(
-        senderId,
-        senderDeviceId,
-        unsealed.drCiphertext,
-        messageType,
-        certifiedIdentityKey: unsealed.senderIdentityKey,
-        envelopeDeviceId: senderDeviceId,
-      );
-      // The envelope is consumed only now: a decrypt that failed for a passing
-      // reason leaves it to open again on the queue's retry.
-      _sealedSenderService!.markConsumed(unsealed);
+      // Step 5: Decrypt with Double Ratchet. The plaintext is kept with the
+      // ratchet state until the queue has stored the result (design §15.3):
+      // when the ratchet already moved past this envelope (a crash before the
+      // row was stored, a retry after a later step failed) the kept plaintext
+      // is used — only a copy with nothing kept is a real duplicate.
+      Uint8List plaintextBytes;
+      try {
+        plaintextBytes = await _sessionManager.decrypt(
+          senderId,
+          senderDeviceId,
+          unsealed.drCiphertext,
+          messageType,
+          certifiedIdentityKey: unsealed.senderIdentityKey,
+          envelopeDeviceId: senderDeviceId,
+          keepOpenedAs: ekHash,
+        );
+      } on DuplicateMessageException {
+        final kept = _sessionManager.openedFor(ekHash);
+        if (kept == null) rethrow;
+        plaintextBytes = kept;
+      } on DuplicatePreKeyMessageException catch (e) {
+        final kept = e.alreadySeen ? _sessionManager.openedFor(ekHash) : null;
+        if (kept == null) rethrow;
+        plaintextBytes = kept;
+      }
+      // The consumed record of a 1:1 envelope is the queue's (Sealed Sender v3
+      // design §7.1 — written once the outcome is final, before the ACK).
 
       // X1: the certificate-authenticated sender is an account this user
       // blocked — refused before anything of it is acted on (a read
@@ -1139,12 +1242,23 @@ class EncryptedMessageHandler {
       // X1 — terminal as well: unwrapped, acknowledged, never answered.
       rethrow;
     } catch (e, st) {
+      // Sealed Sender v3 design §7.2: a copy of a message already opened —
+      // dropped silently by the queue, no failure of anyone's.
+      if (e is DuplicateMessageException ||
+          (e is DuplicatePreKeyMessageException && e.alreadySeen)) {
+        throw const SealedDuplicateException();
+      }
+      // X1 (Sealed Sender v3 design §6.3): a failure of an account this user
+      // blocked leaves no trace either — no placeholder, retry or reset.
+      if (await _isBlocked(senderId)) throw const BlockedSenderException();
       debugPrint('[EncryptedMessageHandler:Sealed] Decryption failed for '
           'message $messageId: $e\n$st');
-      // Preserve the certificate-authenticated sender (bound at unseal, before
-      // this try) so the queue can target the retry + placeholder + SPK
-      // self-heal, instead of a blind sender=null retry the server rejects.
-      throw SealedDecryptException(senderId, senderDeviceId, e);
+      // Sealed Sender v3 design §6.2: the failure carries the sender only when
+      // it may be attributed to it (this device's bound record of the account
+      // has the certificate's identity key). Otherwise the queue retries as
+      // usual and, at the end, drops it without a placeholder or a reset.
+      final attributed = await _sessionManager.attributeFailure(senderId, unsealed.senderIdentityKey);
+      throw SealedDecryptException(attributed ? senderId : null, senderDeviceId, e);
     }
   }
 

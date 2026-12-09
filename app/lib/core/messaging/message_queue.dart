@@ -8,7 +8,15 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-04-07
-/// @lastUpdated 2026-12-09 (F-14: a prekey message its base key's state cannot open leaves a placeholder unless it is a
+/// @lastUpdated 2026-12-10 (Sealed Sender v3 design §15: '_' keys of a server row are dropped; handlers acknowledge
+///              nothing — the drain acknowledges after the consumed record, and not at all when it could not be
+///              written; a record only once its placeholder is stored; the kept plaintext is dropped once the
+///              result is stored; SPK self-heal only for an attributed failure; consumedTagKey). Earlier 2026-12-09
+///              (Sealed Sender v3 design §6.2, §7: a consumed 1:1 envelope is dropped before it is opened;
+///              one is recorded once its outcome is committed — opened, or an attributed failure handled — before its
+///              ACK; a copy (SealedDuplicateException) and an envelope that did not unseal (SealedUnopenedException) are
+///              acknowledged silently; a failure not attributable to its sender leaves no placeholder, reset or record).
+///              Earlier 2026-12-09 (F-14: a prekey message its base key's state cannot open leaves a placeholder unless it is a
 ///              copy of one seen before). Earlier 2026-12-08 (a community join request — sealed control roster_join_request — is kept for the group actions before it is acknowledged: onJoinRequest / onJoinRequestKept; its name certificate names the requester). Earlier 2026-12-06 (a queued VoIP signal goes to injectVoipEnvelope with its row's
 ///              serverTimestamp — the missed-call row shows when the server took the call_end in, not
 ///              when this device got to it; §3.5-1 of the 1130 fixes design).
@@ -118,6 +126,7 @@ import '../storage/local_file_protection.dart';
 import '../storage/daos/conversation_dao.dart';
 import '../storage/daos/message_dao.dart';
 import '../storage/database.dart';
+import '../storage/sealed_consumed_store.dart';
 import '../storage/tables/attachments_table.dart';
 import '../../shared/services/message_banner_service.dart';
 import '../../shared/widgets/message_banner.dart';
@@ -330,10 +339,11 @@ class MessageQueue {
     required AttachmentDao attachmentDao,
     required FileService fileService,
     required ExpiringMessageManager expiringManager,
-    required SnowDatabase database, // reserved for future cross-table txns
+    required SnowDatabase database, // the consumed 1:1 sealed envelopes (SealedConsumedStore)
     required ApiClient apiClient,
     required SocketManager socketManager,
     required String Function() myIdResolver,
+    required Future<Uint8List> Function() consumedTagKey,
     this.injectVoipEnvelope,
   })  : _sessionMgr = sessionManager,
         _e2eeHandler = e2eeHandler,
@@ -344,7 +354,11 @@ class MessageQueue {
         _expiringManager = expiringManager,
         _apiClient = apiClient,
         _socketManager = socketManager,
-        _myIdResolver = myIdResolver;
+        _myIdResolver = myIdResolver,
+        _consumedStore = SealedConsumedStore(database, tagKey: consumedTagKey);
+
+  /// The consumed 1:1 sealed envelopes (Sealed Sender v3 design §7.1).
+  final SealedConsumedStore _consumedStore;
 
   /// Current queue depth (for diagnostics / backpressure).
   int get depth => _queue.length;
@@ -391,7 +405,11 @@ class MessageQueue {
       debugPrint('[DIAG:Queue] enqueue REJECTED: already queued $messageId');
       return;
     }
-    _queue.add(_QueuedItem(envelope, DateTime.now()));
+    // Keys starting with '_' are this queue's own marks (_sealedFrom,
+    // _consumed, _refused): a row from the server cannot carry them
+    // (Sealed Sender v3 design §15.6).
+    final own = Map<String, dynamic>.of(envelope)..removeWhere((key, _) => key.startsWith('_'));
+    _queue.add(_QueuedItem(own, DateTime.now()));
     debugPrint('[DIAG:Queue] enqueued $messageId '
         '(type=${envelope['type']} depth=${_queue.length})');
     _kickWorker();
@@ -415,6 +433,7 @@ class MessageQueue {
   Future<void> _fetchLoop() async {
     while (_fetchAgain) {
       _fetchAgain = false;
+      await _purgeConsumed();
       try {
         // The group queue hands out a page at a time; rows this device has
         // stored and acknowledged are gone from it, so the same request
@@ -582,6 +601,16 @@ class MessageQueue {
               );
             }
           }
+          // The outcome is committed: the envelope is consumed (design §7.1),
+          // and only then acknowledged — the handlers acknowledge nothing
+          // themselves (§15.6). A record that could not be written leaves
+          // the row unacknowledged: the server sends it again and the id
+          // check above takes it.
+          if (!await _recordConsumed(item.envelope, item.envelope['_sealedFrom'])) {
+            debugPrint('[DIAG:Queue] $messageId consumed record not written — not acknowledged');
+            continue;
+          }
+          _forgetOpened(item.envelope);
           _enqueueAck(messageId);
           debugPrint('[DIAG:Queue] $messageId PROCESSED OK (type=$type)');
         } on BlockedSenderException {
@@ -599,28 +628,38 @@ class MessageQueue {
           debugPrint('[DIAG:Queue] $messageId identity binding rejected '
               '(${rejected.reason.name}) — ACK, no retry');
           _enqueueAck(messageId);
+        } on SealedDuplicateException {
+          // Sealed Sender v3 design §7.2: a copy of a message already opened
+          // (the ratchet or the prekey base key says so) — dropped silently.
+          _deadLetters.add(messageId);
+          debugPrint('[DIAG:Queue] $messageId copy of a message opened before — ACK, dropped');
+          _enqueueAck(messageId);
+        } on SealedUnopenedException {
+          // Design §6.2: it did not unseal — no sender is known, so nothing
+          // in anyone's name: no placeholder, no retry, no reset.
+          _deadLetters.add(messageId);
+          debugPrint('[DIAG:Queue] $messageId did not unseal — ACK, dropped');
+          _enqueueAck(messageId);
         } catch (e, st) {
           // SC-38 §1.3-5: a prekey message whose base key already made a state
-          // that cannot open it. Never retried, never a session reset (a
-          // replayer must not be able to drive our sessions); acknowledged.
-          // F-14 (R-09): a copy of a message seen before is dropped silently;
-          // a message nobody read (out of order past the skipped-key window, a
-          // state kept only as its hash) leaves the placeholder in the sender's
-          // chat — once: the service remembers it.
+          // that cannot open it (a message nobody read — out of order past the
+          // skipped-key window, a state kept only as its hash). Never retried,
+          // never a session reset (a replayer must not be able to drive our
+          // sessions); the placeholder goes into the sender's chat once (the
+          // service remembers it) — only when the failure is attributable to
+          // that sender (design §6.2). A copy of a message seen before is a
+          // SealedDuplicateException (above).
           if (e is SealedDecryptException && e.cause is DuplicatePreKeyMessageException) {
             _deadLetters.add(messageId);
-            final dup = e.cause as DuplicatePreKeyMessageException;
-            if (dup.alreadySeen) {
-              debugPrint('[DIAG:Queue] $messageId copy of a prekey message seen before — ACK, dropped');
-            } else {
-              debugPrint('[DIAG:Queue] $messageId prekey message its state cannot open — placeholder, ACK');
-              await _insertDecryptionFailedPlaceholder(
-                item.envelope,
-                messageId,
-                'DUPLICATE_PREKEY',
-                authedSender: e.senderSnowchatId,
-              );
-            }
+            debugPrint('[DIAG:Queue] $messageId prekey message its state cannot open — placeholder, ACK');
+            final shown = await _insertDecryptionFailedPlaceholder(
+              item.envelope,
+              messageId,
+              'DUPLICATE_PREKEY',
+              authedSender: e.senderSnowchatId,
+            );
+            // Consumed only once its placeholder is stored (§15.6).
+            if (shown) await _recordConsumed(item.envelope, e.senderSnowchatId);
             _enqueueAck(messageId);
             continue;
           }
@@ -641,6 +680,7 @@ class MessageQueue {
           final String? authedSender =
               e is SealedDecryptException ? e.senderSnowchatId : null;
           final bool isMissingLocalSpk = e is SealedDecryptException &&
+              e.senderSnowchatId != null &&
               e.cause.toString().contains('Signed prekey') &&
               e.cause.toString().contains('not found');
           final isRatchetCorruption =
@@ -692,7 +732,7 @@ class MessageQueue {
               // Phase 10 P0-B: Insert placeholder row BEFORE ACK.
               // authedSender (sealed unseal succeeded) makes this a real,
               // non-phantom placeholder for a first-contact conversation.
-              await _insertDecryptionFailedPlaceholder(
+              final shown = await _insertDecryptionFailedPlaceholder(
                 item.envelope,
                 messageId,
                 errStr,
@@ -706,7 +746,13 @@ class MessageQueue {
                 debugPrint('[DIAG:Queue] $messageId session corruption '
                     '— no session reset');
               }
+              // The attributed failure is final and handled: consumed
+              // (design §7.1) once its placeholder is stored (§15.6). An
+              // unattributed one leaves no record.
+              if (shown) await _recordConsumed(item.envelope, authedSender);
             }
+            // Given up: a plaintext kept for it is of no further use.
+            _forgetOpened(item.envelope);
             // ACK so the server stops re-delivering it.
             _enqueueAck(messageId);
           } else {
@@ -779,6 +825,20 @@ class MessageQueue {
       return;
     }
 
+    // Sealed Sender v3 design §7.1: an envelope this device consumed before
+    // (a new server row of it, after a restart) is dropped before it is
+    // opened. A VoIP row carries no 1:1 envelope here (its call envelope is
+    // judged by CallSignaling).
+    if (type == 'sealed' || type == 'sealed_control') {
+      final ekHash = _ekHashOf(envelope);
+      if (ekHash != null &&
+          await _consumedStore.isConsumed(ekHash, DateTime.now().millisecondsSinceEpoch)) {
+        debugPrint('[DIAG:Queue] $messageId consumed before — ACK, dropped');
+        envelope['_consumed'] = true;
+        return;
+      }
+    }
+
     debugPrint('[DIAG:Queue] $messageId dispatching to handler type=$type');
     switch (type) {
       case 'sealed':
@@ -822,6 +882,7 @@ class MessageQueue {
         (envelope['id'] ?? envelope['messageId']) as String;
     try {
       final decrypted = await _e2eeHandler.decryptSealedMessage(envelope);
+      envelope['_sealedFrom'] = decrypted.senderSnowchatId;
       if (decrypted.metadata?['_isReadReceipt'] == true) {
         await _applyReadReceipt(
             decrypted.metadata!, decrypted.senderSnowchatId, messageId);
@@ -861,8 +922,9 @@ class MessageQueue {
     } catch (e) {
       debugPrint('[DIAG:SealedControl] $messageId decrypt failed — dropped '
           '(no retry by design): $e');
+      // Final at once: consumed when attributable to its sender (design §7.1).
+      if (e is SealedDecryptException) envelope['_sealedFrom'] = e.senderSnowchatId;
     }
-    _enqueueAck(messageId);
     envelope['_consumed'] = true;
   }
 
@@ -1137,7 +1199,6 @@ class MessageQueue {
         debugPrint('[DIAG:Sealed] $messageId VOIP marker but '
             'envelope/handler missing — skip + ack');
       }
-      _enqueueAck(messageId);
       envelope['_consumed'] = true;
       return;
     }
@@ -1145,6 +1206,8 @@ class MessageQueue {
     debugPrint('[DIAG:Sealed] $messageId start');
     final decrypted = await _e2eeHandler.decryptSealedMessage(envelope);
     final senderId = decrypted.senderSnowchatId;
+    // Recorded as consumed by the drain once the outcome is committed.
+    envelope['_sealedFrom'] = senderId;
     // Sealed Sender routing: the room of a 1:1 message is its sender's —
     // the certificate-authenticated sender of the unsealed envelope — whose
     // snowId is the room id (1:1 rooms are peer-keyed since 2026-08-07). The
@@ -1162,7 +1225,6 @@ class MessageQueue {
       debugPrint('[DIAG:Sealed] $messageId READ_RECEIPT via sealed path — drift skip');
       await _applyReadReceipt(
           decrypted.metadata!, decrypted.senderSnowchatId, messageId);
-      _enqueueAck(messageId);
       envelope['_consumed'] = true;
       return;
     }
@@ -1173,7 +1235,6 @@ class MessageQueue {
       debugPrint('[DIAG:Sealed] $messageId DELIVERY_RECEIPT via sealed path — drift skip');
       await _applyDeliveryReceipt(
           decrypted.metadata!, decrypted.senderSnowchatId, messageId);
-      _enqueueAck(messageId);
       envelope['_consumed'] = true;
       return;
     }
@@ -1186,7 +1247,6 @@ class MessageQueue {
       debugPrint('[DIAG:Sealed] $messageId UNSEND via sealed path — drift skip');
       await _applyUnsend(
           decrypted.metadata!, decrypted.senderSnowchatId, messageId);
-      _enqueueAck(messageId);
       envelope['_consumed'] = true;
       return;
     }
@@ -1196,7 +1256,6 @@ class MessageQueue {
     if (decrypted.metadata != null &&
         decrypted.metadata!['_isSessionReset'] == true) {
       debugPrint('[DIAG:Sealed] $messageId SESSION_RESET via sealed path — drift skip');
-      _enqueueAck(messageId);
       envelope['_consumed'] = true;
       return;
     }
@@ -1208,7 +1267,6 @@ class MessageQueue {
     if (decrypted.metadata != null &&
         decrypted.metadata!['_isGroupInviteV2'] == true) {
       await _applyGv2Invite(decrypted);
-      _enqueueAck(messageId);
       envelope['_consumed'] = true;
       return;
     }
@@ -1218,7 +1276,6 @@ class MessageQueue {
     if (decrypted.metadata != null &&
         decrypted.metadata!['_isContactNotice'] == true) {
       await _applyContactNotice(decrypted, messageId);
-      _enqueueAck(messageId);
       envelope['_consumed'] = true;
       return;
     }
@@ -1228,7 +1285,6 @@ class MessageQueue {
     if (decrypted.metadata != null &&
         decrypted.metadata!['_isUnknownType'] == true) {
       debugPrint('[DIAG:Sealed] $messageId unknown inner type — consumed');
-      _enqueueAck(messageId);
       envelope['_consumed'] = true;
       return;
     }
@@ -1516,7 +1572,7 @@ class MessageQueue {
   /// - outgoingStatus = 'decryption_failed' (drives the placeholder UI)
   /// - metadata = { retryState, error } (for future retry/recovery logic)
   /// - plaintext = '' (no cleartext available)
-  Future<void> _insertDecryptionFailedPlaceholder(
+  Future<bool> _insertDecryptionFailedPlaceholder(
     Envelope envelope,
     String messageId,
     String errorCode, {
@@ -1544,7 +1600,7 @@ class MessageQueue {
       // room and placeholder are made (INV-4: the loss must be visible).
       if (senderSnow.isEmpty) {
         debugPrint('[DIAG:Queue] $messageId no authenticated sender — no placeholder');
-        return;
+        return false;
       }
 
       // Ensure the conversation row exists.
@@ -1577,12 +1633,14 @@ class MessageQueue {
       await _messageDao.upsertMessage(companion);
       debugPrint('[DIAG:Queue] $messageId placeholder INSERTED '
           'convId=${logRef(conversationId)} sender=${logRef(senderSnow)}');
+      return true;
     } catch (placeholderErr) {
       // Placeholder insertion failure is serious but must not block the ACK
       // path — otherwise the server keeps re-delivering the undecryptable
-      // message in an infinite loop. Log and continue.
+      // message in an infinite loop. Log and continue (no consumed record).
       debugPrint('[DIAG:Queue] $messageId placeholder INSERT FAILED: '
           '$placeholderErr');
+      return false;
     }
   }
 
@@ -1613,6 +1671,46 @@ class MessageQueue {
   // ---------------------------------------------------------------------------
   // ACK batching
   // ---------------------------------------------------------------------------
+
+  /// The consumed-record key of a 1:1 row's sealed envelope (null for a row without one).
+  static Uint8List? _ekHashOf(Envelope envelope) {
+    final sealed = EncryptedMessageHandler.sealedEnvelopeOf(envelope);
+    return sealed == null ? null : SealedConsumedStore.ekHashOf(sealed);
+  }
+
+  /// Sealed Sender v3 design §7.1: record [envelope] as consumed once its outcome is final and committed — opened,
+  /// or an attributed failure handled — before its ACK. [sender] null (not attributable, or no sealed envelope): no
+  /// record.
+  ///
+  /// Returns false only when a record was due and could not be written (the caller then does not acknowledge).
+  Future<bool> _recordConsumed(Envelope envelope, Object? sender) async {
+    if (sender is! String || sender.isEmpty) return true;
+    final ekHash = _ekHashOf(envelope);
+    if (ekHash == null) return true;
+    try {
+      await _consumedStore.record(ekHash, sender, DateTime.now().millisecondsSinceEpoch);
+      return true;
+    } catch (e) {
+      debugPrint('[DIAG:Queue] consumed record FAILED: ${e.runtimeType}');
+      return false;
+    }
+  }
+
+  /// The result of [envelope] is stored (or given up): drop the plaintext kept for it with the ratchet state
+  /// (Sealed Sender v3 design §15.3).
+  void _forgetOpened(Envelope envelope) {
+    final ekHash = _ekHashOf(envelope);
+    if (ekHash != null) _sessionMgr.forgetOpened(ekHash);
+  }
+
+  /// Drop the expired consumed records (design §7.1) — called once per fetch.
+  Future<void> _purgeConsumed() async {
+    try {
+      await _consumedStore.purgeExpired(DateTime.now().millisecondsSinceEpoch);
+    } catch (e) {
+      debugPrint('[DIAG:Queue] consumed purge FAILED: ${e.runtimeType}');
+    }
+  }
 
   void _enqueueAck(String messageId) {
     _acked.remove(messageId);

@@ -3,7 +3,8 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-03-29
-/// @lastUpdated 2026-12-09 (R-08: the reset logs out with the token on hand when no fresh one comes in 3 s). Earlier 2026-12-08 (Privacy: "Block third-party keyboards" — iOS only, off by default;
+/// @lastUpdated 2026-12-09 (F-13: the link preview line says the phone opens the page and a preview shows in the size;
+///              R-08: the reset logs out with the token on hand when no fresh one comes in 3 s). Earlier 2026-12-08 (Privacy: "Block third-party keyboards" — iOS only, off by default;
 ///              App Store keyboards refused inside the app, keyboard_extensions.dart).
 ///              Earlier 2026-12-06 (SC-61: the reset holds a token in memory, closes the TokenManager, wipes
 ///              the identity and only then logs out with the held token (postWithAccessToken) — a
@@ -150,7 +151,12 @@ class SettingsScreen extends ConsumerWidget {
           _buildSwitchTile(
             icon: Icons.link_rounded,
             title: 'Link Previews',
-            subtitle: 'Make a preview of a link when you send it. '
+            // F-13 (decision 2026-12-09: accepted and stated): the sender's phone
+            // opens the page, and a message with a preview is padded to a fixed
+            // larger size — the server can tell that it holds a link, never which.
+            subtitle: 'Make a preview of a link when you send it. To make it, '
+                'this phone opens the page itself, and a message with a preview '
+                'is larger, so the server can tell it holds a link (never which). '
                 'Previews you receive are never fetched by this phone.',
             value: settings.linkPreviews,
             onChanged: (v) =>

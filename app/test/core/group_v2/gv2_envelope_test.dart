@@ -10,7 +10,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-11-13
-/// @lastUpdated 2026-12-08 (change notice v2: the vector carries an entry, its head signature and endorsements; layout, size and refusal cases). Earlier 2026-12-01 (Hangul test data written as escapes). Earlier 2026-11-20 (the Sender Key manager is v4 only — the case of a v3 manager is gone
+/// @lastUpdated 2026-12-09 (a sealed sender envelope starts with sealedSenderVersion (0x03)). Earlier 2026-12-08 (change notice v2: the vector carries an entry, its head signature and endorsements; layout, size and refusal cases). Earlier 2026-12-01 (Hangul test data written as escapes). Earlier 2026-11-20 (the Sender Key manager is v4 only — the case of a v3 manager is gone
 ///              with it)
 ///
 /// @functions
@@ -36,6 +36,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:pinenacl/ed25519.dart' as ed;
 import 'package:pinenacl/x25519.dart' as nacl;
 import 'package:snowchat/core/crypto/sender_key.dart';
+import 'package:snowchat/core/crypto/sealed_sender.dart' show sealedSenderVersion;
 import 'package:snowchat/core/group_v2/gv2_codec.dart';
 import 'package:snowchat/core/group_v2/gv2_envelope.dart';
 import 'package:snowchat/core/group_v2/gv2_keys.dart';
@@ -707,7 +708,7 @@ void main() {
                   hintKey: keysOf('other').hintKey),
               envelope: envelope),
           isNull);
-      expect(gv2IsGroupEnvelope(Uint8List.fromList(envelope)..[0] = 0x01),
+      expect(gv2IsGroupEnvelope(Uint8List.fromList(envelope)..[0] = sealedSenderVersion),
           isFalse);
       for (final offset in [0, 1, 8, 9, 32, 33, 48, envelope.length - 1]) {
         expect(

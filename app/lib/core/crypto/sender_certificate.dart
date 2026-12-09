@@ -3,7 +3,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-04-11
-/// @lastUpdated 2026-12-01 (toString names the device by logRef — SC-08). Earlier 2026-11-29 (W-12: the server signature is checked with strict Ed25519 — verifyEd25519Strict).
+/// @lastUpdated 2026-12-09 (verify(atMs): expiry judged at a given time — the sealed envelope's timestamp). Earlier 2026-12-01 (toString names the device by logRef — SC-08). Earlier 2026-11-29 (W-12: the server signature is checked with strict Ed25519 — verifyEd25519Strict).
 ///              Earlier 2026-11-23 (no account, conversation or community id in a log line — logRef). Earlier 2026-11-22 (verify() takes the trusted key list pinned in the build and accepts a
 ///              signature of any of them — key rotation; SC-06). Earlier 2026-04-26 (header English translation)
 ///
@@ -11,7 +11,7 @@
 ///  - SenderCertificate: Sender certificate data class (fixed 177 bytes)
 ///  - SenderCertificate.toBytes(): Serialize the certificate to 177-byte binary
 ///  - SenderCertificate.fromBytes(): Deserialize the certificate from 177-byte binary
-///  - SenderCertificate.verify(trustedServerKeys): Ed25519 signature (any trusted key) + expiry check
+///  - SenderCertificate.verify(trustedServerKeys, atMs?): Ed25519 signature (any trusted key) + expiry at [atMs] (default now)
 ///  - SenderCertificate.isExpired: Whether the certificate has expired
 
 import 'dart:convert';
@@ -225,7 +225,7 @@ class SenderCertificate {
   /// 3. Ed25519 signature over bytes [0..112] is valid under ONE of the keys
   ///
   /// Throws [StateError] on any verification failure with a descriptive message.
-  void verify(List<Uint8List> trustedServerKeys) {
+  void verify(List<Uint8List> trustedServerKeys, {int? atMs}) {
     // 1. Version check
     if (version != _certVersion) {
       throw StateError(
@@ -234,8 +234,9 @@ class SenderCertificate {
       );
     }
 
-    // 2. Expiry check
-    if (isExpired) {
+    // 2. Expiry check — at [atMs] when given (Sealed Sender v3 design §6.1: the envelope's authenticated
+    // timestamp, so a message that arrives after the certificate expired is still accepted), else now.
+    if ((atMs ?? DateTime.now().millisecondsSinceEpoch) >= expiryMs) {
       throw StateError(
         'SenderCertificate expired at '
         '${DateTime.fromMillisecondsSinceEpoch(expiryMs).toIso8601String()}',

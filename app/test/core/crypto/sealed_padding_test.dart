@@ -10,7 +10,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-11-22
-/// @lastUpdated 2026-12-08 (the fake session manager has ensureFreshSession). Earlier 2026-12-01 (SC-39: a message with a link preview travels in one envelope size whatever the
+/// @lastUpdated 2026-12-09 (Sealed Sender v3: the certificate fake answers certificateFor). Earlier 2026-12-08 (the fake session manager has ensureFreshSession). Earlier 2026-12-01 (SC-39: a message with a link preview travels in one envelope size whatever the
 ///              preview's title language and with or without its image). Earlier 2026-12-01 (SC-40: the largest sealable message — a prekey message with the longest name certificate — stays under 176 KiB). Earlier 2026-11-29 (A-15: sendSealedMessage takes no wire id). Earlier 2026-11-29 (A-14: decrypt takes the sealed certificate's identity key — certifiedIdentityKey). Earlier 2026-11-22
 ///
 /// @functions
@@ -111,6 +111,9 @@ class _Certificates extends Fake implements SenderCertificateManager {
 
   @override
   Future<SenderCertificate> getCertificate() async => certificate;
+
+  @override
+  Future<SenderCertificate> certificateFor(Uint8List identityPublicKey) async => certificate;
 }
 
 /// One sender → recipient pair with real sessions.
@@ -158,7 +161,6 @@ class _Pair {
       messageType: 2,
       certifiedIdentityKey: alice.signal.identityPublicKey!,
       envelopeDeviceId: alice.deviceId,
-      identityDirectoryLookup: () async => throw StateError('bound sender'),
     );
     final reply = await bob.signal.encryptMessage(
       recipientId: alice.snowId,

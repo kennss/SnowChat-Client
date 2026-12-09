@@ -6,7 +6,8 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-11-11
-/// @lastUpdated 2026-11-29 (A-14: decrypt takes the sealed certificate's identity key — certifiedIdentityKey). Earlier 2026-11-20 (no build switch to check any more: the refusal is unconditional)
+/// @lastUpdated 2026-12-10 (no directory lookup argument — the receive path has none, Sealed Sender v3 §15.8).
+///              Earlier 2026-11-29 (A-14: decrypt takes the sealed certificate's identity key — certifiedIdentityKey). Earlier 2026-11-20 (no build switch to check any more: the refusal is unconditional)
 ///
 /// @functions
 ///  - main(): send-side and receive-side mandatory tests
@@ -16,8 +17,6 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:snowchat/core/crypto/identity_admission.dart'
-    show RemoteDeviceIdentity, RemoteIdentityDirectory;
 import 'package:snowchat/core/crypto/identity_binding_exception.dart';
 
 import 'identity_test_support.dart';
@@ -103,19 +102,6 @@ void main() {
           messageType: 2,
           certifiedIdentityKey: alice.signal.identityPublicKey!,
           envelopeDeviceId: _devA,
-          identityDirectoryLookup: () async => RemoteIdentityDirectory(
-            accountPublicKey: alice.accountPub,
-            devices: [
-              RemoteDeviceIdentity(
-                deviceId: _devA,
-                identityKey: alice.identityKey,
-                ed25519: alice.ed25519,
-                binding: null,
-                bindingUnparseable: false,
-                index: 0,
-              ),
-            ],
-          ),
         ),
         throwsA(_rejectedWith(IdentityBindingFailure.bindingRequired)),
       );
@@ -135,8 +121,6 @@ void main() {
         messageType: 2,
         certifiedIdentityKey: alice.signal.identityPublicKey!,
         envelopeDeviceId: _devA,
-        identityDirectoryLookup: () async =>
-            throw StateError('bound sender must not need a lookup'),
       );
       expect(utf8.decode(pt), 'with proof');
       expect((await bob.store.get(alice.snowId))!.bound, isTrue);

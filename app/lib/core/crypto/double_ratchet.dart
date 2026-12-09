@@ -3,7 +3,11 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-03-30
-/// @lastUpdated 2026-12-01 (remoteBaseKey: the sender's X3DH base key on a session made from an incoming prekey
+/// @lastUpdated 2026-12-10 (Sealed Sender v3 §15.4: skipped keys pushed out by the limit are remembered (evictedSkippedKeys,
+///              persisted) — such a message fails instead of reading as a copy). Earlier 2026-12-09 (Sealed Sender v3 design §7.2: DuplicateMessageException — a message of the current chain
+///              below its counter, or of one of the last 5 peer ratchet keys (previousRemoteRatchetKeys, persisted),
+///              with no skipped key, is refused before any state moves; never ratchets with an old key).
+///              Earlier 2026-12-01 (remoteBaseKey: the sender's X3DH base key on a session made from an incoming prekey
 ///              message, persisted — the replay check of SC-38 §1.3-5). Earlier 2026-11-21 (remoteIdentityKey comment: a session without it is purged — no backfill). Earlier 2026-11-10 (B-2 §5.6: sessions persist remoteIdentityKey — the peer X25519 IK used in X3DH — so sessions can be re-verified against a bound identity). Earlier: 2026-04-26 (header English translation)
 ///
 /// @functions
@@ -110,6 +114,15 @@ class _SkippedKey {
 // DoubleRatchetSession
 // ---------------------------------------------------------------------------
 
+/// A message the session already opened (Sealed Sender v3 design §7.2): its counter is below the current chain's,
+/// or its ratchet key is an earlier chain's, and no skipped key is left for it. Thrown before any state moves.
+class DuplicateMessageException implements Exception {
+  const DuplicateMessageException();
+
+  @override
+  String toString() => 'DuplicateMessageException';
+}
+
 /// Double Ratchet session state, implementing symmetric-key ratchet and
 /// DH ratchet per the Signal specification.
 ///
@@ -147,6 +160,25 @@ class DoubleRatchetSession {
   /// Key: "ratchetKeyHex:messageNumber", Value: hex-encoded message key.
   final Map<String, String> skippedKeys;
 
+  /// The peer's last [maxPreviousRemoteRatchetKeys] ratchet keys before the current one, newest first (Sealed
+  /// Sender v3 design §7.2): a message under one of them that has no skipped key is a copy of one this session
+  /// already opened — never a reason to ratchet with an old key.
+  final List<Uint8List> previousRemoteRatchetKeys;
+
+  /// Sealed Sender v3 design §15.4: skipped keys pushed out by [maxSkippedKeys], as "ratchet key hex prefix:counter",
+  /// oldest first, at most [maxEvictedSkippedKeys]. Such a message is not a copy (§7.2) — it is a message this
+  /// device can no longer open, and it fails as one.
+  final List<String> evictedSkippedKeys = <String>[];
+  static const int maxEvictedSkippedKeys = 2000;
+
+  static String _evictedMarker(String ratchetKeyHex, int counter) => '${ratchetKeyHex.substring(0, 16)}:$counter';
+
+  bool _wasEvicted(Uint8List ratchetKey, int counter) =>
+      evictedSkippedKeys.contains(_evictedMarker(_bytesToHex(ratchetKey), counter));
+
+  /// How many earlier peer ratchet keys a session remembers (libsignal keeps 5 chains, the current one included).
+  static const int maxPreviousRemoteRatchetKeys = 5;
+
   DoubleRatchetSession._({
     required this.rootKey,
     this.sendingChainKey,
@@ -158,7 +190,9 @@ class DoubleRatchetSession {
     this.receiveMessageNumber = 0,
     this.previousSendChainLength = 0,
     Map<String, String>? skippedKeys,
-  }) : skippedKeys = skippedKeys ?? {};
+    List<Uint8List>? previousRemoteRatchetKeys,
+  })  : skippedKeys = skippedKeys ?? {},
+        previousRemoteRatchetKeys = previousRemoteRatchetKeys ?? [];
 
   /// Initialize a session for the initiator (Alice) after X3DH.
   ///
@@ -270,6 +304,22 @@ class DoubleRatchetSession {
       return _decrypt(mk, message.ciphertext, header: headerBytes);
     }
 
+    // 1b. Sealed Sender v3 design §7.2 (libsignal double_ratchet.rs): a message of the current receiving chain
+    //     below its counter, or of an earlier chain, with no skipped key left, was opened already — a copy.
+    //     Refused before any state moves.
+    final current = remoteRatchetKey;
+    final belowCurrent = current != null &&
+        _bytesEqual(message.ratchetPublicKey, current) &&
+        message.messageNumber < receiveMessageNumber;
+    final ofEarlierChain = previousRemoteRatchetKeys.any((old) => _bytesEqual(message.ratchetPublicKey, old));
+    if (belowCurrent || ofEarlierChain) {
+      // §15.4: its skipped key was pushed out by the limit — not a copy, a message lost here.
+      if (_wasEvicted(message.ratchetPublicKey, message.messageNumber)) {
+        throw StateError('The key of this message was dropped by the skipped-key limit');
+      }
+      throw const DuplicateMessageException();
+    }
+
     // 2. If the ratchet public key changed, perform a DH ratchet step
     if (remoteRatchetKey == null ||
         !_bytesEqual(message.ratchetPublicKey, remoteRatchetKey!)) {
@@ -315,6 +365,13 @@ class DoubleRatchetSession {
     previousSendChainLength = sendMessageNumber;
     sendMessageNumber = 0;
     receiveMessageNumber = 0;
+    final old = remoteRatchetKey;
+    if (old != null) {
+      previousRemoteRatchetKeys.insert(0, Uint8List.fromList(old));
+      if (previousRemoteRatchetKeys.length > maxPreviousRemoteRatchetKeys) {
+        previousRemoteRatchetKeys.removeRange(maxPreviousRemoteRatchetKeys, previousRemoteRatchetKeys.length);
+      }
+    }
     remoteRatchetKey = Uint8List.fromList(newRemoteRatchetKey);
 
     // Receiving chain: DH(our current private, their new public)
@@ -361,8 +418,12 @@ class DoubleRatchetSession {
 
       // Enforce max skipped keys limit
       if (skippedKeys.length > maxSkippedKeys) {
-        // Remove oldest entry (first key in insertion order)
-        skippedKeys.remove(skippedKeys.keys.first);
+        // Remove oldest entry (first key in insertion order), remembering it (§15.4).
+        final gone = skippedKeys.keys.first;
+        skippedKeys.remove(gone);
+        final sep = gone.lastIndexOf(':');
+        evictedSkippedKeys.add(_evictedMarker(gone.substring(0, sep), int.parse(gone.substring(sep + 1))));
+        if (evictedSkippedKeys.length > maxEvictedSkippedKeys) evictedSkippedKeys.removeAt(0);
       }
     }
   }
@@ -415,6 +476,9 @@ class DoubleRatchetSession {
         if (remoteIdentityKey != null)
           'remoteIdentityKey': _bytesToHex(remoteIdentityKey!),
         if (remoteBaseKey != null) 'remoteBaseKey': _bytesToHex(remoteBaseKey!),
+        if (previousRemoteRatchetKeys.isNotEmpty)
+          'previousRemoteRatchetKeys': [for (final k in previousRemoteRatchetKeys) _bytesToHex(k)],
+        if (evictedSkippedKeys.isNotEmpty) 'evictedSkippedKeys': List<String>.from(evictedSkippedKeys),
       };
 
   /// Deserialize session state from a JSON map.
@@ -439,6 +503,9 @@ class DoubleRatchetSession {
       previousSendChainLength: json['previousSendChainLength'] as int,
       skippedKeys:
           Map<String, String>.from(json['skippedKeys'] as Map? ?? {}),
+      previousRemoteRatchetKeys: [
+        for (final k in (json['previousRemoteRatchetKeys'] as List? ?? const [])) _hexToBytes(k as String),
+      ],
     )
       ..isPreKeySession = json['isPreKeySession'] as bool? ?? false
       ..ephemeralPublicKey = json['ephemeralPublicKey'] != null
@@ -451,7 +518,10 @@ class DoubleRatchetSession {
           : null
       ..remoteBaseKey = json['remoteBaseKey'] != null
           ? _hexToBytes(json['remoteBaseKey'] as String)
-          : null;
+          : null
+      ..evictedSkippedKeys.addAll([
+        for (final m in (json['evictedSkippedKeys'] as List? ?? const [])) m as String,
+      ]);
   }
 }
 

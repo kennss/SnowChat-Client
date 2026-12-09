@@ -7,7 +7,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-11-20
-/// @lastUpdated 2026-11-21 (no autoAccept). Earlier 2026-11-20 (the runtime takes the server keys this build trusts)
+/// @lastUpdated 2026-12-09 (a pairwise row starts with sealedSenderVersion (0x03, Sealed Sender v3)). Earlier 2026-11-21 (no autoAccept). Earlier 2026-11-20 (the runtime takes the server keys this build trusts)
 ///
 /// @functions
 ///  - main(): restore through a pump, a backup route that fails, leaving
@@ -29,6 +29,7 @@ import 'package:drift/native.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:pinenacl/ed25519.dart' as ed;
 import 'package:snowchat/core/crypto/key_derivation.dart';
+import 'package:snowchat/core/crypto/sealed_sender.dart' show sealedSenderVersion;
 import 'package:snowchat/core/group_v2/gv2_backup.dart';
 import 'package:snowchat/core/group_v2/gv2_codec.dart';
 import 'package:snowchat/core/group_v2/gv2_content.dart';
@@ -50,7 +51,7 @@ class _Crypto extends Fake implements Gv2PairwiseCrypto {
   int opens = 0;
 
   @override
-  Future<Gv2PairwiseOpened> open(Uint8List envelope) async {
+  Future<Gv2PairwiseOpened> open(Uint8List envelope, {int? receivedAtMs}) async {
     opens++;
     throw const Gv2PairwiseOpenException(Gv2PairwiseOpenFailure.unsealed);
   }
@@ -156,7 +157,7 @@ void main() {
   Map<String, Object?> row(int n) => {
     'id': '00000000-0000-4000-8000-${n.toRadixString(16).padLeft(12, '0')}',
     'seq': '$n',
-    'envelope': base64Encode([0x01, ...gv2TestBytes('row $n', 80)]),
+    'envelope': base64Encode([sealedSenderVersion, ...gv2TestBytes('row $n', 80)]),
   };
 
   setUp(() {

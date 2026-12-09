@@ -6,7 +6,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-11-22
-/// @lastUpdated 2026-11-22
+/// @lastUpdated 2026-12-09 (Sealed Sender v3: seal takes the sending identity; unseal the receiving one and the context; certificates for an identity key). Earlier 2026-11-22
 ///
 /// @functions
 ///  - main(): the cases above
@@ -52,6 +52,7 @@ void main() {
   Uint8List sealBy(ed.SigningKey server) =>
       SealedSenderService(trustedServerKeys: [pub(server)]).seal(
         recipientIdentityPubKey: recipient.publicKey,
+        sender: sender.signal.sealingIdentity!,
         drCiphertext: payload,
         certificate: gv2TestCertificate(server, sender),
         messageContext: sealedType1to1,
@@ -59,9 +60,9 @@ void main() {
 
   UnsealedMessage openWith(List<ed.SigningKey> trusted, Uint8List envelope) =>
       SealedSenderService(trustedServerKeys: trusted.map(pub).toList()).unseal(
-        myIdentityPrivateKey: recipient.privateKey,
-        myIdentityPublicKey: recipient.publicKey,
+        receiver: TestSealingIdentity(recipient),
         sealedEnvelope: envelope,
+        expectedContext: sealedType1to1,
       );
 
   test('a certificate signed by a key outside the list does not open', () {

@@ -3,20 +3,36 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-03-30
-/// @lastUpdated 2026-04-26 (header English translation)
+/// @lastUpdated 2026-12-09 (wipes go through _wipe, observable by tests — hkdfDebugOnWipe). Earlier 2026-12-09 (Sealed Sender v3 design §3.2: SHA-256, HMAC and HKDF wipe the buffers that held key
+///              material — padded input and schedule, padded key, ipad/opad, inner/outer inputs, PRK, T(i); hkdfExpand
+///              returns a copy, not a view that kept the last block's tail). Earlier 2026-04-26 (header English translation)
 ///
 /// @functions
 ///  - hmacSha256(key, data): Compute HMAC-SHA256
 ///  - hkdfExtract(salt, ikm): HKDF Extract step
 ///  - hkdfExpand(prk, info, length): HKDF Expand step
 ///  - hkdfDerive(ikm, salt, info, length): Combined HKDF Extract + Expand
+///  - hkdfDebugOnWipe: test observation point of the wipes
 
 import 'dart:typed_data';
+
+import 'package:flutter/foundation.dart' show visibleForTesting;
 
 /// Pure Dart implementation of SHA-256, HMAC-SHA256, and HKDF (RFC 5869).
 ///
 /// No external crypto dependencies — all primitives implemented from
 /// FIPS 180-4 (SHA-256) and RFC 2104 (HMAC) / RFC 5869 (HKDF).
+
+/// Test observation point (Sealed Sender v3 design §11): called with every buffer right after it was wiped, so a
+/// test can check that each one is still zero when the function returns. Null in the app.
+@visibleForTesting
+void Function(Uint8List buffer)? hkdfDebugOnWipe;
+
+/// Zero [buffer] (it held key material, or a value derived from it).
+void _wipe(Uint8List buffer) {
+  buffer.fillRange(0, buffer.length, 0);
+  hkdfDebugOnWipe?.call(buffer);
+}
 
 // ---------------------------------------------------------------------------
 // Pure Dart SHA-256 (FIPS 180-4)
@@ -134,6 +150,11 @@ Uint8List sha256(Uint8List data) {
   _put32(24, h6);
   _put32(28, h7);
 
+  // Sealed Sender v3 design §3.2: the padded input and the schedule held key
+  // material when this hashed one (HMAC keys, HKDF PRK) — wipe them.
+  _wipe(padded);
+  w.fillRange(0, w.length, 0); // a List<int>, not observed by hkdfDebugOnWipe
+
   return result;
 }
 
@@ -146,7 +167,8 @@ Uint8List hmacSha256(Uint8List key, Uint8List data) {
   const blockSize = 64; // SHA-256 block size
 
   // If key is longer than block size, hash it
-  var k = key.length > blockSize ? sha256(key) : key;
+  final hashedKey = key.length > blockSize ? sha256(key) : null;
+  final k = hashedKey ?? key;
 
   // Pad key to block size
   final paddedKey = Uint8List(blockSize);
@@ -171,7 +193,18 @@ Uint8List hmacSha256(Uint8List key, Uint8List data) {
   outerInput.setAll(0, opad);
   outerInput.setAll(blockSize, inner);
 
-  return sha256(outerInput);
+  final result = sha256(outerInput);
+
+  // Every buffer here held the key (or a value derived from it): wipe them
+  // (Sealed Sender v3 design §3.2). The caller's [key] and [data] are theirs.
+  if (hashedKey != null) _wipe(hashedKey);
+  _wipe(paddedKey);
+  _wipe(ipad);
+  _wipe(opad);
+  _wipe(innerInput);
+  _wipe(outerInput);
+  _wipe(inner);
+  return result;
 }
 
 // ---------------------------------------------------------------------------
@@ -198,11 +231,19 @@ Uint8List hkdfExpand(Uint8List prk, Uint8List info, int length) {
     input.setAll(previous.length, info);
     input[input.length - 1] = i;
 
-    previous = hmacSha256(prk, input);
+    final next = hmacSha256(prk, input);
+    _wipe(input);
+    _wipe(previous);
+    previous = next;
     okm.setAll((i - 1) * 32, previous);
   }
+  _wipe(previous);
 
-  return Uint8List.sublistView(okm, 0, length);
+  // A copy of exactly [length] bytes: a view would leave the tail of the last
+  // block (key material) behind the caller's wipe.
+  final out = Uint8List.fromList(Uint8List.sublistView(okm, 0, length));
+  _wipe(okm);
+  return out;
 }
 
 /// Full HKDF: Extract then Expand.
@@ -218,5 +259,7 @@ Uint8List hkdfDerive({
   required int length,
 }) {
   final prk = hkdfExtract(salt, ikm);
-  return hkdfExpand(prk, info, length);
+  final okm = hkdfExpand(prk, info, length);
+  _wipe(prk);
+  return okm;
 }

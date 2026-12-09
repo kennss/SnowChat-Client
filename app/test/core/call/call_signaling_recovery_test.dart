@@ -7,7 +7,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-12-01
-/// @lastUpdated 2026-12-01
+/// @lastUpdated 2026-12-10 (an unattributed failure is not recorded — §15.5). Earlier 2026-12-09 (Sealed Sender v3: the call context; a recovery only for a failure attributable to its sender; a consumed envelope is not handled twice). Earlier 2026-12-01
 ///
 /// @functions
 ///  - _Sessions: the Signal layer of "me" — decrypt always fails; records recoveries and sends
@@ -46,6 +46,18 @@ class _Sessions extends Fake implements SignalSessionManager {
   @override
   SignalProtocolService get signal => me.signal;
 
+  /// Whether a failure is attributed to its sender (Sealed Sender v3 §6.2): the bound record's key matches.
+  bool attributed = true;
+
+  /// The certified identity keys the call path asked about.
+  final asked = <Uint8List>[];
+
+  @override
+  Future<bool> attributeFailure(String snowId, Uint8List certifiedIdentityKey) async {
+    asked.add(certifiedIdentityKey);
+    return attributed;
+  }
+
   @override
   Future<Uint8List> decrypt(
     String senderId,
@@ -53,7 +65,7 @@ class _Sessions extends Fake implements SignalSessionManager {
     Uint8List ciphertext,
     int messageType, {
     required Uint8List certifiedIdentityKey,
-    String? envelopeDeviceId,
+    String? envelopeDeviceId, Uint8List? keepOpenedAs,
   }) async =>
       throw StateError('ratchet out of step');
 
@@ -116,9 +128,10 @@ void main() {
   String fromBob() => base64Encode(
         sealed.seal(
           recipientIdentityPubKey: me.signal.identityPublicKey!,
+          sender: bob.signal.sealingIdentity!,
           drCiphertext: Uint8List.fromList([1, 2, 3, 4]),
           certificate: gv2TestCertificate(serverKey, bob),
-          messageContext: sealedType1to1,
+          messageContext: sealedTypeCall,
         ),
       );
 
@@ -151,5 +164,38 @@ void main() {
     await pumpEventQueue();
     expect(sessions.recoveries, isEmpty);
     expect(sessions.sendsTo, isEmpty);
+  });
+
+  test('a failure not attributable to its sender (no bound record with the '
+      "certificate's key): no recovery, nothing goes out", () async {
+    sessions.attributed = false;
+    sessions.resetRuns = true;
+    await signaling.injectEnvelope(fromBob());
+    await pumpEventQueue();
+    expect(sessions.asked.single, bob.identityKey, reason: "the certificate's key reached the catch");
+    expect(sessions.recoveries, isEmpty);
+    expect(sessions.sendsTo, isEmpty);
+  });
+
+  test('the same envelope again: consumed, not handled twice', () async {
+    final envelope = fromBob();
+    await signaling.injectEnvelope(envelope);
+    await pumpEventQueue();
+    signaling.clearProcessedEnvelopes();
+    await signaling.injectEnvelope(envelope);
+    await pumpEventQueue();
+    expect(sessions.recoveries, hasLength(1));
+  });
+
+  test('an unattributed failure is not recorded: the same envelope is judged again (design §15.5)', () async {
+    sessions.attributed = false;
+    final envelope = fromBob();
+    await signaling.injectEnvelope(envelope);
+    await pumpEventQueue();
+    signaling.clearProcessedEnvelopes();
+    await signaling.injectEnvelope(envelope);
+    await pumpEventQueue();
+    expect(sessions.asked, hasLength(2));
+    expect(sessions.recoveries, isEmpty);
   });
 }

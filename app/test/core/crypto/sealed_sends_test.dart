@@ -15,7 +15,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-11-22
-/// @lastUpdated 2026-12-08 (a community join request travels as a silent control and surfaces as _isRosterJoinRequest; the fake session manager has ensureFreshSession). Earlier 2026-12-01 (SC-39: a message's link preview is read back without `pad` and only when it passes the
+/// @lastUpdated 2026-12-09 (Sealed Sender v3: the sender fakes give the sealing identity and certificateFor). Earlier 2026-12-08 (a community join request travels as a silent control and surfaces as _isRosterJoinRequest; the fake session manager has ensureFreshSession). Earlier 2026-12-01 (SC-39: a message's link preview is read back without `pad` and only when it passes the
 ///              receiver's rules — otherwise the body stays and only the preview goes; a peer's own metadata key of
 ///              that name never survives). Earlier 2026-12-01 (privacy switches on — SC-44 §3.1 gates receipts). Earlier 2026-11-29 (A-15: no wire clientMessageId — the socket gets the envelope only, so the
 ///              wire-id cases are gone; the delivery receipt is a silent control read back as
@@ -51,9 +51,19 @@ import 'package:snowchat/core/privacy/privacy_switches.dart';
 import '../group_v2/gv2_session_support.dart' show gv2TestCertificate;
 import 'identity_test_support.dart';
 
+/// The server's certificate names another identity key, even after the refetch.
+class _MismatchCertificates extends Fake implements SenderCertificateManager {
+  @override
+  Future<SenderCertificate> certificateFor(Uint8List identityPublicKey) async =>
+      throw const SealingIdentityMismatch();
+}
+
 class _SenderSignal extends Fake implements SignalProtocolService {
   final Uint8List? peerIdentity;
-  _SenderSignal(this.peerIdentity);
+  _SenderSignal(this.peerIdentity, [this.sealingIdentity]);
+
+  @override
+  final SealingIdentity? sealingIdentity;
 
   @override
   Uint8List? getRemoteIdentityKey(String recipientId) => peerIdentity;
@@ -125,6 +135,9 @@ class _Certificates extends Fake implements SenderCertificateManager {
 
   @override
   Future<SenderCertificate> getCertificate() async => certificate;
+
+  @override
+  Future<SenderCertificate> certificateFor(Uint8List identityPublicKey) async => certificate;
 }
 
 /// The recipient's Signal layer: real identity keys; decrypt gives back the
@@ -147,7 +160,7 @@ class _ReceiverSessions extends Fake implements SignalSessionManager {
     Uint8List ciphertext,
     int messageType, {
     required Uint8List certifiedIdentityKey,
-    String? envelopeDeviceId,
+    String? envelopeDeviceId, Uint8List? keepOpenedAs,
   }) async => ciphertext;
 }
 
@@ -175,7 +188,7 @@ void main() {
     sealed = SealedSenderService(
       trustedServerKeys: [Uint8List.fromList(serverKey.verifyKey.asTypedList)],
     );
-    aliceSessions = _SenderSessions(_SenderSignal(bob.signal.identityPublicKey));
+    aliceSessions = _SenderSessions(_SenderSignal(bob.signal.identityPublicKey, alice.signal.sealingIdentity));
     socket = _Socket();
     aliceHandler = EncryptedMessageHandler(
       sessionManager: aliceSessions,
@@ -380,7 +393,7 @@ void main() {
     expect(await aliceHandler.sendSealedSessionReset(bob.snowId), isFalse);
     socket.connected = true;
     final noIdentity = EncryptedMessageHandler(
-      sessionManager: _SenderSessions(_SenderSignal(null))
+      sessionManager: _SenderSessions(_SenderSignal(null, alice.signal.sealingIdentity))
         ..encrypted.clear(),
       socketManager: socket,
       sealedSenderService: sealed,
@@ -390,6 +403,24 @@ void main() {
     expect(await noIdentity.sendSealedSessionReset(bob.snowId), isFalse);
     expect(socket.sent, isEmpty);
     expect(aliceSessions.encrypted, isEmpty);
+  });
+
+  test('Sealed Sender v3 §5: a certificate for another identity key fails the send before it encrypts — '
+      'the ratchet does not move, nothing is sent', () async {
+    final mismatched = EncryptedMessageHandler(
+      sessionManager: aliceSessions,
+      socketManager: socket,
+      sealedSenderService: sealed,
+      senderCertificateManager: _MismatchCertificates(),
+      isBlocked: (_) async => false,
+    );
+    try {
+      await mismatched.sendSealedSessionReset(bob.snowId);
+    } on SealingIdentityMismatch {
+      // Either form of failure is fine; what matters is below.
+    }
+    expect(aliceSessions.encrypted, isEmpty);
+    expect(socket.sent, isEmpty);
   });
 
   test('every inner plaintext is padded with spaces to a multiple of 512 '

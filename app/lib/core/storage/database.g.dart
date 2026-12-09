@@ -9378,6 +9378,17 @@ class $Gv2InboxRowsTable extends Gv2InboxRows
     type: DriftSqlType.int,
     requiredDuringInsert: true,
   );
+  static const VerificationMeta _serverDayMeta = const VerificationMeta(
+    'serverDay',
+  );
+  @override
+  late final GeneratedColumn<int> serverDay = GeneratedColumn<int>(
+    'server_day',
+    aliasedName,
+    true,
+    type: DriftSqlType.int,
+    requiredDuringInsert: false,
+  );
   static const VerificationMeta _attemptsMeta = const VerificationMeta(
     'attempts',
   );
@@ -9402,6 +9413,7 @@ class $Gv2InboxRowsTable extends Gv2InboxRows
     state,
     waitFor,
     receivedAtMs,
+    serverDay,
     attempts,
   ];
   @override
@@ -9478,6 +9490,12 @@ class $Gv2InboxRowsTable extends Gv2InboxRows
     } else if (isInserting) {
       context.missing(_receivedAtMsMeta);
     }
+    if (data.containsKey('server_day')) {
+      context.handle(
+        _serverDayMeta,
+        serverDay.isAcceptableOrUnknown(data['server_day']!, _serverDayMeta),
+      );
+    }
     if (data.containsKey('attempts')) {
       context.handle(
         _attemptsMeta,
@@ -9537,6 +9555,10 @@ class $Gv2InboxRowsTable extends Gv2InboxRows
         DriftSqlType.int,
         data['${effectivePrefix}received_at_ms'],
       )!,
+      serverDay: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}server_day'],
+      ),
       attempts: attachedDatabase.typeMapping.read(
         DriftSqlType.int,
         data['${effectivePrefix}attempts'],
@@ -9586,6 +9608,12 @@ class Gv2InboxRow extends DataClass implements Insertable<Gv2InboxRow> {
   final String? waitFor;
   final int receivedAtMs;
 
+  /// The UTC day (days since the epoch) the server took the row in, as its
+  /// queue reported it; null for a row that did not come from the queue (an
+  /// invite kept from the 1:1 path). A pairwise envelope's sender certificate
+  /// must be valid then (Sealed Sender v3 design §15.2).
+  final int? serverDay;
+
   /// Failed handling attempts (the handler threw). The row is dropped after
   /// a few.
   final int attempts;
@@ -9600,6 +9628,7 @@ class Gv2InboxRow extends DataClass implements Insertable<Gv2InboxRow> {
     required this.state,
     this.waitFor,
     required this.receivedAtMs,
+    this.serverDay,
     required this.attempts,
   });
   @override
@@ -9627,6 +9656,9 @@ class Gv2InboxRow extends DataClass implements Insertable<Gv2InboxRow> {
       map['wait_for'] = Variable<String>(waitFor);
     }
     map['received_at_ms'] = Variable<int>(receivedAtMs);
+    if (!nullToAbsent || serverDay != null) {
+      map['server_day'] = Variable<int>(serverDay);
+    }
     map['attempts'] = Variable<int>(attempts);
     return map;
   }
@@ -9647,6 +9679,9 @@ class Gv2InboxRow extends DataClass implements Insertable<Gv2InboxRow> {
           ? const Value.absent()
           : Value(waitFor),
       receivedAtMs: Value(receivedAtMs),
+      serverDay: serverDay == null && nullToAbsent
+          ? const Value.absent()
+          : Value(serverDay),
       attempts: Value(attempts),
     );
   }
@@ -9671,6 +9706,7 @@ class Gv2InboxRow extends DataClass implements Insertable<Gv2InboxRow> {
       ),
       waitFor: serializer.fromJson<String?>(json['waitFor']),
       receivedAtMs: serializer.fromJson<int>(json['receivedAtMs']),
+      serverDay: serializer.fromJson<int?>(json['serverDay']),
       attempts: serializer.fromJson<int>(json['attempts']),
     );
   }
@@ -9692,6 +9728,7 @@ class Gv2InboxRow extends DataClass implements Insertable<Gv2InboxRow> {
       ),
       'waitFor': serializer.toJson<String?>(waitFor),
       'receivedAtMs': serializer.toJson<int>(receivedAtMs),
+      'serverDay': serializer.toJson<int?>(serverDay),
       'attempts': serializer.toJson<int>(attempts),
     };
   }
@@ -9707,6 +9744,7 @@ class Gv2InboxRow extends DataClass implements Insertable<Gv2InboxRow> {
     Gv2InboxState? state,
     Value<String?> waitFor = const Value.absent(),
     int? receivedAtMs,
+    Value<int?> serverDay = const Value.absent(),
     int? attempts,
   }) => Gv2InboxRow(
     localId: localId ?? this.localId,
@@ -9719,6 +9757,7 @@ class Gv2InboxRow extends DataClass implements Insertable<Gv2InboxRow> {
     state: state ?? this.state,
     waitFor: waitFor.present ? waitFor.value : this.waitFor,
     receivedAtMs: receivedAtMs ?? this.receivedAtMs,
+    serverDay: serverDay.present ? serverDay.value : this.serverDay,
     attempts: attempts ?? this.attempts,
   );
   Gv2InboxRow copyWithCompanion(Gv2InboxRowsCompanion data) {
@@ -9737,6 +9776,7 @@ class Gv2InboxRow extends DataClass implements Insertable<Gv2InboxRow> {
       receivedAtMs: data.receivedAtMs.present
           ? data.receivedAtMs.value
           : this.receivedAtMs,
+      serverDay: data.serverDay.present ? data.serverDay.value : this.serverDay,
       attempts: data.attempts.present ? data.attempts.value : this.attempts,
     );
   }
@@ -9754,6 +9794,7 @@ class Gv2InboxRow extends DataClass implements Insertable<Gv2InboxRow> {
           ..write('state: $state, ')
           ..write('waitFor: $waitFor, ')
           ..write('receivedAtMs: $receivedAtMs, ')
+          ..write('serverDay: $serverDay, ')
           ..write('attempts: $attempts')
           ..write(')'))
         .toString();
@@ -9771,6 +9812,7 @@ class Gv2InboxRow extends DataClass implements Insertable<Gv2InboxRow> {
     state,
     waitFor,
     receivedAtMs,
+    serverDay,
     attempts,
   );
   @override
@@ -9787,6 +9829,7 @@ class Gv2InboxRow extends DataClass implements Insertable<Gv2InboxRow> {
           other.state == this.state &&
           other.waitFor == this.waitFor &&
           other.receivedAtMs == this.receivedAtMs &&
+          other.serverDay == this.serverDay &&
           other.attempts == this.attempts);
 }
 
@@ -9801,6 +9844,7 @@ class Gv2InboxRowsCompanion extends UpdateCompanion<Gv2InboxRow> {
   final Value<Gv2InboxState> state;
   final Value<String?> waitFor;
   final Value<int> receivedAtMs;
+  final Value<int?> serverDay;
   final Value<int> attempts;
   const Gv2InboxRowsCompanion({
     this.localId = const Value.absent(),
@@ -9813,6 +9857,7 @@ class Gv2InboxRowsCompanion extends UpdateCompanion<Gv2InboxRow> {
     this.state = const Value.absent(),
     this.waitFor = const Value.absent(),
     this.receivedAtMs = const Value.absent(),
+    this.serverDay = const Value.absent(),
     this.attempts = const Value.absent(),
   });
   Gv2InboxRowsCompanion.insert({
@@ -9826,6 +9871,7 @@ class Gv2InboxRowsCompanion extends UpdateCompanion<Gv2InboxRow> {
     required Gv2InboxState state,
     this.waitFor = const Value.absent(),
     required int receivedAtMs,
+    this.serverDay = const Value.absent(),
     this.attempts = const Value.absent(),
   }) : serverRowId = Value(serverRowId),
        digest = Value(digest),
@@ -9844,6 +9890,7 @@ class Gv2InboxRowsCompanion extends UpdateCompanion<Gv2InboxRow> {
     Expression<String>? state,
     Expression<String>? waitFor,
     Expression<int>? receivedAtMs,
+    Expression<int>? serverDay,
     Expression<int>? attempts,
   }) {
     return RawValuesInsertable({
@@ -9857,6 +9904,7 @@ class Gv2InboxRowsCompanion extends UpdateCompanion<Gv2InboxRow> {
       if (state != null) 'state': state,
       if (waitFor != null) 'wait_for': waitFor,
       if (receivedAtMs != null) 'received_at_ms': receivedAtMs,
+      if (serverDay != null) 'server_day': serverDay,
       if (attempts != null) 'attempts': attempts,
     });
   }
@@ -9872,6 +9920,7 @@ class Gv2InboxRowsCompanion extends UpdateCompanion<Gv2InboxRow> {
     Value<Gv2InboxState>? state,
     Value<String?>? waitFor,
     Value<int>? receivedAtMs,
+    Value<int?>? serverDay,
     Value<int>? attempts,
   }) {
     return Gv2InboxRowsCompanion(
@@ -9885,6 +9934,7 @@ class Gv2InboxRowsCompanion extends UpdateCompanion<Gv2InboxRow> {
       state: state ?? this.state,
       waitFor: waitFor ?? this.waitFor,
       receivedAtMs: receivedAtMs ?? this.receivedAtMs,
+      serverDay: serverDay ?? this.serverDay,
       attempts: attempts ?? this.attempts,
     );
   }
@@ -9926,6 +9976,9 @@ class Gv2InboxRowsCompanion extends UpdateCompanion<Gv2InboxRow> {
     if (receivedAtMs.present) {
       map['received_at_ms'] = Variable<int>(receivedAtMs.value);
     }
+    if (serverDay.present) {
+      map['server_day'] = Variable<int>(serverDay.value);
+    }
     if (attempts.present) {
       map['attempts'] = Variable<int>(attempts.value);
     }
@@ -9945,6 +9998,7 @@ class Gv2InboxRowsCompanion extends UpdateCompanion<Gv2InboxRow> {
           ..write('state: $state, ')
           ..write('waitFor: $waitFor, ')
           ..write('receivedAtMs: $receivedAtMs, ')
+          ..write('serverDay: $serverDay, ')
           ..write('attempts: $attempts')
           ..write(')'))
         .toString();
@@ -18308,6 +18362,288 @@ class OrgPeerProofsCompanion extends UpdateCompanion<OrgPeerProofRow> {
   }
 }
 
+class $SealedConsumedTable extends SealedConsumed
+    with TableInfo<$SealedConsumedTable, SealedConsumedRow> {
+  @override
+  final GeneratedDatabase attachedDatabase;
+  final String? _alias;
+  $SealedConsumedTable(this.attachedDatabase, [this._alias]);
+  static const VerificationMeta _ekHashMeta = const VerificationMeta('ekHash');
+  @override
+  late final GeneratedColumn<Uint8List> ekHash = GeneratedColumn<Uint8List>(
+    'ek_hash',
+    aliasedName,
+    false,
+    type: DriftSqlType.blob,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _senderTagMeta = const VerificationMeta(
+    'senderTag',
+  );
+  @override
+  late final GeneratedColumn<Uint8List> senderTag = GeneratedColumn<Uint8List>(
+    'sender_tag',
+    aliasedName,
+    false,
+    type: DriftSqlType.blob,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _expiresAtMsMeta = const VerificationMeta(
+    'expiresAtMs',
+  );
+  @override
+  late final GeneratedColumn<int> expiresAtMs = GeneratedColumn<int>(
+    'expires_at_ms',
+    aliasedName,
+    false,
+    type: DriftSqlType.int,
+    requiredDuringInsert: true,
+  );
+  @override
+  List<GeneratedColumn> get $columns => [ekHash, senderTag, expiresAtMs];
+  @override
+  String get aliasedName => _alias ?? actualTableName;
+  @override
+  String get actualTableName => $name;
+  static const String $name = 'sealed_consumed';
+  @override
+  VerificationContext validateIntegrity(
+    Insertable<SealedConsumedRow> instance, {
+    bool isInserting = false,
+  }) {
+    final context = VerificationContext();
+    final data = instance.toColumns(true);
+    if (data.containsKey('ek_hash')) {
+      context.handle(
+        _ekHashMeta,
+        ekHash.isAcceptableOrUnknown(data['ek_hash']!, _ekHashMeta),
+      );
+    } else if (isInserting) {
+      context.missing(_ekHashMeta);
+    }
+    if (data.containsKey('sender_tag')) {
+      context.handle(
+        _senderTagMeta,
+        senderTag.isAcceptableOrUnknown(data['sender_tag']!, _senderTagMeta),
+      );
+    } else if (isInserting) {
+      context.missing(_senderTagMeta);
+    }
+    if (data.containsKey('expires_at_ms')) {
+      context.handle(
+        _expiresAtMsMeta,
+        expiresAtMs.isAcceptableOrUnknown(
+          data['expires_at_ms']!,
+          _expiresAtMsMeta,
+        ),
+      );
+    } else if (isInserting) {
+      context.missing(_expiresAtMsMeta);
+    }
+    return context;
+  }
+
+  @override
+  Set<GeneratedColumn> get $primaryKey => {ekHash};
+  @override
+  SealedConsumedRow map(Map<String, dynamic> data, {String? tablePrefix}) {
+    final effectivePrefix = tablePrefix != null ? '$tablePrefix.' : '';
+    return SealedConsumedRow(
+      ekHash: attachedDatabase.typeMapping.read(
+        DriftSqlType.blob,
+        data['${effectivePrefix}ek_hash'],
+      )!,
+      senderTag: attachedDatabase.typeMapping.read(
+        DriftSqlType.blob,
+        data['${effectivePrefix}sender_tag'],
+      )!,
+      expiresAtMs: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}expires_at_ms'],
+      )!,
+    );
+  }
+
+  @override
+  $SealedConsumedTable createAlias(String alias) {
+    return $SealedConsumedTable(attachedDatabase, alias);
+  }
+}
+
+class SealedConsumedRow extends DataClass
+    implements Insertable<SealedConsumedRow> {
+  /// SHA-256 of the envelope's ephemeral public key (32 bytes).
+  final Uint8List ekHash;
+
+  /// HMAC-SHA256 of the attributed sender's snowId under this device's key (32 bytes).
+  final Uint8List senderTag;
+
+  /// When the record may go (local clock, ms): the time it was written plus twice the envelope time window.
+  final int expiresAtMs;
+  const SealedConsumedRow({
+    required this.ekHash,
+    required this.senderTag,
+    required this.expiresAtMs,
+  });
+  @override
+  Map<String, Expression> toColumns(bool nullToAbsent) {
+    final map = <String, Expression>{};
+    map['ek_hash'] = Variable<Uint8List>(ekHash);
+    map['sender_tag'] = Variable<Uint8List>(senderTag);
+    map['expires_at_ms'] = Variable<int>(expiresAtMs);
+    return map;
+  }
+
+  SealedConsumedCompanion toCompanion(bool nullToAbsent) {
+    return SealedConsumedCompanion(
+      ekHash: Value(ekHash),
+      senderTag: Value(senderTag),
+      expiresAtMs: Value(expiresAtMs),
+    );
+  }
+
+  factory SealedConsumedRow.fromJson(
+    Map<String, dynamic> json, {
+    ValueSerializer? serializer,
+  }) {
+    serializer ??= driftRuntimeOptions.defaultSerializer;
+    return SealedConsumedRow(
+      ekHash: serializer.fromJson<Uint8List>(json['ekHash']),
+      senderTag: serializer.fromJson<Uint8List>(json['senderTag']),
+      expiresAtMs: serializer.fromJson<int>(json['expiresAtMs']),
+    );
+  }
+  @override
+  Map<String, dynamic> toJson({ValueSerializer? serializer}) {
+    serializer ??= driftRuntimeOptions.defaultSerializer;
+    return <String, dynamic>{
+      'ekHash': serializer.toJson<Uint8List>(ekHash),
+      'senderTag': serializer.toJson<Uint8List>(senderTag),
+      'expiresAtMs': serializer.toJson<int>(expiresAtMs),
+    };
+  }
+
+  SealedConsumedRow copyWith({
+    Uint8List? ekHash,
+    Uint8List? senderTag,
+    int? expiresAtMs,
+  }) => SealedConsumedRow(
+    ekHash: ekHash ?? this.ekHash,
+    senderTag: senderTag ?? this.senderTag,
+    expiresAtMs: expiresAtMs ?? this.expiresAtMs,
+  );
+  SealedConsumedRow copyWithCompanion(SealedConsumedCompanion data) {
+    return SealedConsumedRow(
+      ekHash: data.ekHash.present ? data.ekHash.value : this.ekHash,
+      senderTag: data.senderTag.present ? data.senderTag.value : this.senderTag,
+      expiresAtMs: data.expiresAtMs.present
+          ? data.expiresAtMs.value
+          : this.expiresAtMs,
+    );
+  }
+
+  @override
+  String toString() {
+    return (StringBuffer('SealedConsumedRow(')
+          ..write('ekHash: $ekHash, ')
+          ..write('senderTag: $senderTag, ')
+          ..write('expiresAtMs: $expiresAtMs')
+          ..write(')'))
+        .toString();
+  }
+
+  @override
+  int get hashCode => Object.hash(
+    $driftBlobEquality.hash(ekHash),
+    $driftBlobEquality.hash(senderTag),
+    expiresAtMs,
+  );
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      (other is SealedConsumedRow &&
+          $driftBlobEquality.equals(other.ekHash, this.ekHash) &&
+          $driftBlobEquality.equals(other.senderTag, this.senderTag) &&
+          other.expiresAtMs == this.expiresAtMs);
+}
+
+class SealedConsumedCompanion extends UpdateCompanion<SealedConsumedRow> {
+  final Value<Uint8List> ekHash;
+  final Value<Uint8List> senderTag;
+  final Value<int> expiresAtMs;
+  final Value<int> rowid;
+  const SealedConsumedCompanion({
+    this.ekHash = const Value.absent(),
+    this.senderTag = const Value.absent(),
+    this.expiresAtMs = const Value.absent(),
+    this.rowid = const Value.absent(),
+  });
+  SealedConsumedCompanion.insert({
+    required Uint8List ekHash,
+    required Uint8List senderTag,
+    required int expiresAtMs,
+    this.rowid = const Value.absent(),
+  }) : ekHash = Value(ekHash),
+       senderTag = Value(senderTag),
+       expiresAtMs = Value(expiresAtMs);
+  static Insertable<SealedConsumedRow> custom({
+    Expression<Uint8List>? ekHash,
+    Expression<Uint8List>? senderTag,
+    Expression<int>? expiresAtMs,
+    Expression<int>? rowid,
+  }) {
+    return RawValuesInsertable({
+      if (ekHash != null) 'ek_hash': ekHash,
+      if (senderTag != null) 'sender_tag': senderTag,
+      if (expiresAtMs != null) 'expires_at_ms': expiresAtMs,
+      if (rowid != null) 'rowid': rowid,
+    });
+  }
+
+  SealedConsumedCompanion copyWith({
+    Value<Uint8List>? ekHash,
+    Value<Uint8List>? senderTag,
+    Value<int>? expiresAtMs,
+    Value<int>? rowid,
+  }) {
+    return SealedConsumedCompanion(
+      ekHash: ekHash ?? this.ekHash,
+      senderTag: senderTag ?? this.senderTag,
+      expiresAtMs: expiresAtMs ?? this.expiresAtMs,
+      rowid: rowid ?? this.rowid,
+    );
+  }
+
+  @override
+  Map<String, Expression> toColumns(bool nullToAbsent) {
+    final map = <String, Expression>{};
+    if (ekHash.present) {
+      map['ek_hash'] = Variable<Uint8List>(ekHash.value);
+    }
+    if (senderTag.present) {
+      map['sender_tag'] = Variable<Uint8List>(senderTag.value);
+    }
+    if (expiresAtMs.present) {
+      map['expires_at_ms'] = Variable<int>(expiresAtMs.value);
+    }
+    if (rowid.present) {
+      map['rowid'] = Variable<int>(rowid.value);
+    }
+    return map;
+  }
+
+  @override
+  String toString() {
+    return (StringBuffer('SealedConsumedCompanion(')
+          ..write('ekHash: $ekHash, ')
+          ..write('senderTag: $senderTag, ')
+          ..write('expiresAtMs: $expiresAtMs, ')
+          ..write('rowid: $rowid')
+          ..write(')'))
+        .toString();
+  }
+}
+
 abstract class _$SnowDatabase extends GeneratedDatabase {
   _$SnowDatabase(QueryExecutor e) : super(e);
   $SnowDatabaseManager get managers => $SnowDatabaseManager(this);
@@ -18363,6 +18699,7 @@ abstract class _$SnowDatabase extends GeneratedDatabase {
   late final $ContactSyncStatesTable contactSyncStates =
       $ContactSyncStatesTable(this);
   late final $OrgPeerProofsTable orgPeerProofs = $OrgPeerProofsTable(this);
+  late final $SealedConsumedTable sealedConsumed = $SealedConsumedTable(this);
   late final Index idxMessagesPeerClient = Index(
     'idx_messages_peer_client',
     'CREATE UNIQUE INDEX idx_messages_peer_client ON local_messages (sender_snowchat_id, peer_client_id)',
@@ -18382,6 +18719,10 @@ abstract class _$SnowDatabase extends GeneratedDatabase {
   late final Index idxDirectOutboxPeer = Index(
     'idx_direct_outbox_peer',
     'CREATE INDEX idx_direct_outbox_peer ON direct_outbox (peer, created_at_ms)',
+  );
+  late final Index idxSealedConsumedSender = Index(
+    'idx_sealed_consumed_sender',
+    'CREATE INDEX idx_sealed_consumed_sender ON sealed_consumed (sender_tag)',
   );
   late final MessageDao messageDao = MessageDao(this as SnowDatabase);
   late final ConversationDao conversationDao = ConversationDao(
@@ -18446,11 +18787,13 @@ abstract class _$SnowDatabase extends GeneratedDatabase {
     peerAliases,
     contactSyncStates,
     orgPeerProofs,
+    sealedConsumed,
     idxMessagesPeerClient,
     idxGv2MembersSnow,
     idxGv2InboxLane,
     idxGv2SeenRow,
     idxDirectOutboxPeer,
+    idxSealedConsumedSender,
   ];
 }
 
@@ -22760,6 +23103,7 @@ typedef $$Gv2InboxRowsTableCreateCompanionBuilder =
       required Gv2InboxState state,
       Value<String?> waitFor,
       required int receivedAtMs,
+      Value<int?> serverDay,
       Value<int> attempts,
     });
 typedef $$Gv2InboxRowsTableUpdateCompanionBuilder =
@@ -22774,6 +23118,7 @@ typedef $$Gv2InboxRowsTableUpdateCompanionBuilder =
       Value<Gv2InboxState> state,
       Value<String?> waitFor,
       Value<int> receivedAtMs,
+      Value<int?> serverDay,
       Value<int> attempts,
     });
 
@@ -22835,6 +23180,11 @@ class $$Gv2InboxRowsTableFilterComposer
 
   ColumnFilters<int> get receivedAtMs => $composableBuilder(
     column: $table.receivedAtMs,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<int> get serverDay => $composableBuilder(
+    column: $table.serverDay,
     builder: (column) => ColumnFilters(column),
   );
 
@@ -22903,6 +23253,11 @@ class $$Gv2InboxRowsTableOrderingComposer
     builder: (column) => ColumnOrderings(column),
   );
 
+  ColumnOrderings<int> get serverDay => $composableBuilder(
+    column: $table.serverDay,
+    builder: (column) => ColumnOrderings(column),
+  );
+
   ColumnOrderings<int> get attempts => $composableBuilder(
     column: $table.attempts,
     builder: (column) => ColumnOrderings(column),
@@ -22952,6 +23307,9 @@ class $$Gv2InboxRowsTableAnnotationComposer
     builder: (column) => column,
   );
 
+  GeneratedColumn<int> get serverDay =>
+      $composableBuilder(column: $table.serverDay, builder: (column) => column);
+
   GeneratedColumn<int> get attempts =>
       $composableBuilder(column: $table.attempts, builder: (column) => column);
 }
@@ -22997,6 +23355,7 @@ class $$Gv2InboxRowsTableTableManager
                 Value<Gv2InboxState> state = const Value.absent(),
                 Value<String?> waitFor = const Value.absent(),
                 Value<int> receivedAtMs = const Value.absent(),
+                Value<int?> serverDay = const Value.absent(),
                 Value<int> attempts = const Value.absent(),
               }) => Gv2InboxRowsCompanion(
                 localId: localId,
@@ -23009,6 +23368,7 @@ class $$Gv2InboxRowsTableTableManager
                 state: state,
                 waitFor: waitFor,
                 receivedAtMs: receivedAtMs,
+                serverDay: serverDay,
                 attempts: attempts,
               ),
           createCompanionCallback:
@@ -23023,6 +23383,7 @@ class $$Gv2InboxRowsTableTableManager
                 required Gv2InboxState state,
                 Value<String?> waitFor = const Value.absent(),
                 required int receivedAtMs,
+                Value<int?> serverDay = const Value.absent(),
                 Value<int> attempts = const Value.absent(),
               }) => Gv2InboxRowsCompanion.insert(
                 localId: localId,
@@ -23035,6 +23396,7 @@ class $$Gv2InboxRowsTableTableManager
                 state: state,
                 waitFor: waitFor,
                 receivedAtMs: receivedAtMs,
+                serverDay: serverDay,
                 attempts: attempts,
               ),
           withReferenceMapper: (p0) => p0
@@ -27361,6 +27723,176 @@ typedef $$OrgPeerProofsTableProcessedTableManager =
       OrgPeerProofRow,
       PrefetchHooks Function()
     >;
+typedef $$SealedConsumedTableCreateCompanionBuilder =
+    SealedConsumedCompanion Function({
+      required Uint8List ekHash,
+      required Uint8List senderTag,
+      required int expiresAtMs,
+      Value<int> rowid,
+    });
+typedef $$SealedConsumedTableUpdateCompanionBuilder =
+    SealedConsumedCompanion Function({
+      Value<Uint8List> ekHash,
+      Value<Uint8List> senderTag,
+      Value<int> expiresAtMs,
+      Value<int> rowid,
+    });
+
+class $$SealedConsumedTableFilterComposer
+    extends Composer<_$SnowDatabase, $SealedConsumedTable> {
+  $$SealedConsumedTableFilterComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  ColumnFilters<Uint8List> get ekHash => $composableBuilder(
+    column: $table.ekHash,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<Uint8List> get senderTag => $composableBuilder(
+    column: $table.senderTag,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<int> get expiresAtMs => $composableBuilder(
+    column: $table.expiresAtMs,
+    builder: (column) => ColumnFilters(column),
+  );
+}
+
+class $$SealedConsumedTableOrderingComposer
+    extends Composer<_$SnowDatabase, $SealedConsumedTable> {
+  $$SealedConsumedTableOrderingComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  ColumnOrderings<Uint8List> get ekHash => $composableBuilder(
+    column: $table.ekHash,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<Uint8List> get senderTag => $composableBuilder(
+    column: $table.senderTag,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<int> get expiresAtMs => $composableBuilder(
+    column: $table.expiresAtMs,
+    builder: (column) => ColumnOrderings(column),
+  );
+}
+
+class $$SealedConsumedTableAnnotationComposer
+    extends Composer<_$SnowDatabase, $SealedConsumedTable> {
+  $$SealedConsumedTableAnnotationComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  GeneratedColumn<Uint8List> get ekHash =>
+      $composableBuilder(column: $table.ekHash, builder: (column) => column);
+
+  GeneratedColumn<Uint8List> get senderTag =>
+      $composableBuilder(column: $table.senderTag, builder: (column) => column);
+
+  GeneratedColumn<int> get expiresAtMs => $composableBuilder(
+    column: $table.expiresAtMs,
+    builder: (column) => column,
+  );
+}
+
+class $$SealedConsumedTableTableManager
+    extends
+        RootTableManager<
+          _$SnowDatabase,
+          $SealedConsumedTable,
+          SealedConsumedRow,
+          $$SealedConsumedTableFilterComposer,
+          $$SealedConsumedTableOrderingComposer,
+          $$SealedConsumedTableAnnotationComposer,
+          $$SealedConsumedTableCreateCompanionBuilder,
+          $$SealedConsumedTableUpdateCompanionBuilder,
+          (
+            SealedConsumedRow,
+            BaseReferences<
+              _$SnowDatabase,
+              $SealedConsumedTable,
+              SealedConsumedRow
+            >,
+          ),
+          SealedConsumedRow,
+          PrefetchHooks Function()
+        > {
+  $$SealedConsumedTableTableManager(
+    _$SnowDatabase db,
+    $SealedConsumedTable table,
+  ) : super(
+        TableManagerState(
+          db: db,
+          table: table,
+          createFilteringComposer: () =>
+              $$SealedConsumedTableFilterComposer($db: db, $table: table),
+          createOrderingComposer: () =>
+              $$SealedConsumedTableOrderingComposer($db: db, $table: table),
+          createComputedFieldComposer: () =>
+              $$SealedConsumedTableAnnotationComposer($db: db, $table: table),
+          updateCompanionCallback:
+              ({
+                Value<Uint8List> ekHash = const Value.absent(),
+                Value<Uint8List> senderTag = const Value.absent(),
+                Value<int> expiresAtMs = const Value.absent(),
+                Value<int> rowid = const Value.absent(),
+              }) => SealedConsumedCompanion(
+                ekHash: ekHash,
+                senderTag: senderTag,
+                expiresAtMs: expiresAtMs,
+                rowid: rowid,
+              ),
+          createCompanionCallback:
+              ({
+                required Uint8List ekHash,
+                required Uint8List senderTag,
+                required int expiresAtMs,
+                Value<int> rowid = const Value.absent(),
+              }) => SealedConsumedCompanion.insert(
+                ekHash: ekHash,
+                senderTag: senderTag,
+                expiresAtMs: expiresAtMs,
+                rowid: rowid,
+              ),
+          withReferenceMapper: (p0) => p0
+              .map((e) => (e.readTable(table), BaseReferences(db, table, e)))
+              .toList(),
+          prefetchHooksCallback: null,
+        ),
+      );
+}
+
+typedef $$SealedConsumedTableProcessedTableManager =
+    ProcessedTableManager<
+      _$SnowDatabase,
+      $SealedConsumedTable,
+      SealedConsumedRow,
+      $$SealedConsumedTableFilterComposer,
+      $$SealedConsumedTableOrderingComposer,
+      $$SealedConsumedTableAnnotationComposer,
+      $$SealedConsumedTableCreateCompanionBuilder,
+      $$SealedConsumedTableUpdateCompanionBuilder,
+      (
+        SealedConsumedRow,
+        BaseReferences<_$SnowDatabase, $SealedConsumedTable, SealedConsumedRow>,
+      ),
+      SealedConsumedRow,
+      PrefetchHooks Function()
+    >;
 
 class $SnowDatabaseManager {
   final _$SnowDatabase _db;
@@ -27431,4 +27963,6 @@ class $SnowDatabaseManager {
       $$ContactSyncStatesTableTableManager(_db, _db.contactSyncStates);
   $$OrgPeerProofsTableTableManager get orgPeerProofs =>
       $$OrgPeerProofsTableTableManager(_db, _db.orgPeerProofs);
+  $$SealedConsumedTableTableManager get sealedConsumed =>
+      $$SealedConsumedTableTableManager(_db, _db.sealedConsumed);
 }

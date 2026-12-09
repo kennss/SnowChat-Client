@@ -1,22 +1,42 @@
 /// @file        sealed_sender.dart
-/// @description Sealed Sender service. seal() encryption / unseal() decryption, replay cache, padding handling
+/// @description Sealed Sender service, envelope format v3 (design 2026-12-09-sealed-sender-v2-design): two layers —
+///              an ephemeral layer that hides the sender's identity key, and a static layer keyed by the sender's
+///              identity key, so only the holder of the certificate's identity key can make an envelope in its
+///              name. seal() / unseal(), the in-memory consumed-envelope cache, padding.
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-04-11
-/// @lastUpdated 2026-12-09 (the replay cache records an envelope only when the caller says its inner ciphertext
-///              decrypted — markConsumed. unseal() recorded it at once, so a decrypt that failed for a passing reason
-///              (the session manager not ready right after a login) made every retry "Sealed message rejected" and the
-///              message was lost). Earlier 2026-11-22 (SealedSenderService takes the server keys pinned in the build —
-///              trustedServerKeys, any of which may sign a certificate; no key fetched at run time
-///              — SC-06). Earlier 2026-08-03 (F3: Step 9 comment refreshed — the identity cross-check is now performed by SignalProtocolService.resolveSealedMessageType() before DR decrypt for prekey messages, binding the returned certificate identity to the X3DH-header identity; closes a Step 9 gap that was documented but never implemented pre-F3. No code change here — unseal already returns senderIdentityKey). Earlier 2026-04-26 (header English translation)
+/// @lastUpdated 2026-12-10 (design §15: windows per context — 8 days for 1:1/group (7-day retention + skew), 5 min for
+///              calls; timestamps outside (0, 2^53) refused; certificate expiry at the server's receive time; the
+///              in-memory consumed record kept per sender). Earlier 2026-12-09 (envelope v3 — version byte 0x03 (0x02 is the group v2 envelope), ephemeral + static
+///              layers, nonces derived and never read from the wire, a call context 0x03 checked by every unseal,
+///              certificate expiry judged at the envelope's authenticated timestamp, one rejection error for every
+///              failure; SealingIdentity keeps the identity private key inside its owner; the replay check moved to
+///              the callers (isConsumed before unseal, markConsumed once the outcome is final — design §7.1)).
+///              Earlier 2026-12-09 (markConsumed after the inner decrypt). Earlier 2026-11-22 (trustedServerKeys
+///              pinned in the build — SC-06). Earlier 2026-08-03 (F3 Step 9 comment). Earlier 2026-04-26 (header
+///              English translation)
 ///
 /// @functions
-///  - SealedSenderService: Sealed Sender encryption/decryption service
-///  - SealedSenderService.seal(): Seal DR ciphertext with recipient IK (ephemeral DH -> HKDF -> XSalsa20-Poly1305)
-///  - SealedSenderService.unseal(): Unseal (replay check -> DH -> HKDF -> decrypt -> certificate verify)
-///  - SealedSenderService.markConsumed(): record the envelope as consumed once the inner ciphertext decrypted
-///  - UnsealedMessage: Unseal result data class
-///  - _ReplayCache: EK_seal based LRU replay cache (10K entries, 24h TTL)
+///  - SealingIdentity: this device's X25519 identity — its public key and DH with it (the private key stays inside)
+///  - SealedSenderService.seal(): envelope v3 for a recipient identity key, in the name of [sender]
+///  - SealedSenderService.unseal(): open, check the context, the time window, the certificate (at the envelope's
+///    time) and that the certificate's identity key is the one the static layer proved
+///  - SealedSenderService.isConsumed() / markConsumed(): the in-memory consumed-envelope cache (callers check before
+///    unseal, record once the outcome is final)
+///  - SealedSenderService.ephemeralKeyOf(): the E_pub of an envelope (the consumed-record key)
+///  - SealedSenderService.sealWith(): seal with a given ephemeral key, time and padding (tests, golden vectors)
+///  - UnsealedMessage: the unsealed result
+///
+/// Notes:
+///  - Wire: 0x03 ‖ E_pub(32) ‖ C_static(48 = 32 + tag) ‖ C_content(|inner| + tag). Layer keys (design §3.2):
+///      okm_e = HKDF(DH(e, IK_R), salt = IK_R ‖ E_pub, "SnowChat_SealedSender_v3_ephemeral", 88)
+///              → chain(32) ‖ K_e(32) ‖ N_e(24);  C_static = secretbox(K_e, N_e, IK_S)
+///      okm_s = HKDF(DH(IK_S, IK_R), salt = chain ‖ C_static, "SnowChat_SealedSender_v3_static", 56)
+///              → K_s(32) ‖ N_s(24);  C_content = secretbox(K_s, N_s, inner)
+///  - inner = context(1) ‖ certificate(177) ‖ timestamp(8, ms) ‖ len(4) ‖ ciphertext ‖ padding — as in v1.
+///  - Every unseal failure is the same StateError('Sealed message rejected'), with no side effect.
+///  - Key material (DH outputs, OKM, layer keys, the ephemeral private key) is wiped after use.
 
 import 'dart:convert';
 import 'dart:math';
@@ -26,97 +46,101 @@ import 'package:flutter/foundation.dart';
 import 'package:pinenacl/x25519.dart' as nacl_api;
 
 import 'hkdf.dart' show hkdfDerive;
+import 'identity_binding.dart' show constantTimeEquals;
 import 'sender_certificate.dart';
 import 'x25519.dart';
 
-// ---------------------------------------------------------------------------
-// Constants
-// ---------------------------------------------------------------------------
-
-/// Sealed Sender protocol version.
-const int _versionSealedSender = 0x01;
+/// Sealed Sender envelope version. Never 0x02: that is the first byte of a group protocol v2 envelope, and the
+/// group inbox tells the two apart by it (gv2_inbox.dart).
+const int sealedSenderVersion = 0x03;
 
 /// Message context: 1:1 direct message.
 const int sealedType1to1 = 0x01;
 
-/// Message context: group message.
+/// Message context: group protocol v2 pairwise message.
 const int sealedTypeGroup = 0x02;
 
-/// HKDF info string for Sealed Sender key derivation.
-final Uint8List _sealedSenderInfo =
-    Uint8List.fromList(utf8.encode('SnowChat_SealedSender_v1'));
+/// Message context: call signal.
+const int sealedTypeCall = 0x03;
 
-/// HKDF output length: 32 bytes key + 24 bytes nonce = 56 bytes.
-const int _hkdfOutputLength = 56;
+final Uint8List _infoEphemeral = Uint8List.fromList(utf8.encode('SnowChat_SealedSender_v3_ephemeral'));
+final Uint8List _infoStatic = Uint8List.fromList(utf8.encode('SnowChat_SealedSender_v3_static'));
 
-/// XSalsa20-Poly1305 key length.
-const int _sealKeyLength = 32;
-
-/// XSalsa20-Poly1305 nonce length.
-const int _sealNonceLength = 24;
-
-/// Poly1305 authentication tag length.
+const int _keyLength = 32;
+const int _x25519KeyLength = 32;
+const int _nonceLength = 24;
 const int _tagLength = 16;
 
-/// X25519 key length.
-const int _x25519KeyLength = 32;
+/// The static layer: the sender's identity key (32) + tag.
+const int _staticBoxLength = _x25519KeyLength + _tagLength;
 
-/// Wire format: version (1) + EK_seal (32).
-const int _envelopeHeaderLength = 1 + _x25519KeyLength;
+/// version (1) + E_pub (32) + C_static (48).
+const int _envelopeHeaderLength = 1 + _x25519KeyLength + _staticBoxLength;
 
-/// Minimum total inner payload size (padded).
 const int _minInnerPayloadSize = 512;
-
-/// Padding granularity in bytes.
 const int _paddingGranularity = 64;
-
-/// Maximum padding bytes.
 const int _maxPaddingBytes = 256;
 
-/// Inner payload fixed header: messageContext (1) + certificate (177) +
-/// timestamp (8) + drCiphertextLen (4) = 190 bytes.
+/// messageContext (1) + certificate (177) + timestamp (8) + ciphertextLen (4) = 190 bytes.
 const int _innerHeaderLength = 1 + senderCertificateLength + 8 + 4;
 
-/// Replay protection: timestamp window (24 hours in milliseconds).
-const int _timestampWindowMs = 86400 * 1000;
+/// How long the server keeps an undelivered envelope (server utils/retention.ts OFFLINE_RETENTION_DAYS — design
+/// §15.1, owner decision 2026-12-10). The two values change together.
+const int sealedOfflineRetentionMs = 7 * 86400 * 1000;
 
-/// Replay cache: maximum entries.
-const int _maxReplayCacheEntries = 10000;
+/// Clock difference allowed between the sender's and the receiver's device.
+const int sealedClockSkewMs = 86400 * 1000;
 
-/// Minimum sealed envelope size:
-/// header (33) + nonce (24) + inner header (190) + tag (16).
-const int _minEnvelopeSize = _envelopeHeaderLength + _sealNonceLength + _innerHeaderLength + _tagLength;
+/// The time window of 1:1 and group pairwise envelopes: |now - envelope timestamp| <= retention + skew (8 days) —
+/// an envelope the server kept for the whole retention still opens.
+const int sealedEnvelopeWindowMs = sealedOfflineRetentionMs + sealedClockSkewMs;
 
-// ---------------------------------------------------------------------------
-// UnsealedMessage
-// ---------------------------------------------------------------------------
+/// The time window of call signals: the missed-call hint's lifetime (core/call/CLAUDE.md §2.2). A later call signal
+/// is of no use, and the short window bounds replays of call envelopes, which leave no record on disk (§15.5).
+const int sealedCallWindowMs = 5 * 60 * 1000;
 
-/// Result of successfully unsealing a Sealed Sender envelope.
-///
-/// Contains the sender's identity (extracted from the verified certificate)
-/// and the inner Double Ratchet (or Sender Key) ciphertext ready for the
-/// existing decryption pipeline.
+/// The time window of [messageContext].
+int sealedWindowMsFor(int messageContext) =>
+    messageContext == sealedTypeCall ? sealedCallWindowMs : sealedEnvelopeWindowMs;
+
+/// Envelope timestamps outside (0, 2^53) are refused — a value near 2^63 overflowed the window arithmetic (§15.1).
+const int _maxTimestampMs = 9007199254740992;
+
+/// In-memory consumed records kept per sender: one sender's traffic pushes out only its own records (§15.5).
+const int _maxReplayEntriesPerSender = 512;
+
+/// header (81) + inner header (190) + content tag (16).
+const int _minEnvelopeSize = _envelopeHeaderLength + _innerHeaderLength + _tagLength;
+
+/// This device's X25519 identity as sealing and unsealing use it: the public key, and Diffie-Hellman with the
+/// private key — which never leaves the object that holds it (design §4).
+abstract class SealingIdentity {
+  /// The 32-byte X25519 identity public key.
+  Uint8List get publicKey;
+
+  /// X25519(private key, [peerPublic]), rejecting an all-zero result. The caller wipes what it gets.
+  Uint8List dh(Uint8List peerPublic);
+}
+
+/// Result of successfully unsealing an envelope. The sender's identity key is the one the static layer proved and
+/// the certificate binds to [senderSnowchatId] / [senderDeviceId].
 class UnsealedMessage {
-  /// Sender's SnowChat ID (from certificate).
   final String senderSnowchatId;
-
-  /// Sender's device UUID (from certificate).
   final String senderDeviceId;
 
-  /// Sender's X25519 identity public key (from certificate).
+  /// Sender's X25519 identity public key (certificate = static layer).
   final Uint8List senderIdentityKey;
 
-  /// Message context: [sealedType1to1] or [sealedTypeGroup].
+  /// [sealedType1to1], [sealedTypeGroup] or [sealedTypeCall].
   final int messageContext;
 
-  /// Sender's local timestamp in milliseconds (from inner payload).
+  /// Sender's timestamp in milliseconds (from the authenticated inner payload).
   final int timestampMs;
 
-  /// Double Ratchet or Sender Key ciphertext (to pass into existing pipeline).
+  /// The inner Double Ratchet ciphertext.
   final Uint8List drCiphertext;
 
-  /// The envelope's EK_seal — the replay key. The caller hands the message to
-  /// [SealedSenderService.markConsumed] once the inner ciphertext decrypted.
+  /// The envelope's E_pub — the consumed-record key.
   final Uint8List ekSeal;
 
   const UnsealedMessage({
@@ -130,444 +154,396 @@ class UnsealedMessage {
   });
 }
 
-// ---------------------------------------------------------------------------
-// Replay Cache
-// ---------------------------------------------------------------------------
-
-/// Bounded LRU replay cache keyed by EK_seal (ephemeral public key).
-///
-/// Each sealed message uses a unique ephemeral keypair. If we see the same
-/// EK_seal twice, it is definitionally a replay. Entries are evicted after
-/// [_timestampWindowMs] or when the cache exceeds [_maxReplayCacheEntries].
+/// In-memory record of consumed envelopes, keyed by E_pub and kept per sender (at most [_maxReplayEntriesPerSender]
+/// each, oldest out first). An entry lives until the envelope's timestamp plus its context's window — after that the
+/// time window refuses the envelope anyway. Only outcomes attributed to their sender are recorded (the callers'
+/// rule), so the senders are accounts this device holds bound.
 class _ReplayCache {
-  /// EK_seal hex → receive timestamp in ms.
-  final Map<String, int> _entries = {};
+  final Map<String, ({String sender, int expiresAtMs})> _byKey = {};
+  final Map<String, List<String>> _bySender = {};
 
-  /// True when [ekSeal] was consumed already (a replay). Records nothing:
-  /// an envelope counts as consumed only once its inner ciphertext decrypted
-  /// ([record]) — one whose decrypt failed for a passing reason (the session
-  /// manager not ready yet, right after a login) must open again on retry.
-  bool contains(Uint8List ekSeal) {
-    _evictExpired();
-    return _entries.containsKey(_bytesToHex(ekSeal));
+  bool contains(Uint8List ek, int nowMs) {
+    _evictExpired(nowMs);
+    return _byKey.containsKey(_hex(ek));
   }
 
-  /// Record [ekSeal] as consumed.
-  void record(Uint8List ekSeal) {
-    _evictExpired();
-    final key = _bytesToHex(ekSeal);
-    if (_entries.containsKey(key)) return;
-    _entries[key] = DateTime.now().millisecondsSinceEpoch;
-
-    // Size-based eviction (remove oldest if over limit).
-    while (_entries.length > _maxReplayCacheEntries) {
-      _entries.remove(_entries.keys.first);
+  void record(Uint8List ek, String sender, int expiresAtMs, int nowMs) {
+    _evictExpired(nowMs);
+    final key = _hex(ek);
+    final previous = _byKey[key];
+    if (previous != null) _bySender[previous.sender]?.remove(key);
+    _byKey[key] = (sender: sender, expiresAtMs: expiresAtMs);
+    final keys = _bySender.putIfAbsent(sender, () => <String>[])..add(key);
+    while (keys.length > _maxReplayEntriesPerSender) {
+      _byKey.remove(keys.removeAt(0));
     }
   }
 
-  /// Remove entries older than the timestamp window.
-  void _evictExpired() {
-    final cutoff =
-        DateTime.now().millisecondsSinceEpoch - _timestampWindowMs;
-    _entries.removeWhere((_, ts) => ts < cutoff);
+  void _evictExpired(int nowMs) {
+    final gone = <String>[];
+    _byKey.forEach((key, entry) {
+      if (entry.expiresAtMs <= nowMs) gone.add(key);
+    });
+    for (final key in gone) {
+      final entry = _byKey.remove(key)!;
+      final keys = _bySender[entry.sender];
+      keys?.remove(key);
+      if (keys != null && keys.isEmpty) _bySender.remove(entry.sender);
+    }
   }
 
-  static String _bytesToHex(Uint8List bytes) {
-    return bytes.map((b) => b.toRadixString(16).padLeft(2, '0')).join();
-  }
+  static String _hex(Uint8List bytes) => bytes.map((b) => b.toRadixString(16).padLeft(2, '0')).join();
 }
 
-// ---------------------------------------------------------------------------
-// SealedSenderService
-// ---------------------------------------------------------------------------
+/// Internal rejection; [SealedSenderService.unseal] turns every failure into one StateError.
+class _Rejected implements Exception {
+  const _Rejected();
+}
 
-/// Core Sealed Sender cryptographic service.
-///
-/// Implements the Phase 10.1 algorithm specification:
-/// - **seal()**: Wrap a DR/SK ciphertext in an anonymous envelope using
-///   ephemeral X25519 DH with the recipient's identity key.
-/// - **unseal()**: Decrypt the envelope, verify the sender certificate,
-///   and perform replay detection.
-///
-/// The sealed envelope hides the sender's identity from the server.
-/// Only the recipient, who possesses the corresponding X25519 private key,
-/// can decrypt and learn who sent the message.
 class SealedSenderService {
-  /// The server's Ed25519 verify keys this build trusts — pinned in the
-  /// build (sealed_trusted_keys.dart), never fetched at run time. A
-  /// SenderCertificate signed by none of them is rejected during unseal.
+  /// The server's Ed25519 verify keys this build trusts — pinned in the build (sealed_trusted_keys.dart).
   final List<Uint8List> trustedServerKeys;
 
-  /// Replay detection cache.
+  final int Function() _nowMs;
   final _ReplayCache _replayCache = _ReplayCache();
 
-  /// CSPRNG for padding.
   static final _rng = Random.secure();
 
   SealedSenderService({
     required List<Uint8List> trustedServerKeys,
-  }) : trustedServerKeys = List.unmodifiable(trustedServerKeys) {
+    @visibleForTesting int Function()? clockMs,
+  })  : trustedServerKeys = List.unmodifiable(trustedServerKeys),
+        _nowMs = clockMs ?? (() => DateTime.now().millisecondsSinceEpoch) {
     if (trustedServerKeys.isEmpty) {
       throw ArgumentError('no trusted server key');
     }
   }
 
-  // -------------------------------------------------------------------------
-  // seal()
-  // -------------------------------------------------------------------------
-
-  /// Seal (encrypt) a DR/SK ciphertext into an anonymous envelope.
-  ///
-  /// Parameters:
-  /// - [recipientIdentityPubKey]: Recipient's X25519 identity public key (IK_R)
-  /// - [drCiphertext]: Double Ratchet or Sender Key ciphertext
-  /// - [certificate]: Sender's valid SenderCertificate
-  /// - [messageContext]: [sealedType1to1] or [sealedTypeGroup]
-  ///
-  /// Returns the sealed envelope bytes ready for base64 encoding and transport.
-  ///
-  /// The ephemeral private key is zeroed after use (defense in depth).
+  /// Seal [drCiphertext] for the holder of [recipientIdentityPubKey], in the name of [sender] — whose public key
+  /// must be the certificate's identity key. Callers check that before they encrypt (design §5); this is the last
+  /// guard and throws StateError.
   Uint8List seal({
     required Uint8List recipientIdentityPubKey,
+    required SealingIdentity sender,
     required Uint8List drCiphertext,
     required SenderCertificate certificate,
     required int messageContext,
   }) {
-    // Step 1: Generate ephemeral X25519 keypair.
-    final ephemeral = X25519KeyPair.generate();
-
-    try {
-      // Step 2 & 3: Compute DH shared secret with all-zero check.
-      // x25519Dh() uses TweetNaCl.crypto_scalarmult() directly and
-      // rejects zero output (small-subgroup defense).
-      final dhResult = x25519Dh(ephemeral.privateKey, recipientIdentityPubKey);
-
-      // Step 4: HKDF key derivation.
-      // salt = IK_R (recipient identity key for per-recipient domain separation)
-      // info = "SnowChat_SealedSender_v1"
-      // output = 56 bytes (32 key + 24 nonce)
-      final okm = hkdfDerive(
-        ikm: dhResult,
-        salt: recipientIdentityPubKey,
-        info: _sealedSenderInfo,
-        length: _hkdfOutputLength,
-      );
-
-      // Zero DH result immediately after derivation (P0 defense in depth).
-      dhResult.fillRange(0, dhResult.length, 0x00);
-
-      final sealKey = Uint8List.sublistView(okm, 0, _sealKeyLength);
-      final sealNonce =
-          Uint8List.sublistView(okm, _sealKeyLength, _hkdfOutputLength);
-
-      // Step 5: Build inner plaintext with padding.
-      final innerPayload = _buildInnerPayload(
-        messageContext: messageContext,
-        certificate: certificate,
-        drCiphertext: drCiphertext,
-      );
-
-      // Step 6: XSalsa20-Poly1305 encryption.
-      // pinenacl SecretBox.encrypt() returns [nonce(24) || ciphertext+tag].
-      // We supply our HKDF-derived nonce explicitly.
-      final box = nacl_api.SecretBox(sealKey);
-      final encrypted = box.encrypt(innerPayload, nonce: sealNonce);
-      final sealedBytes = Uint8List.fromList(encrypted.toList());
-
-      // Zero OKM after extracting key material (defense in depth).
-      okm.fillRange(0, okm.length, 0x00);
-
-      // Step 7: Assemble wire format.
-      // VERSION (1) || EK_seal (32) || sealed_bytes (nonce + ciphertext + tag)
-      final envelope = Uint8List(
-        _envelopeHeaderLength + sealedBytes.length,
-      );
-      envelope[0] = _versionSealedSender;
-      envelope.setAll(1, ephemeral.publicKey);
-      envelope.setAll(_envelopeHeaderLength, sealedBytes);
-
-      return envelope;
-    } finally {
-      // Step 8: Zero ephemeral private key (defense in depth).
-      ephemeral.privateKey.fillRange(0, _x25519KeyLength, 0x00);
+    final padding = Uint8List(paddingLengthFor(drCiphertext.length));
+    for (var i = 0; i < padding.length; i++) {
+      padding[i] = _rng.nextInt(256);
     }
-  }
-
-  // -------------------------------------------------------------------------
-  // unseal()
-  // -------------------------------------------------------------------------
-
-  /// Unseal (decrypt) a Sealed Sender envelope.
-  ///
-  /// Parameters:
-  /// - [myIdentityPrivateKey]: Recipient's X25519 identity private key (ik_R)
-  /// - [myIdentityPublicKey]: Recipient's X25519 identity public key (IK_R)
-  /// - [sealedEnvelope]: The raw sealed envelope bytes
-  ///
-  /// Returns an [UnsealedMessage] containing the sender identity and DR ciphertext.
-  ///
-  /// Throws [StateError] on any verification failure (version, decryption,
-  /// certificate, replay, timestamp).
-  UnsealedMessage unseal({
-    required Uint8List myIdentityPrivateKey,
-    required Uint8List myIdentityPublicKey,
-    required Uint8List sealedEnvelope,
-  }) {
-    // Step 1: Parse wire format.
-    if (sealedEnvelope.length < _minEnvelopeSize) {
-      throw StateError('Sealed message rejected');
-    }
-
-    final version = sealedEnvelope[0];
-    final ekSeal = Uint8List.sublistView(sealedEnvelope, 1, 1 + _x25519KeyLength);
-    final sealedBytes = Uint8List.sublistView(
-      sealedEnvelope,
-      _envelopeHeaderLength,
-    );
-
-    // Step 2: Version check.
-    if (version != _versionSealedSender) {
-      throw StateError('Sealed message rejected');
-    }
-
-    // Step 2b: EK_seal replay check (before DH to avoid CPU waste on replays).
-    // Checked only — recorded by markConsumed() after the inner decrypt.
-    if (_replayCache.contains(ekSeal)) {
-      throw StateError('Sealed message rejected');
-    }
-
-    // Step 3: Compute DH shared secret (mirror of seal Step 2).
-    // x25519Dh already checks for all-zero output.
-    final dhResult = x25519Dh(myIdentityPrivateKey, ekSeal);
-
-    // Step 4: HKDF key derivation (mirror of seal Step 4).
-    final okm = hkdfDerive(
-      ikm: dhResult,
-      salt: myIdentityPublicKey,
-      info: _sealedSenderInfo,
-      length: _hkdfOutputLength,
-    );
-
-    // Zero DH result immediately after derivation (P0 defense in depth).
-    dhResult.fillRange(0, dhResult.length, 0x00);
-
-    final sealKey = Uint8List.sublistView(okm, 0, _sealKeyLength);
-    // sealNonce is derived but pinenacl reads it from the message prefix.
-
-    // Step 5: XSalsa20-Poly1305 decryption.
-    // sealedBytes = [nonce(24) || ciphertext+tag]
-    if (sealedBytes.length <= _sealNonceLength) {
-      throw StateError('Sealed message rejected');
-    }
-
-    final Uint8List innerPayload;
-    try {
-      final box = nacl_api.SecretBox(sealKey);
-      final decrypted = box.decrypt(
-        nacl_api.EncryptedMessage(
-          nonce: sealedBytes.sublist(0, _sealNonceLength),
-          cipherText: sealedBytes.sublist(_sealNonceLength),
-        ),
-      );
-      innerPayload = Uint8List.fromList(decrypted.toList());
-    } catch (e) {
-      // Zero OKM on failure path before rethrowing.
-      okm.fillRange(0, okm.length, 0x00);
-      throw StateError('Sealed message rejected');
-    }
-
-    // Zero OKM after extracting key material (defense in depth).
-    okm.fillRange(0, okm.length, 0x00);
-
-    // Step 6: Parse inner payload.
-    if (innerPayload.length < _innerHeaderLength) {
-      throw StateError('Sealed message rejected');
-    }
-
-    var offset = 0;
-
-    // messageContext
-    final messageContext = innerPayload[offset];
-    offset += 1;
-
-    // certificate (177 bytes)
-    final certBytes = Uint8List.sublistView(
-      innerPayload,
-      offset,
-      offset + senderCertificateLength,
-    );
-    offset += senderCertificateLength;
-
-    // timestamp (8 bytes, big-endian uint64 ms)
-    final timestampMs = _getUint64BE(innerPayload, offset);
-    offset += 8;
-
-    // drCiphertextLen (4 bytes, big-endian uint32)
-    final drCiphertextLen = _getUint32BE(innerPayload, offset);
-    offset += 4;
-
-    // Validate drCiphertextLen fits within remaining bytes.
-    if (offset + drCiphertextLen > innerPayload.length) {
-      throw StateError('Sealed message rejected');
-    }
-
-    // drCiphertext
-    final drCiphertext = Uint8List.sublistView(
-      innerPayload,
-      offset,
-      offset + drCiphertextLen,
-    );
-    // Remaining bytes are padding -- discard.
-
-    // Step 7: Replay protection.
-    // 7a. Timestamp window check.
-    final nowMs = DateTime.now().millisecondsSinceEpoch;
-    if ((nowMs - timestampMs).abs() > _timestampWindowMs) {
-      throw StateError('Sealed message rejected');
-    }
-
-    // Note: EK_seal replay check already performed at Step 2b (before DH).
-
-    // Step 8: Verify Sender Certificate.
-    // Wrap in try/catch to prevent certificate-specific error messages
-    // from leaking information (oracle attack prevention).
-    final SenderCertificate certificate;
-    try {
-      certificate = SenderCertificate.fromBytes(certBytes);
-      certificate.verify(trustedServerKeys);
-    } catch (_) {
-      throw StateError('Sealed message rejected');
-    }
-
-    // Step 9: Identity key cross-check is performed by the caller via
-    // SignalProtocolService.resolveSealedMessageType() — for a prekey message
-    // it binds the certificate identity returned here to the X25519 identity
-    // embedded in the X3DH header (before DR decrypt, prekey-only). Normal
-    // messages need no cross-check: their session lookup is already keyed on
-    // this certificate-authenticated senderId, so a wrong-identity certificate
-    // cannot decrypt a victim's session. We return the certificate's identity
-    // key so the caller can perform the check.
-
-    // Step 10: Return unsealed message.
-    return UnsealedMessage(
-      senderSnowchatId: certificate.senderSnowchatId,
-      senderDeviceId: certificate.senderDeviceId,
-      senderIdentityKey: certificate.senderIdentityKey,
-      messageContext: messageContext,
-      timestampMs: timestampMs,
+    return _seal(
+      recipientIdentityPubKey: recipientIdentityPubKey,
+      sender: sender,
       drCiphertext: drCiphertext,
-      ekSeal: Uint8List.fromList(ekSeal),
+      certificate: certificate,
+      messageContext: messageContext,
+      ephemeral: X25519KeyPair.generate(),
+      timestampMs: _nowMs(),
+      padding: padding,
     );
   }
 
-  /// The envelope of [message] is consumed: its inner ciphertext decrypted
-  /// (the ratchet moved on — it cannot open twice anyway). From now on the same
-  /// envelope is refused at Step 2b. Not called after a failed decrypt, so a
-  /// retry can open it again.
-  void markConsumed(UnsealedMessage message) => _replayCache.record(message.ekSeal);
-
-  // -------------------------------------------------------------------------
-  // Inner payload construction
-  // -------------------------------------------------------------------------
-
-  /// Build the inner plaintext payload with padding.
-  ///
-  /// Layout:
-  /// ```
-  /// messageContext (1) | certificate (177) | timestamp (8) |
-  /// drCiphertextLen (4) | drCiphertext (N) | padding (P)
-  /// ```
-  Uint8List _buildInnerPayload({
-    required int messageContext,
-    required SenderCertificate certificate,
+  /// [seal] with a given ephemeral key pair, timestamp and padding — deterministic, for the golden vectors.
+  /// [padding] must be [paddingLengthFor] bytes long.
+  @visibleForTesting
+  Uint8List sealWith({
+    required Uint8List recipientIdentityPubKey,
+    required SealingIdentity sender,
     required Uint8List drCiphertext,
-  }) {
-    final rawLen = _innerHeaderLength + drCiphertext.length;
+    required SenderCertificate certificate,
+    required int messageContext,
+    required X25519KeyPair ephemeral,
+    required int timestampMs,
+    required Uint8List padding,
+  }) =>
+      _seal(
+        recipientIdentityPubKey: recipientIdentityPubKey,
+        sender: sender,
+        drCiphertext: drCiphertext,
+        certificate: certificate,
+        messageContext: messageContext,
+        ephemeral: X25519KeyPair(
+          privateKey: Uint8List.fromList(ephemeral.privateKey),
+          publicKey: Uint8List.fromList(ephemeral.publicKey),
+        ),
+        timestampMs: timestampMs,
+        padding: padding,
+      );
 
-    // Padding: round up to next 64-byte boundary, minimum 512 bytes.
-    // The 512-byte minimum is unconditional -- never cap padding below it.
-    final alignedLen = ((max(rawLen, _minInnerPayloadSize) +
-            _paddingGranularity - 1) ~/
-            _paddingGranularity) *
-        _paddingGranularity;
-
+  /// The padding length for a ciphertext of [ciphertextLength] bytes: the inner payload rounded up to 64, at
+  /// least 512, at most 256 bytes of padding above the minimum (unchanged from v1).
+  static int paddingLengthFor(int ciphertextLength) {
+    final rawLen = _innerHeaderLength + ciphertextLength;
+    final alignedLen =
+        ((max(rawLen, _minInnerPayloadSize) + _paddingGranularity - 1) ~/ _paddingGranularity) * _paddingGranularity;
     var paddingLen = alignedLen - rawLen;
-
-    // Only apply padding cap when above the minimum size floor.
-    // This guarantees _minInnerPayloadSize is always met.
     if (alignedLen > _minInnerPayloadSize && paddingLen > _maxPaddingBytes) {
       paddingLen = _maxPaddingBytes;
     }
+    return paddingLen;
+  }
 
-    final totalLen = rawLen + paddingLen;
-    final buffer = Uint8List(totalLen);
-    var offset = 0;
+  Uint8List _seal({
+    required Uint8List recipientIdentityPubKey,
+    required SealingIdentity sender,
+    required Uint8List drCiphertext,
+    required SenderCertificate certificate,
+    required int messageContext,
+    required X25519KeyPair ephemeral,
+    required int timestampMs,
+    required Uint8List padding,
+  }) {
+    final List<Uint8List> wipe = [];
+    try {
+      final senderPublic = sender.publicKey;
+      if (!constantTimeEquals(senderPublic, certificate.senderIdentityKey)) {
+        throw StateError('Sealing identity does not match the sender certificate');
+      }
+      if (padding.length != paddingLengthFor(drCiphertext.length)) {
+        throw ArgumentError('wrong padding length');
+      }
 
-    // messageContext (1 byte)
-    buffer[offset] = messageContext;
-    offset += 1;
+      // Layer 1 — ephemeral.
+      final ikmE = x25519Dh(ephemeral.privateKey, recipientIdentityPubKey);
+      wipe.add(ikmE);
+      final okmE = hkdfDerive(
+        ikm: ikmE,
+        salt: _concat([recipientIdentityPubKey, ephemeral.publicKey]),
+        info: _infoEphemeral,
+        length: _keyLength + _keyLength + _nonceLength,
+      );
+      wipe.add(okmE);
+      final chain = Uint8List.sublistView(okmE, 0, _keyLength);
+      final cStatic = _box(
+        Uint8List.sublistView(okmE, _keyLength, 2 * _keyLength),
+        Uint8List.sublistView(okmE, 2 * _keyLength),
+        senderPublic,
+      );
 
-    // certificate (177 bytes)
-    buffer.setAll(offset, certificate.toBytes());
-    offset += senderCertificateLength;
+      // Layer 2 — the sender's static identity key.
+      final ikmS = sender.dh(recipientIdentityPubKey);
+      wipe.add(ikmS);
+      final salt2 = _concat([chain, cStatic]);
+      wipe.add(salt2);
+      final okmS = hkdfDerive(ikm: ikmS, salt: salt2, info: _infoStatic, length: _keyLength + _nonceLength);
+      wipe.add(okmS);
+      final inner = _buildInnerPayload(messageContext, certificate, timestampMs, drCiphertext, padding);
+      final cContent = _box(Uint8List.sublistView(okmS, 0, _keyLength), Uint8List.sublistView(okmS, _keyLength), inner);
 
-    // timestamp (8 bytes, big-endian uint64 ms)
-    _putUint64BE(buffer, offset, DateTime.now().millisecondsSinceEpoch);
-    offset += 8;
+      final envelope = Uint8List(_envelopeHeaderLength + cContent.length);
+      envelope[0] = sealedSenderVersion;
+      envelope.setAll(1, ephemeral.publicKey);
+      envelope.setAll(1 + _x25519KeyLength, cStatic);
+      envelope.setAll(_envelopeHeaderLength, cContent);
+      return envelope;
+    } finally {
+      ephemeral.privateKey.fillRange(0, ephemeral.privateKey.length, 0);
+      for (final b in wipe) {
+        b.fillRange(0, b.length, 0);
+      }
+    }
+  }
 
-    // drCiphertextLen (4 bytes, big-endian uint32)
-    _putUint32BE(buffer, offset, drCiphertext.length);
-    offset += 4;
+  /// Open [sealedEnvelope] addressed to [receiver], expecting [expectedContext] (design §6.1): length, version,
+  /// the ephemeral layer (giving the sender's identity key), the static layer, the inner payload, the context, the
+  /// time window, the certificate signature and its expiry when the server received it, and that the certificate's
+  /// identity key is the one the static layer proved. Every failure is the same StateError, with no side effect.
+  /// The consumed-envelope check is the caller's ([isConsumed]).
+  ///
+  /// [receivedAtMs] is when the server took the envelope in (a queued row's `serverTimestamp`); the certificate must
+  /// be valid then (design §15.2). Null — a live delivery — means now.
+  UnsealedMessage unseal({
+    required SealingIdentity receiver,
+    required Uint8List sealedEnvelope,
+    required int expectedContext,
+    int? receivedAtMs,
+  }) {
+    try {
+      return _unseal(receiver, sealedEnvelope, expectedContext, receivedAtMs);
+    } catch (_) {
+      throw StateError('Sealed message rejected');
+    }
+  }
 
-    // drCiphertext (N bytes)
-    buffer.setAll(offset, drCiphertext);
-    offset += drCiphertext.length;
+  UnsealedMessage _unseal(SealingIdentity receiver, Uint8List envelope, int expectedContext, int? receivedAtMs) {
+    if (envelope.length < _minEnvelopeSize) throw const _Rejected();
+    if (envelope[0] != sealedSenderVersion) throw const _Rejected();
+    final ePub = Uint8List.fromList(Uint8List.sublistView(envelope, 1, 1 + _x25519KeyLength));
+    final cStatic = Uint8List.fromList(Uint8List.sublistView(envelope, 1 + _x25519KeyLength, _envelopeHeaderLength));
+    final cContent = Uint8List.sublistView(envelope, _envelopeHeaderLength);
 
-    // padding (random bytes -- not zeros, to resist compression side-channels)
-    for (var i = offset; i < totalLen; i++) {
-      buffer[i] = _rng.nextInt(256);
+    final List<Uint8List> wipe = [];
+    final Uint8List senderIk;
+    final Uint8List inner;
+    try {
+      final ikmE = receiver.dh(ePub);
+      wipe.add(ikmE);
+      final okmE = hkdfDerive(
+        ikm: ikmE,
+        salt: _concat([receiver.publicKey, ePub]),
+        info: _infoEphemeral,
+        length: _keyLength + _keyLength + _nonceLength,
+      );
+      wipe.add(okmE);
+      senderIk = _open(
+        Uint8List.sublistView(okmE, _keyLength, 2 * _keyLength),
+        Uint8List.sublistView(okmE, 2 * _keyLength),
+        cStatic,
+      );
+      if (senderIk.length != _x25519KeyLength) throw const _Rejected();
+
+      final ikmS = receiver.dh(senderIk);
+      wipe.add(ikmS);
+      final salt2 = _concat([Uint8List.sublistView(okmE, 0, _keyLength), cStatic]);
+      wipe.add(salt2);
+      final okmS = hkdfDerive(ikm: ikmS, salt: salt2, info: _infoStatic, length: _keyLength + _nonceLength);
+      wipe.add(okmS);
+      inner = _open(Uint8List.sublistView(okmS, 0, _keyLength), Uint8List.sublistView(okmS, _keyLength), cContent);
+    } finally {
+      for (final b in wipe) {
+        b.fillRange(0, b.length, 0);
+      }
     }
 
+    if (inner.length < _innerHeaderLength) throw const _Rejected();
+    var offset = 0;
+    final messageContext = inner[offset];
+    offset += 1;
+    if (messageContext != expectedContext) throw const _Rejected();
+    final certBytes = Uint8List.fromList(Uint8List.sublistView(inner, offset, offset + senderCertificateLength));
+    offset += senderCertificateLength;
+    final timestampMs = _getUint64BE(inner, offset);
+    offset += 8;
+    final ciphertextLen = _getUint32BE(inner, offset);
+    offset += 4;
+    if (offset + ciphertextLen > inner.length) throw const _Rejected();
+    final drCiphertext = Uint8List.fromList(Uint8List.sublistView(inner, offset, offset + ciphertextLen));
+
+    if (timestampMs <= 0 || timestampMs >= _maxTimestampMs) throw const _Rejected();
+    final nowMs = _nowMs();
+    if ((nowMs - timestampMs).abs() > sealedWindowMsFor(messageContext)) throw const _Rejected();
+
+    final certificate = SenderCertificate.fromBytes(certBytes);
+    // Expiry when the server took the envelope in (design §15.2): a message that waited in the queue past the
+    // certificate's expiry is still the sender's, and a sender cannot date an envelope back to before its
+    // certificate expired.
+    certificate.verify(trustedServerKeys, atMs: receivedAtMs ?? nowMs);
+    if (!constantTimeEquals(certificate.senderIdentityKey, senderIk)) throw const _Rejected();
+
+    return UnsealedMessage(
+      senderSnowchatId: certificate.senderSnowchatId,
+      senderDeviceId: certificate.senderDeviceId,
+      senderIdentityKey: Uint8List.fromList(senderIk),
+      messageContext: messageContext,
+      timestampMs: timestampMs,
+      drCiphertext: drCiphertext,
+      ekSeal: ePub,
+    );
+  }
+
+  /// The E_pub of [envelope], or null when it is not a v3 envelope — the key of a consumed record.
+  static Uint8List? ephemeralKeyOf(Uint8List envelope) {
+    if (envelope.length < 1 + _x25519KeyLength || envelope[0] != sealedSenderVersion) return null;
+    return Uint8List.fromList(Uint8List.sublistView(envelope, 1, 1 + _x25519KeyLength));
+  }
+
+  /// True when [envelope] was consumed in this process. Callers check this before [unseal].
+  bool isConsumed(Uint8List envelope) {
+    final ek = ephemeralKeyOf(envelope);
+    return ek != null && _replayCache.contains(ek, _nowMs());
+  }
+
+  /// Record [message]'s envelope as consumed once its outcome is final (design §7.1, §15.5): decrypted, or a failure
+  /// attributed to its sender handled — never an unattributed failure. Kept until the envelope's time window closes.
+  void markConsumed(UnsealedMessage message) => _replayCache.record(
+        message.ekSeal,
+        message.senderSnowchatId,
+        message.timestampMs + sealedWindowMsFor(message.messageContext),
+        _nowMs(),
+      );
+
+  static Uint8List _box(Uint8List key, Uint8List nonce, Uint8List plaintext) {
+    final k = Uint8List.fromList(key);
+    try {
+      final encrypted = nacl_api.SecretBox(k).encrypt(plaintext, nonce: Uint8List.fromList(nonce));
+      return Uint8List.fromList(encrypted.cipherText.toList());
+    } finally {
+      k.fillRange(0, k.length, 0);
+    }
+  }
+
+  static Uint8List _open(Uint8List key, Uint8List nonce, Uint8List ciphertext) {
+    final k = Uint8List.fromList(key);
+    try {
+      return nacl_api.SecretBox(k).decrypt(
+        nacl_api.EncryptedMessage(nonce: Uint8List.fromList(nonce), cipherText: Uint8List.fromList(ciphertext)),
+      );
+    } finally {
+      k.fillRange(0, k.length, 0);
+    }
+  }
+
+  static Uint8List _concat(List<Uint8List> parts) {
+    final out = Uint8List(parts.fold(0, (n, p) => n + p.length));
+    var offset = 0;
+    for (final p in parts) {
+      out.setAll(offset, p);
+      offset += p.length;
+    }
+    return out;
+  }
+
+  /// messageContext (1) | certificate (177) | timestamp (8) | ciphertextLen (4) | ciphertext (N) | padding (P)
+  static Uint8List _buildInnerPayload(
+    int messageContext,
+    SenderCertificate certificate,
+    int timestampMs,
+    Uint8List drCiphertext,
+    Uint8List padding,
+  ) {
+    final buffer = Uint8List(_innerHeaderLength + drCiphertext.length + padding.length);
+    var offset = 0;
+    buffer[offset] = messageContext;
+    offset += 1;
+    buffer.setAll(offset, certificate.toBytes());
+    offset += senderCertificateLength;
+    _putUint64BE(buffer, offset, timestampMs);
+    offset += 8;
+    _putUint32BE(buffer, offset, drCiphertext.length);
+    offset += 4;
+    buffer.setAll(offset, drCiphertext);
+    offset += drCiphertext.length;
+    buffer.setAll(offset, padding);
     return buffer;
   }
 
-  // -------------------------------------------------------------------------
-  // Binary helpers
-  // -------------------------------------------------------------------------
-
   static void _putUint64BE(Uint8List buffer, int offset, int value) {
-    buffer[offset] = (value >> 56) & 0xFF;
-    buffer[offset + 1] = (value >> 48) & 0xFF;
-    buffer[offset + 2] = (value >> 40) & 0xFF;
-    buffer[offset + 3] = (value >> 32) & 0xFF;
-    buffer[offset + 4] = (value >> 24) & 0xFF;
-    buffer[offset + 5] = (value >> 16) & 0xFF;
-    buffer[offset + 6] = (value >> 8) & 0xFF;
-    buffer[offset + 7] = value & 0xFF;
+    for (var i = 0; i < 8; i++) {
+      buffer[offset + i] = (value >> (56 - 8 * i)) & 0xFF;
+    }
   }
 
   static int _getUint64BE(Uint8List buffer, int offset) {
-    return (buffer[offset] << 56) |
-        (buffer[offset + 1] << 48) |
-        (buffer[offset + 2] << 40) |
-        (buffer[offset + 3] << 32) |
-        (buffer[offset + 4] << 24) |
-        (buffer[offset + 5] << 16) |
-        (buffer[offset + 6] << 8) |
-        buffer[offset + 7];
+    var v = 0;
+    for (var i = 0; i < 8; i++) {
+      v = (v << 8) | buffer[offset + i];
+    }
+    return v;
   }
 
   static void _putUint32BE(Uint8List buffer, int offset, int value) {
-    buffer[offset] = (value >> 24) & 0xFF;
-    buffer[offset + 1] = (value >> 16) & 0xFF;
-    buffer[offset + 2] = (value >> 8) & 0xFF;
-    buffer[offset + 3] = value & 0xFF;
+    for (var i = 0; i < 4; i++) {
+      buffer[offset + i] = (value >> (24 - 8 * i)) & 0xFF;
+    }
   }
 
   static int _getUint32BE(Uint8List buffer, int offset) {
-    return (buffer[offset] << 24) |
-        (buffer[offset + 1] << 16) |
-        (buffer[offset + 2] << 8) |
-        buffer[offset + 3];
+    var v = 0;
+    for (var i = 0; i < 4; i++) {
+      v = (v << 8) | buffer[offset + i];
+    }
+    return v;
   }
 }

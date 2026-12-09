@@ -9,7 +9,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-11-13
-/// @lastUpdated 2026-11-21 (keyWaitsOf(); storeInvite() — an invite from the 1:1 path, kept before it is acknowledged). Earlier 2026-11-21 (hasSyncWaits()). Earlier 2026-11-20
+/// @lastUpdated 2026-12-10 (a stored row keeps the day the server took it in — Sealed Sender v3 §15.2). Earlier 2026-11-21 (keyWaitsOf(); storeInvite() — an invite from the 1:1 path, kept before it is acknowledged). Earlier 2026-11-21 (hasSyncWaits()). Earlier 2026-11-20
 ///
 /// @functions
 ///  - Gv2InboxStore.storeNew(): store envelopes not stored or handled before
@@ -60,11 +60,15 @@ class Gv2IncomingEnvelope {
   final Gv2InboxKind kind;
   final Uint8List envelope;
 
+  /// The UTC day the server took the row in, when its queue said (Sealed Sender v3 §15.2).
+  final int? serverDay;
+
   const Gv2IncomingEnvelope({
     required this.serverRowId,
     required this.digest,
     required this.kind,
     required this.envelope,
+    this.serverDay,
   });
 }
 
@@ -108,6 +112,7 @@ class Gv2InboxStore extends DatabaseAccessor<SnowDatabase>
                 ? Gv2InboxState.ready
                 : Gv2InboxState.received,
             receivedAtMs: nowMs,
+            serverDay: Value(e.serverDay),
           ),
         );
         stored++;

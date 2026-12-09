@@ -13,7 +13,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-11-13
-/// @lastUpdated 2026-12-08 (change notice v2 — gv2OpenChangeNotice). Earlier 2026-11-21 (before the backup was looked at, a row of no held group stays — groupsKnown). Earlier 2026-11-21 (a row holding its lane — holdsLane). Earlier 2026-11-21 (no Gv2InboxItem.afterSync: the stand-in handler counts syncs that ended; invite rows kept by the 1:1 queue). Earlier 2026-11-13
+/// @lastUpdated 2026-12-09 (Sealed Sender v3: a pairwise row starts with sealedSenderVersion (0x03); 0x04 is the unknown kind). Earlier 2026-12-08 (change notice v2 — gv2OpenChangeNotice). Earlier 2026-11-21 (before the backup was looked at, a row of no held group stays — groupsKnown). Earlier 2026-11-21 (a row holding its lane — holdsLane). Earlier 2026-11-21 (no Gv2InboxItem.afterSync: the stand-in handler counts syncs that ended; invite rows kept by the 1:1 queue). Earlier 2026-11-13
 ///
 /// @functions
 ///  - main(): the test groups below.
@@ -24,7 +24,7 @@
 ///  - Group envelopes are real change notices sealed with the real keys of
 ///    real test groups (gv2_test_support.dart); the notice's revision serves
 ///    as the envelope's label. Pairwise envelopes are opaque bytes starting
-///    with 0x01 — the inbox does not look inside them.
+///    with sealedSenderVersion (0x03) — the inbox does not look inside them.
 library;
 
 import 'dart:async';
@@ -34,6 +34,7 @@ import 'package:crypto/crypto.dart' as hash;
 import 'package:drift/drift.dart' hide isNull, isNotNull;
 import 'package:drift/native.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:snowchat/core/crypto/sealed_sender.dart' show sealedSenderVersion;
 import 'package:snowchat/core/group_v2/gv2_envelope.dart';
 import 'package:snowchat/core/group_v2/gv2_inbox.dart';
 import 'package:snowchat/core/storage/database.dart';
@@ -63,7 +64,7 @@ Uint8List _notice(Gv2TestGroup g, int label) => gv2SealChangeNoticeEnvelope(
 
 /// An opaque pairwise envelope labelled [label].
 Uint8List _pairwise(int label) => Uint8List.fromList(
-    [0x01, ...gv2TestBytes('pairwise $label', 300)]);
+    [sealedSenderVersion, ...gv2TestBytes('pairwise $label', 300)]);
 
 int? _pairwiseLabel(Uint8List payload) {
   for (var label = 0; label < 1000; label++) {
@@ -371,9 +372,9 @@ void main() {
     test('what is not an envelope is acknowledged and forgotten', () async {
       final result = await f.receive([
         Uint8List(0),
-        Uint8List.fromList([0x03, ...gv2TestBytes('x', 600)]),
+        Uint8List.fromList([0x04, ...gv2TestBytes('x', 600)]),
         Uint8List.fromList([0x02, 1, 2, 3]), // too short to be a group envelope
-        Uint8List(gv2MaxEnvelopeBytes + 1)..[0] = 0x01,
+        Uint8List(gv2MaxEnvelopeBytes + 1)..[0] = sealedSenderVersion,
       ]);
 
       expect(result.stored, 0);
@@ -1006,5 +1007,20 @@ void main() {
       expect(await f.rows(), isEmpty);
       expect(f.handler.invites, hasLength(2));
     });
+  });
+
+  test('a queue row carries the day the server took it in (Sealed Sender v3 §15.2)', () {
+    final row = Gv2QueueRow.tryParse({
+      'id': '11111111-1111-4111-8111-111111111111',
+      'seq': '1',
+      'envelope': base64Encode([sealedSenderVersion, 1, 2]),
+      'day': 20431,
+    })!;
+    expect(row.day, 20431);
+    expect(Gv2QueueRow.tryParse({'id': '11111111-1111-4111-8111-111111111111', 'seq': '1', 'envelope': ''})!.day, isNull);
+    expect(
+      Gv2QueueRow.tryParse({'id': '11111111-1111-4111-8111-111111111111', 'seq': '1', 'envelope': '', 'day': '5'})!.day,
+      isNull,
+    );
   });
 }

@@ -6,7 +6,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-11-21
-/// @lastUpdated 2026-11-29 (A-14: decrypt takes the sealed certificate's identity key — certifiedIdentityKey). Earlier 2026-11-22 (SealedSenderService takes trustedServerKeys). Earlier 2026-11-21
+/// @lastUpdated 2026-12-09 (Sealed Sender v3: seal takes the sending identity; unseal the receiving one and the context; certificates for an identity key). Earlier 2026-11-29 (A-14: decrypt takes the sealed certificate's identity key — certifiedIdentityKey). Earlier 2026-11-22 (SealedSenderService takes trustedServerKeys). Earlier 2026-11-21
 ///
 /// @functions
 ///  - main(): the test cases.
@@ -45,7 +45,7 @@ class _Sessions extends Fake implements SignalSessionManager {
     Uint8List ciphertext,
     int messageType, {
     required Uint8List certifiedIdentityKey,
-    String? envelopeDeviceId,
+    String? envelopeDeviceId, Uint8List? keepOpenedAs,
   }) async {
     decrypts++;
     return Uint8List.fromList(utf8.encode(jsonEncode({
@@ -107,9 +107,10 @@ void main() {
   String fromBob() => base64Encode(
     sealed.seal(
       recipientIdentityPubKey: me.signal.identityPublicKey!,
+      sender: bob.signal.sealingIdentity!,
       drCiphertext: Uint8List.fromList([1, 2, 3, 4]),
       certificate: gv2TestCertificate(serverKey, bob),
-      messageContext: sealedType1to1,
+      messageContext: sealedTypeCall,
     ),
   );
 

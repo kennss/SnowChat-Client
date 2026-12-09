@@ -18,7 +18,9 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-03-29
-/// @lastUpdated 2026-12-09 (v24: org_peer_proofs — organisation account proofs of other accounts, design 2026-12-08
+/// @lastUpdated 2026-12-10 (v26: sealed_consumed rebuilt with sender tags + index, gv2_inbox.server_day — Sealed Sender v3
+///              design §15; v25 = sealed_consumed of the 2026-12-09 development builds, §7.1).
+///              Earlier 2026-12-09 (v24: org_peer_proofs — organisation account proofs of other accounts, design 2026-12-08
 ///              §6.4). Earlier 2026-12-09 (v23: gv2_listings, gv2_hidden_listings, gv2_links.listing and Gv2ListingStore — public listings, design 2026-12-08 §3.10). Earlier 2026-12-09 (v22: gv2_groups.moved_by_snow_id and moving_to — "start over", design 2026-12-08 §6.6). Earlier 2026-12-08 (v21: gv2_links, gv2_join_requests, gv2_removed_accounts and Gv2LinkStore — request links and join requests; gv2_groups.valid_title_payload, head_entry, endorsements_response / endorsements_revision and gv2_members.join_name — title and member payload format v2; the groups of format v1, their rows and their chats go). Earlier 2026-12-07 (v20: peer_aliases — design 2026-12-07-nickname-rename-notice-alias §4; an
 ///              upgrade creates the table empty). Earlier 2026-11-27 (v19: the four wallet tables, their DAOs and their hand-made indexes are
 ///              gone; an upgrade drops the tables — the v4 / v9 steps that created them create
@@ -48,6 +50,7 @@ import 'tables/identity_verifications_table.dart';
 import 'tables/gv2_tables.dart';
 import 'tables/blocked_accounts_table.dart';
 import 'tables/org_peer_proofs_table.dart';
+import 'tables/sealed_consumed_table.dart';
 import 'tables/direct_outbox_table.dart';
 
 // Import DAOs
@@ -114,6 +117,7 @@ part 'database.g.dart';
     PeerAliases,
     ContactSyncStates,
     OrgPeerProofs,
+    SealedConsumed,
   ],
   daos: [
     MessageDao,
@@ -136,7 +140,7 @@ class SnowDatabase extends _$SnowDatabase {
   SnowDatabase(super.e);
 
   @override
-  int get schemaVersion => 24;
+  int get schemaVersion => 26;
 
   @override
   MigrationStrategy get migration {
@@ -468,6 +472,28 @@ class SnowDatabase extends _$SnowDatabase {
           // Organisation account proofs of other accounts (design 2026-12-08
           // §6.4, stage 4). Starts empty.
           await m.createTable(orgPeerProofs);
+        }
+        if (from < 25 && to >= 25) {
+          // Consumed 1:1 sealed envelopes (Sealed Sender v3 design §7.1).
+          // Starts empty. (Created here in its current shape; v26 below
+          // completes it.)
+          await m.createTable(sealedConsumed);
+        }
+        if (from < 26 && to >= 26) {
+          // Sealed Sender v3 design §15 (4th edition). The v25 of the
+          // 2026-12-09 development builds kept the sender's snowId: that
+          // table is rebuilt with the device-keyed sender tag (§15.7) — its
+          // records were short-lived and are dropped. A database coming
+          // from below v25 got the current shape just above.
+          if (from == 25) {
+            await m.deleteTable('sealed_consumed');
+            await m.createTable(sealedConsumed);
+          }
+          await m.createIndex(idxSealedConsumedSender);
+          // The day the server took a group queue row in (§15.2); rows
+          // stored before have none. (A database below v11 got the column
+          // with the table.)
+          if (from >= 11) await m.addColumn(gv2InboxRows, gv2InboxRows.serverDay);
         }
         debugPrint('[Perf] 💾 drift onUpgrade complete: ${sw.elapsedMilliseconds}ms');
       },

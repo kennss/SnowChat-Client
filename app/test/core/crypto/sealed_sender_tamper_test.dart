@@ -9,7 +9,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-11-20
-/// @lastUpdated 2026-12-09 (replay: an envelope counts as consumed once markConsumed ran; one whose decrypt failed
+/// @lastUpdated 2026-12-09 (Sealed Sender v3: seal takes the sending identity, unseal the receiving one and the context; replay is isConsumed). Earlier 2026-12-09 (replay: an envelope counts as consumed once markConsumed ran; one whose decrypt failed
 ///              opens again). Earlier 2026-11-22 (SealedSenderService takes trustedServerKeys). Earlier 2026-11-20
 ///
 /// @functions
@@ -45,6 +45,7 @@ void main() {
     payload = Uint8List.fromList(List.generate(180, (_) => random.nextInt(256)));
     envelope = SealedSenderService(trustedServerKeys: [serverVerifyKey]).seal(
       recipientIdentityPubKey: recipient.publicKey,
+      sender: sender.signal.sealingIdentity!,
       drCiphertext: payload,
       certificate: gv2TestCertificate(serverKey, sender),
       messageContext: sealedType1to1,
@@ -53,9 +54,9 @@ void main() {
 
   UnsealedMessage open(Uint8List bytes, {SealedSenderService? by}) =>
       (by ?? SealedSenderService(trustedServerKeys: [serverVerifyKey])).unseal(
-        myIdentityPrivateKey: recipient.privateKey,
-        myIdentityPublicKey: recipient.publicKey,
+        receiver: TestSealingIdentity(recipient),
         sealedEnvelope: bytes,
+        expectedContext: sealedType1to1,
       );
 
   test('the envelope as sent opens, with its sender and its payload', () {
@@ -81,6 +82,7 @@ void main() {
     );
     final other = SealedSenderService(trustedServerKeys: [serverVerifyKey]).seal(
       recipientIdentityPubKey: recipient.publicKey,
+      sender: sender.signal.sealingIdentity!,
       drCiphertext: payload,
       certificate: gv2TestCertificate(serverKey, sender),
       messageContext: sealedType1to1,
@@ -89,27 +91,28 @@ void main() {
     expect(() => open(spliced), throwsStateError);
   });
 
-  test('the same envelope delivered twice opens once — once it was consumed', () {
+  test('the same envelope is consumed once marked: isConsumed says so (the callers drop it before unseal)', () {
     final service = SealedSenderService(trustedServerKeys: [serverVerifyKey]);
+    expect(service.isConsumed(envelope), isFalse);
     service.markConsumed(open(envelope, by: service));
-    expect(() => open(envelope, by: service), throwsStateError);
+    expect(service.isConsumed(envelope), isTrue);
   });
 
   test('an envelope whose inner decrypt failed opens again on retry', () {
-    // 2026-12-09: unseal() recorded the envelope at once; a decrypt that failed
-    // for a passing reason (the session manager not ready right after a login)
-    // then made every retry "Sealed message rejected" and the message was lost.
+    // A decrypt that failed for a passing reason (the session manager not
+    // ready right after a login) must leave the envelope to open again: it is
+    // consumed only once its outcome is final (design §7.1).
     final service = SealedSenderService(trustedServerKeys: [serverVerifyKey]);
     open(envelope, by: service); // unsealed, never marked consumed
+    expect(service.isConsumed(envelope), isFalse);
     final again = open(envelope, by: service);
     expect(again.drCiphertext, payload);
-    service.markConsumed(again);
-    expect(() => open(envelope, by: service), throwsStateError);
   });
 
   test('sealed for someone else, it does not open here', () {
     final elsewhere = SealedSenderService(trustedServerKeys: [serverVerifyKey]).seal(
       recipientIdentityPubKey: X25519KeyPair.generate().publicKey,
+      sender: sender.signal.sealingIdentity!,
       drCiphertext: payload,
       certificate: gv2TestCertificate(serverKey, sender),
       messageContext: sealedType1to1,

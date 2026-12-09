@@ -3,11 +3,13 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-04-11
-/// @lastUpdated 2026-11-23 (no account, conversation or community id in a log line — logRef). Earlier 2026-04-26 (header English translation)
+/// @lastUpdated 2026-12-09 (certificateFor(identity): a certificate for this device's identity key or one fresh fetch, then
+///              SealingIdentityMismatch — checked before encrypting, Sealed Sender v3 design §5). Earlier 2026-11-23 (no account, conversation or community id in a log line — logRef). Earlier 2026-04-26 (header English translation)
 ///
 /// @functions
 ///  - SenderCertificateManager: Certificate cache/renewal management class
 ///  - SenderCertificateManager.getCertificate(): Return a valid certificate (from cache or fresh from server)
+///  - SenderCertificateManager.certificateFor(identityPublicKey): A certificate for this identity key (one refetch)
 ///  - SenderCertificateManager.invalidate(): Force-invalidate the cached certificate
 ///  - SenderCertificateManager.dispose(): Release the renewal timer
 
@@ -19,6 +21,7 @@ import 'package:flutter/foundation.dart';
 
 import '../diagnostics/log_ref.dart';
 import '../network/api_client.dart';
+import 'identity_binding.dart' show constantTimeEquals;
 import 'sender_certificate.dart';
 
 // ---------------------------------------------------------------------------
@@ -49,6 +52,15 @@ const int _renewalMarginMs = 60 * 60 * 1000; // 1 hour
 /// final cert = await manager.getCertificate();
 /// // cert is guaranteed non-expired (or an exception is thrown)
 /// ```
+/// The server's sender certificate names another identity key than this device's (Sealed Sender v3 design §5):
+/// nothing can be sealed until it does. Thrown before anything is encrypted.
+class SealingIdentityMismatch implements Exception {
+  const SealingIdentityMismatch();
+
+  @override
+  String toString() => 'SealingIdentityMismatch';
+}
+
 class SenderCertificateManager {
   final ApiClient _apiClient;
 
@@ -104,6 +116,19 @@ class SenderCertificateManager {
     } finally {
       _inflight = null;
     }
+  }
+
+  /// A certificate whose identity key is [identityPublicKey] — what sealing needs before it encrypts (Sealed
+  /// Sender v3 design §5). The cached certificate when it matches; otherwise the cache is dropped and one fresh
+  /// certificate fetched (the server issues it for the device's current identity key); when that still does not
+  /// match, [SealingIdentityMismatch].
+  Future<SenderCertificate> certificateFor(Uint8List identityPublicKey) async {
+    final cert = await getCertificate();
+    if (constantTimeEquals(cert.senderIdentityKey, identityPublicKey)) return cert;
+    invalidate();
+    final fresh = await getCertificate();
+    if (constantTimeEquals(fresh.senderIdentityKey, identityPublicKey)) return fresh;
+    throw const SealingIdentityMismatch();
   }
 
   /// Force-invalidate the cached certificate (e.g., after identity key change).

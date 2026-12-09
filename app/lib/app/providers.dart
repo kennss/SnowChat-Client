@@ -3,7 +3,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-03-29
-/// @lastUpdated 2026-12-09 (the call notifier marks callers the organisation has not confirmed — §6.4; TokenManager ends a
+/// @lastUpdated 2026-12-10 (message queue gets the consumed-record tag key — Sealed Sender v3 §15.7). Earlier 2026-12-09 (the call notifier marks callers the organisation has not confirmed — §6.4; TokenManager ends a
 ///              session refused after close() — R-08). Earlier 2026-12-09 (start-up of an organisation build syncs the organisation's key state — stage 3-5; a
 ///              suspended account starts as offline under the suspension screen — stage 3-3).
 ///              Earlier 2026-12-09 (B-1: sealedSenderServiceProvider is derived — present while an account is signed in and this build pins the server's keys; nothing writes it. sealedSenderAutoInitProvider is gone: it wrote that provider while it was being built (a Riverpod debug assert since the keys were pinned, 7a882d0); start-up no longer awaits it; the idle call notifier no longer invalidates it. Design 2026-12-09-sealed-sender-provider-design). Earlier 2026-12-08 (community join requests are kept by the queue and handled by the runtime — onJoinRequest / onJoinRequestKept; communityAvatarBytesProvider is gone — a community's picture is its group avatar; gv2RuntimeProvider: the name certificate for the member payload and the keys join names are read with). Earlier 2026-12-07 (nameCertServiceProvider: a peer's changed name writes a rename line in its 1:1 room
@@ -1218,6 +1218,8 @@ final messageQueueProvider = Provider<MessageQueue>((ref) {
     apiClient: ref.read(apiClientProvider),
     socketManager: ref.read(socketManagerProvider),
     myIdResolver: () => ref.read(currentSnowIdProvider) ?? '',
+    // Sealed Sender v3 §15.7: the device key of the consumed-record sender tags.
+    consumedTagKey: () => ref.read(secureStorageProvider).sealedConsumedTagKey(),
     // 2026-05-04 — Phase 8.2 Signal-style VoIP signaling persistence.
     // Server enqueues mid-call sealed envelopes with metadata.voip=true.
     // Route them to CallSignaling.injectEnvelope on offline-recovery fetch.
@@ -1407,7 +1409,7 @@ final gv2RuntimeProvider = Provider<Gv2Runtime?>((ref) {
     pinnedAccountKey: (peer) async => (await verified.get(peer))?.accountPublicKey,
     crypto: Gv2SealedPairwiseCrypto(
       sealed: sealed,
-      certificate: certificates.getCertificate,
+      certificate: certificates.certificateFor,
       sessions: Gv2SessionManagerSessions(sessions),
     ),
     myDeviceId: sessions.getDeviceId,

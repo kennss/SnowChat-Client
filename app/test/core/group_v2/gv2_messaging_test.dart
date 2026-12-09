@@ -14,7 +14,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-11-13
-/// @lastUpdated 2026-12-08 (the fake sync follows no change notice — applyNotice). Earlier 2026-11-22 (SC-18: sends carry no noPush; SealedSenderService takes trustedServerKeys). Earlier 2026-11-21 (P5.6: the own key replaced after gv2OwnKeyMaxAge; P5.6: outcomes of a message written in the outbox's transaction; P5.6: endorsements for another revision — caught up in the same flush; a server that never agrees backs off). Earlier 2026-11-21 (P5.6: a member notice sealed again acts once; resets drop sessions at most once in ten minutes). Earlier 2026-11-21 (P5.6: a removed member's message after the change notice, on a device that had not synced, is judged after the sync). Earlier 2026-11-21 (a "busy" refusal fetches no endorsements). Earlier 2026-11-20 (P5.3: a point inside a batch is covered by the signed anchor; P5.2: a far-future place claimed on every envelope, a forged message far ahead on the sender's chain)
+/// @lastUpdated 2026-12-09 (Sealed Sender v3: seal takes the sending identity; unseal the receiving one and the context; certificates for an identity key). Earlier 2026-12-08 (the fake sync follows no change notice — applyNotice). Earlier 2026-11-22 (SC-18: sends carry no noPush; SealedSenderService takes trustedServerKeys). Earlier 2026-11-21 (P5.6: the own key replaced after gv2OwnKeyMaxAge; P5.6: outcomes of a message written in the outbox's transaction; P5.6: endorsements for another revision — caught up in the same flush; a server that never agrees backs off). Earlier 2026-11-21 (P5.6: a member notice sealed again acts once; resets drop sessions at most once in ten minutes). Earlier 2026-11-21 (P5.6: a removed member's message after the change notice, on a device that had not synced, is judged after the sync). Earlier 2026-11-21 (a "busy" refusal fetches no endorsements). Earlier 2026-11-20 (P5.3: a point inside a batch is covered by the signed anchor; P5.2: a far-future place claimed on every envelope, a forged message far ahead on the sender's chain)
 ///
 /// @functions
 ///  - main(): the test groups below.
@@ -305,7 +305,7 @@ class _Device {
     final crypto = Gv2TestCountingCrypto(
       Gv2SealedPairwiseCrypto(
         sealed: SealedSenderService(trustedServerKeys: [world.serverVerifyKey]),
-        certificate: () async => gv2TestCertificate(world.serverKey, party),
+        certificate: (_) async => gv2TestCertificate(world.serverKey, party),
         sessions: sessions,
       ),
     );
@@ -487,7 +487,7 @@ class _World implements Gv2TestDirectory {
   /// The server refuses every entry for its own trouble ("busy").
   bool busy = false;
 
-  /// Swallow envelopes of this first byte (0x01 pairwise, 0x02 group);
+  /// Swallow envelopes of this first byte (sealedSenderVersion pairwise, 0x02 group);
   /// what was swallowed is kept in [swallowed].
   final Set<int> swallow = {};
   final List<_Delivery> swallowed = [];
@@ -1347,7 +1347,7 @@ void main() {
     test('a message whose key has not come waits; the key is asked for and '
         'answered with the key first given', () async {
       await everyoneAt4();
-      world.swallow.add(0x01); // the keys are lost on the way
+      world.swallow.add(sealedSenderVersion); // the keys are lost on the way
       await alice.say('patience');
       await alice.outbox.flush();
       world.swallow.clear();
@@ -1380,7 +1380,7 @@ void main() {
     test('at most keyWaitRowsPerSender rows of a group wait for one sender\'s '
         'key; beyond, a row is dropped', () async {
       await everyoneAt4();
-      world.swallow.add(0x01); // the keys are lost on the way
+      world.swallow.add(sealedSenderVersion); // the keys are lost on the way
       for (var i = 0; i < 5; i++) {
         await alice.say('m$i');
       }
@@ -1398,7 +1398,7 @@ void main() {
     test('a key request that went missing is made again when the waiting row '
         'is looked at later', () async {
       await everyoneAt4();
-      world.swallow.add(0x01);
+      world.swallow.add(sealedSenderVersion);
       await alice.say('patience');
       await alice.outbox.flush();
       await bob.inbox.drain();
@@ -1415,7 +1415,7 @@ void main() {
     test('a message whose key has not come for ten minutes gets a place that '
         'says so — once — and the message takes it when the key comes', () async {
       await everyoneAt4();
-      world.swallow.add(0x01); // keys and key requests are lost
+      world.swallow.add(sealedSenderVersion); // keys and key requests are lost
       await alice.say('late');
       await alice.outbox.flush();
       await bob.inbox.drain();
@@ -1470,7 +1470,7 @@ void main() {
       final body = Uint8List.fromList(opened.body);
       // Another chain id (bytes 1..4): a key this device does not hold.
       body[4] ^= 0x01;
-      world.swallow.add(0x01);
+      world.swallow.add(sealedSenderVersion);
       await world.deliver(bob, _rewrap(g, opened.stamp, body));
       await bob.inbox.drain();
       await bob.outbox.flush();
@@ -1598,7 +1598,7 @@ void main() {
       await world.settle();
       // Bob is away past the retention: everything queued for anyone in
       // this window never arrives (the server swept it).
-      world.swallow.addAll([0x01, gv2EnvelopeVersion]);
+      world.swallow.addAll([sealedSenderVersion, gv2EnvelopeVersion]);
       await alice.db.gv2SenderKeyStore.keepOnly(g.id, {}, me: 'nobody');
       await alice.say('expired');
       await world.settle();

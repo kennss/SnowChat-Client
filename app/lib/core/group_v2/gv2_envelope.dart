@@ -10,7 +10,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-11-13
-/// @lastUpdated 2026-12-08 (change notice v2: the body carries the entry that made the revision, the server's
+/// @lastUpdated 2026-12-09 (comments: a sealed sender envelope starts with 0x03 — Sealed Sender v3). Earlier 2026-12-08 (change notice v2: the body carries the entry that made the revision, the server's
 ///              head signature and the endorsements of that revision — gv2OpenChangeNotice; a member one revision
 ///              behind applies it without asking the server, design 2026-12-08-enterprise-admin-hidden-communities
 ///              §3.11). Earlier 2026-11-13
@@ -35,7 +35,7 @@
 ///                 ‖ messageId(16) ‖ revision(u32) ‖ chain(32)
 ///                 ‖ timestampMs(u64) ‖ bodyLength(u32)
 ///    The first byte tells a group envelope (0x02) from a sealed sender
-///    envelope (0x01), which travels through the same queue.
+///    envelope (0x03 — sealed_sender.dart sealedSenderVersion), which travels through the same queue.
 ///  - Padding: the inner plaintext is at least 512 bytes and a multiple of
 ///    64 — the rule the sealed sender envelope already follows — so a short
 ///    text, a change notice and a member notice have the same length.
@@ -357,7 +357,7 @@ class Gv2OpenedEnvelope {
 }
 
 /// True when [bytes] start like a group envelope (and not like a sealed
-/// sender envelope, whose first byte is 0x01).
+/// sender envelope, whose first byte is 0x03 — sealedSenderVersion).
 bool gv2IsGroupEnvelope(Uint8List bytes) =>
     bytes.length >= gv2EnvelopeOverhead + _minInnerLen &&
     bytes.length <= gv2MaxEnvelopeBytes &&

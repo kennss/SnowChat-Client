@@ -15,6 +15,7 @@
 ///  - _Handler: decrypts every envelope to the message the test set
 ///  - main(): the cases
 
+import 'dart:typed_data';
 import 'package:drift/drift.dart' show Value;
 import 'package:drift/native.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -116,6 +117,7 @@ void main() {
       apiClient: _Api(),
       socketManager: socket,
       myIdResolver: () => _me,
+      consumedTagKey: () async => Uint8List(32),
     )..deliveryReceipts = batcher;
   });
 

@@ -10,7 +10,9 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-11-13
-/// @lastUpdated 2026-12-09 (debug-only step timing of head confirmations — gv2Trace, I-6). Earlier 2026-11-21 (P5.6: a key request is spaced by half the time its message has waited; a pairwise message for a group the backup is about to bring back, or one still loading, waits for it — groupsKnown; an unknown sender, a head confirm ahead and a "behind" notice wait until a sync that started after them reached the head — a failed sync no longer drops them; earlier same day: head confirmers max(3, ⌈√N⌉) + the inviter). Earlier 2026-11-20 (a point held without a signature is proven by the signed anchor above it)
+/// @lastUpdated 2026-12-10 (open is told the day the server took the row in — the certificate must be valid then,
+///              Sealed Sender v3 §15.2). Earlier 2026-12-09 (a broken-session reset takes a slot of the device-wide recovery budget — Sealed Sender v3
+///              design §6.3). Earlier 2026-12-09 (debug-only step timing of head confirmations — gv2Trace, I-6). Earlier 2026-11-21 (P5.6: a key request is spaced by half the time its message has waited; a pairwise message for a group the backup is about to bring back, or one still loading, waits for it — groupsKnown; an unknown sender, a head confirm ahead and a "behind" notice wait until a sync that started after them reached the head — a failed sync no longer drops them; earlier same day: head confirmers max(3, ⌈√N⌉) + the inviter). Earlier 2026-11-20 (a point held without a signature is proven by the signed anchor above it)
 ///
 /// @functions
 ///  - Gv2PairwiseService.handle(): an inbox row of the pairwise kind
@@ -194,7 +196,8 @@ class Gv2PairwiseService {
     } else {
       final Gv2PairwiseOpened opened;
       try {
-        opened = await _crypto.open(item.payload);
+        final day = item.serverDay;
+        opened = await _crypto.open(item.payload, receivedAtMs: day == null ? null : day * 86400000);
       } on Gv2PairwiseOpenException catch (e) {
         final peer = e.sender;
         if (e.reason == Gv2PairwiseOpenFailure.session && peer != null) {
@@ -558,6 +561,10 @@ class Gv2PairwiseService {
       if (await _usable(groupId) == null) continue;
       final m = await _groups.memberBySnowId(groupId, peer);
       if (m == null || m.checkState != Gv2MemberCheckState.confirmed) continue;
+      // Sealed Sender v3 design §6.3: within the device-wide recovery budget,
+      // as 1:1 (SC-43). The peer is a confirmed member of a shared group — the
+      // group's "known peer" (not the 1:1 vouch).
+      if (!_crypto.takeRecoverySlot()) return const Gv2Dropped();
       _mark(limit);
       return Gv2Handled(
         write: () => _enqueue(groupId, peer, const Gv2SessionResetBody()),

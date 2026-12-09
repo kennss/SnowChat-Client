@@ -111,7 +111,7 @@ class _Sessions extends Fake implements SignalSessionManager {
     Uint8List ciphertext,
     int messageType, {
     required Uint8List certifiedIdentityKey,
-    String? envelopeDeviceId,
+    String? envelopeDeviceId, Uint8List? keepOpenedAs,
   }) async {
     decrypts++;
     return wrapper;
@@ -185,6 +185,7 @@ void main() {
       apiClient: api,
       socketManager: socket,
       myIdResolver: () => _me,
+      consumedTagKey: () async => Uint8List(32),
     );
   });
 
@@ -549,6 +550,7 @@ void main() {
         apiClient: api,
         socketManager: socket,
         myIdResolver: () => _me,
+        consumedTagKey: () async => Uint8List(32),
       );
     });
     tearDown(() => db.close());

@@ -7,7 +7,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-11-10
-/// @lastUpdated 2026-12-01 (PrivacySwitchesOn — SC-44 §3.1). Earlier 2026-11-13
+/// @lastUpdated 2026-12-09 (TestSealingIdentity — Sealed Sender v3 seal / unseal over a bare key pair). Earlier 2026-12-01 (PrivacySwitchesOn — SC-44 §3.1). Earlier 2026-11-13
 ///
 /// @functions
 ///  - InMemorySecureStorage: SecureStorageService fake with failure injection
@@ -26,6 +26,8 @@ import 'package:snowchat/core/crypto/identity_binding.dart';
 import 'package:snowchat/core/crypto/key_derivation.dart';
 import 'package:snowchat/core/crypto/signal_protocol_service.dart';
 import 'package:snowchat/core/crypto/verified_identity_store.dart';
+import 'package:snowchat/core/crypto/sealed_sender.dart' show SealingIdentity;
+import 'package:snowchat/core/crypto/x25519.dart';
 import 'package:snowchat/core/storage/secure_storage.dart';
 
 /// In-memory SecureStorageService. [failReadAll] simulates an Android
@@ -193,4 +195,17 @@ class TestParty {
       'accountPublicKey': ?accountPublicKey,
     };
   }
+}
+
+/// A sealing identity over a bare X25519 key pair, for tests that seal to or open as a party with no
+/// SignalProtocolService.
+class TestSealingIdentity implements SealingIdentity {
+  final X25519KeyPair pair;
+  TestSealingIdentity(this.pair);
+
+  @override
+  Uint8List get publicKey => pair.publicKey;
+
+  @override
+  Uint8List dh(Uint8List peerPublic) => x25519Dh(pair.privateKey, peerPublic);
 }

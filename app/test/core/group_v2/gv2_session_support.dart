@@ -8,7 +8,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-11-13
-/// @lastUpdated 2026-11-29 (A-14: decrypt takes the sealed certificate's identity key — certifiedIdentityKey). Earlier 2026-11-21 (refreshEndorsements says how it ended; revisionDiffers). Earlier 2026-11-21 (the counting crypto records whose sessions were dropped). Earlier 2026-11-20
+/// @lastUpdated 2026-12-10 (the counting crypto records receivedAtMs). Earlier 2026-12-09 (Sealed Sender v3: Gv2TestSessions gives the sealing identity, attributes failures as the session manager does and has a recovery budget). Earlier 2026-11-29 (A-14: decrypt takes the sealed certificate's identity key — certifiedIdentityKey). Earlier 2026-11-21 (refreshEndorsements says how it ended; revisionDiffers). Earlier 2026-11-21 (the counting crypto records whose sessions were dropped). Earlier 2026-11-20
 ///
 /// @functions
 ///  - Gv2TestDirectory: who the test parties are (implemented by a test's
@@ -24,6 +24,8 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:pinenacl/ed25519.dart' as ed;
+import 'package:snowchat/core/crypto/identity_binding.dart' show constantTimeEquals;
+import 'package:snowchat/core/crypto/sealed_sender.dart' show SealingIdentity;
 import 'package:snowchat/core/crypto/sender_certificate.dart';
 import 'package:snowchat/core/group_v2/gv2_codec.dart';
 import 'package:snowchat/core/group_v2/gv2_credentials.dart'
@@ -63,10 +65,25 @@ class Gv2TestSessions implements Gv2SignalSessions {
   Gv2TestSessions(this.me, this.world);
 
   @override
-  Uint8List? get identityPublicKey => me.signal.identityPublicKey;
+  SealingIdentity? get sealingIdentity => me.signal.sealingIdentity;
+
+  /// As SignalSessionManager.attributeFailure: this party's bound record of [peer] has the certified key.
+  @override
+  Future<bool> attributeFailure(String peer, Uint8List certifiedIdentityKey) async {
+    final record = await me.store.getFresh(peer);
+    final ik = record?.identityKey;
+    return record != null && record.bound && ik != null && constantTimeEquals(ik, certifiedIdentityKey);
+  }
+
+  /// Slots of the device-wide recovery budget left (a test lowers it to spend it).
+  int recoverySlots = 1 << 30;
 
   @override
-  Uint8List? get identityPrivateKey => me.signal.identityPrivateKey;
+  bool takeRecoverySlot() {
+    if (recoverySlots <= 0) return false;
+    recoverySlots--;
+    return true;
+  }
 
   @override
   Future<void> ensureSession(String peer) async {
@@ -165,14 +182,21 @@ class Gv2TestCountingCrypto implements Gv2PairwiseCrypto {
   Future<Uint8List> seal(String recipient, Uint8List plaintext) =>
       inner.seal(recipient, plaintext);
 
+  /// The receivedAtMs of the last open.
+  int? lastReceivedAtMs;
+
   @override
-  Future<Gv2PairwiseOpened> open(Uint8List envelope) {
+  Future<Gv2PairwiseOpened> open(Uint8List envelope, {int? receivedAtMs}) {
     opens++;
-    return inner.open(envelope);
+    lastReceivedAtMs = receivedAtMs;
+    return inner.open(envelope, receivedAtMs: receivedAtMs);
   }
 
   @override
   Future<void> resetSession(String peer) => inner.resetSession(peer);
+
+  @override
+  bool takeRecoverySlot() => inner.takeRecoverySlot();
 
   /// Peers whose sessions were dropped, in order.
   final List<String> forgotten = [];

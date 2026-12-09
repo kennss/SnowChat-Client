@@ -8,7 +8,8 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-11-10
-/// @lastUpdated 2026-11-29 (A-14: decrypt takes the sealed certificate's identity key — certifiedIdentityKey). Earlier 2026-11-20 (bindings always mandatory: the legacy TOFU cases became refusals — an
+/// @lastUpdated 2026-12-10 (no directory lookup on receive: a binding-less prekey message is refused at once —
+///              Sealed Sender v3 §15.8). Earlier 2026-11-29 (A-14: decrypt takes the sealed certificate's identity key — certifiedIdentityKey). Earlier 2026-11-20 (bindings always mandatory: the legacy TOFU cases became refusals — an
 ///              unbound bundle / binding-less sender is refused and nothing is recorded)
 ///
 /// @functions
@@ -23,7 +24,6 @@ import 'package:snowchat/core/crypto/identity_admission.dart';
 import 'package:snowchat/core/crypto/identity_binding.dart';
 import 'package:snowchat/core/crypto/identity_binding_exception.dart';
 import 'package:snowchat/core/crypto/safety_number.dart';
-import 'package:snowchat/core/crypto/signal_protocol_service.dart';
 import 'package:snowchat/core/crypto/verified_identity_store.dart';
 
 import 'identity_test_support.dart';
@@ -293,7 +293,6 @@ void main() {
       expect(enc['messageType'], 2);
       final json = jsonDecode(utf8.decode(enc['ciphertext'] as Uint8List));
       expect(json['identityBinding'], isNotNull);
-      var lookups = 0;
       final pt = await bob.signal.decryptMessage(
         senderId: alice.snowId,
         deviceId: _devA,
@@ -301,13 +300,8 @@ void main() {
         messageType: 2,
         certifiedIdentityKey: alice.signal.identityPublicKey!,
         envelopeDeviceId: _devA,
-        identityDirectoryLookup: () async {
-          lookups++;
-          return null;
-        },
       );
       expect(utf8.decode(pt), 'hello');
-      expect(lookups, 0, reason: 'bound sender must not hit the network');
       final rec = await bob.store.get(alice.snowId);
       expect(rec!.bound, isTrue);
       expect(rec.identityKey, alice.identityKey);
@@ -362,40 +356,21 @@ void main() {
       );
     });
 
-    test('binding-less sender whose directory holds no binding either → '
-        'refused, nothing recorded', () async {
+    test('binding-less sender → refused at once, nothing recorded — no directory '
+        'lookup exists on the receive path (Sealed Sender v3 §15.8)', () async {
       final enc = await aliceFirstMessage('legacy hi', embed: false);
       final json = jsonDecode(utf8.decode(enc['ciphertext'] as Uint8List));
       expect(json['identityBinding'], isNull);
-      var lookups = 0;
-      final decrypt = bob.signal.decryptMessage(
-        senderId: alice.snowId,
-        deviceId: _devA,
-        ciphertext: enc['ciphertext'] as Uint8List,
-        messageType: 2,
-        certifiedIdentityKey: alice.signal.identityPublicKey!,
-        envelopeDeviceId: _devA,
-        identityDirectoryLookup: () async {
-          lookups++;
-          return RemoteIdentityDirectory(
-            accountPublicKey: alice.accountPub,
-            devices: [
-              RemoteDeviceIdentity(
-                deviceId: _devA,
-                identityKey: alice.identityKey,
-                ed25519: alice.ed25519,
-                binding: null,
-                bindingUnparseable: false,
-                index: 0,
-              ),
-            ],
-          );
-        },
-      );
       await expectLater(
-          decrypt,
+          bob.signal.decryptMessage(
+            senderId: alice.snowId,
+            deviceId: _devA,
+            ciphertext: enc['ciphertext'] as Uint8List,
+            messageType: 2,
+            certifiedIdentityKey: alice.signal.identityPublicKey!,
+            envelopeDeviceId: _devA,
+          ),
           throwsA(_bindingRejected(IdentityBindingFailure.bindingRequired)));
-      expect(lookups, 1);
       expect(await bob.store.get(alice.snowId), isNull);
     });
 
@@ -413,54 +388,6 @@ void main() {
           envelopeDeviceId: _devA,
         ),
         throwsA(_bindingRejected(IdentityBindingFailure.downgrade)),
-      );
-    });
-
-    test('binding-less message whose IK differs from the server-bound IK → '
-        'rejected', () async {
-      final enc = await aliceFirstMessage('hi', embed: false);
-      final other = await TestParty.create(seedByte: 1, deviceId: _devA);
-      await expectLater(
-        bob.signal.decryptMessage(
-          senderId: alice.snowId,
-          deviceId: _devA,
-          ciphertext: enc['ciphertext'] as Uint8List,
-          messageType: 2,
-          certifiedIdentityKey: alice.signal.identityPublicKey!,
-          envelopeDeviceId: _devA,
-          identityDirectoryLookup: () async => RemoteIdentityDirectory(
-            accountPublicKey: other.accountPub,
-            devices: [
-              RemoteDeviceIdentity(
-                deviceId: _devA,
-                identityKey: other.identityKey,
-                ed25519: other.ed25519,
-                binding: other.bindingFor(epoch: 7),
-                bindingUnparseable: false,
-                index: 0,
-              ),
-            ],
-          ),
-        ),
-        throwsA(_bindingRejected(IdentityBindingFailure.identityKeyMismatch)),
-      );
-    });
-
-    test('directory lookup failure for an unknown sender is transient',
-        () async {
-      final enc = await aliceFirstMessage('hi', embed: false);
-      await expectLater(
-        bob.signal.decryptMessage(
-          senderId: alice.snowId,
-          deviceId: _devA,
-          ciphertext: enc['ciphertext'] as Uint8List,
-          messageType: 2,
-          certifiedIdentityKey: alice.signal.identityPublicKey!,
-          envelopeDeviceId: _devA,
-          identityDirectoryLookup: () async => throw StateError('offline'),
-        ),
-        throwsA(isA<SignalProtocolException>().having(
-            (e) => e is IdentityBindingInvalidException, 'hard', isFalse)),
       );
     });
   });

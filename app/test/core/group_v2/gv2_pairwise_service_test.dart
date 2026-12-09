@@ -13,7 +13,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-11-13
-/// @lastUpdated 2026-11-22 (SC-18: Gv2OutboxSend takes the entries only; SealedSenderService takes trustedServerKeys). Earlier 2026-11-21 (P5.6: key requests spaced by the wait; P5.6: a failed sync keeps rows waiting — the stand-in sync marks the group synced only when it does not fail). Earlier 2026-11-21 (head confirmers: max(3, ⌈√N⌉) and the inviter; advanceTo names inviters like the sync). Earlier 2026-11-20 (a point held without a signature is covered by the signed anchor)
+/// @lastUpdated 2026-12-09 (Sealed Sender v3: a reset within the recovery budget and only for an attributable failure; a copy is a duplicate). Earlier 2026-12-09 (Sealed Sender v3: seal takes the sending identity; unseal the receiving one and the context; certificates for an identity key). Earlier 2026-11-22 (SC-18: Gv2OutboxSend takes the entries only; SealedSenderService takes trustedServerKeys). Earlier 2026-11-21 (P5.6: key requests spaced by the wait; P5.6: a failed sync keeps rows waiting — the stand-in sync marks the group synced only when it does not fail). Earlier 2026-11-21 (head confirmers: max(3, ⌈√N⌉) and the inviter; advanceTo names inviters like the sync). Earlier 2026-11-20 (a point held without a signature is covered by the signed anchor)
 ///
 /// @functions
 ///  - main(): the test groups below.
@@ -39,6 +39,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:pinenacl/ed25519.dart' as ed;
 import 'package:snowchat/core/crypto/sealed_sender.dart';
 import 'package:snowchat/core/crypto/sender_key.dart';
+import 'package:snowchat/core/crypto/verified_identity_store.dart' show VerifiedIdentityRecord;
 import 'package:snowchat/core/group_v2/gv2_codec.dart';
 import 'package:snowchat/core/group_v2/gv2_envelope.dart';
 import 'package:snowchat/core/group_v2/gv2_inbox.dart';
@@ -189,7 +190,7 @@ class _Device {
     final crypto = Gv2TestCountingCrypto(
       Gv2SealedPairwiseCrypto(
         sealed: SealedSenderService(trustedServerKeys: [world.serverVerifyKey]),
-        certificate: () async => gv2TestCertificate(world.serverKey, party),
+        certificate: (_) async => gv2TestCertificate(world.serverKey, party),
         sessions: sessions,
       ),
     );
@@ -1459,6 +1460,104 @@ void main() {
       await alice.flush();
       expect(await bob.db.gv2OutboxStore.allRows(), isEmpty);
     });
+
+    test('Sealed Sender v3 §6.3: the device-wide recovery budget spent — no reset, nothing queued', () async {
+      await alice.install(g, 2);
+      await bob.install(g, 2);
+      await alice.service.notifyBehind(g.id, bob.snowId);
+      await alice.flush();
+      bob.party.signal.clearAllSessions();
+      bob.sessions.recoverySlots = 0;
+      world.now += const Duration(minutes: 11).inMilliseconds;
+      await alice.service.requestKey(g.id, bob.snowId, 1);
+      await alice.flush();
+      expect(await bob.db.gv2OutboxStore.allRows(), isEmpty);
+      expect(bob.sessions.resets, 0);
+    });
+
+    test('Sealed Sender v3 §6.2: a failure not attributable to its sender (the bound record has another '
+        'identity key — a reinstall whose old envelope came late) — no reset, nothing queued', () async {
+      await alice.install(g, 2);
+      await bob.install(g, 2);
+      await alice.service.notifyBehind(g.id, bob.snowId);
+      await alice.flush();
+      bob.party.signal.clearAllSessions();
+      final record = (await bob.party.store.getFresh(alice.snowId))!;
+      await bob.party.store.put(VerifiedIdentityRecord(
+        snowId: record.snowId,
+        accountPublicKey: record.accountPublicKey,
+        deviceId: record.deviceId,
+        epoch: record.epoch,
+        identityKey: Uint8List(32)..fillRange(0, 32, 9),
+        ed25519: record.ed25519,
+        bindingSignature: record.bindingSignature,
+        bound: true,
+        updatedAt: record.updatedAt,
+      ));
+      world.now += const Duration(minutes: 11).inMilliseconds;
+      await alice.service.requestKey(g.id, bob.snowId, 1);
+      await alice.flush();
+      expect(await bob.db.gv2OutboxStore.allRows(), isEmpty);
+      expect(bob.sessions.resets, 0);
+    });
+
+    test('Sealed Sender v3 §7.2: a copy of an opened pairwise envelope is a duplicate — never a reset', () async {
+      final first = await alice.crypto.seal(bob.snowId, Uint8List.fromList([1, 2, 3]));
+      expect((await bob.crypto.open(first)).plaintext, [1, 2, 3]);
+      await expectLater(
+        bob.crypto.open(first),
+        throwsA(isA<Gv2PairwiseOpenException>()
+            .having((e) => e.reason, 'reason', Gv2PairwiseOpenFailure.duplicate)),
+      );
+      // A normal message (after a reply), opened twice.
+      final reply = await bob.crypto.seal(alice.snowId, Uint8List.fromList([4]));
+      expect((await alice.crypto.open(reply)).plaintext, [4]);
+      final normal = await alice.crypto.seal(bob.snowId, Uint8List.fromList([5]));
+      expect((await bob.crypto.open(normal)).plaintext, [5]);
+      await expectLater(
+        bob.crypto.open(normal),
+        throwsA(isA<Gv2PairwiseOpenException>()
+            .having((e) => e.reason, 'reason', Gv2PairwiseOpenFailure.duplicate)),
+      );
+      expect(bob.sessions.resets, 0);
+      expect(bob.sessions.archives, 0);
+      // The session still carries the next one.
+      final next = await alice.crypto.seal(bob.snowId, Uint8List.fromList([6]));
+      expect((await bob.crypto.open(next)).plaintext, [6]);
+    });
+
+    test('Sealed Sender v3 §15.8: a ciphertext whose fields have the wrong types is a failure kind, never a raw error',
+        () async {
+      // A session first, so the sender is bound here.
+      final first = await alice.crypto.seal(bob.snowId, Uint8List.fromList([1]));
+      await bob.crypto.open(first);
+      final malformed = Uint8List.fromList(utf8.encode(
+          jsonEncode({'ciphertext': 5, 'ratchetPublicKey': 5, 'messageNumber': 'x', 'previousChainLength': 0})));
+      final envelope = SealedSenderService(trustedServerKeys: [world.serverVerifyKey]).seal(
+        recipientIdentityPubKey: bob.party.signal.identityPublicKey!,
+        sender: alice.party.signal.sealingIdentity!,
+        drCiphertext: malformed,
+        certificate: gv2TestCertificate(world.serverKey, alice.party),
+        messageContext: sealedTypeGroup,
+      );
+      await expectLater(bob.crypto.open(envelope), throwsA(isA<Gv2PairwiseOpenException>()));
+    });
+
+    test('Sealed Sender v3 §15.2: the day the server took a row in reaches open as its receive time', () async {
+      final envelope = await alice.crypto.seal(bob.snowId, Uint8List.fromList([7]));
+      await bob.service.handle(Gv2InboxItem(
+        serverRowId: '11111111-1111-4111-8111-111111111111',
+        kind: Gv2InboxKind.pairwise,
+        payload: envelope,
+        unsealed: false,
+        groupId: null,
+        receivedAtMs: 1,
+        serverDay: 20431,
+        attempts: 0,
+        keepOpened: (_) async {},
+      ));
+      expect(bob.crypto.lastReceivedAtMs, 20431 * 86400000);
+    });
   });
 
   group('the outbox', () {
@@ -1483,7 +1582,7 @@ void main() {
         real.map((e) => e.envelope.length),
         contains(decoy.envelope.length),
       );
-      expect(decoy.envelope[0], 0x01);
+      expect(decoy.envelope[0], sealedSenderVersion);
       expect(request.entries.every((e) => e.silent), isTrue);
       // The decoy reaches Alice's own inbox and goes nowhere.
       expect(await alice.db.gv2InboxStore.allRows(), isEmpty);

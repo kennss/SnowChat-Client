@@ -7,7 +7,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-12-09
-/// @lastUpdated 2026-12-09
+/// @lastUpdated 2026-12-09 (Sealed Sender v3: seal takes the sending identity; unseal the receiving one and the context; certificates for an identity key). Earlier 2026-12-09
 library;
 
 import 'dart:convert';
@@ -39,7 +39,7 @@ class _Sessions extends Fake implements SignalSessionManager {
 
   @override
   Future<Uint8List> decrypt(String senderId, String deviceId, Uint8List ciphertext, int messageType,
-      {required Uint8List certifiedIdentityKey, String? envelopeDeviceId}) async {
+      {required Uint8List certifiedIdentityKey, String? envelopeDeviceId, Uint8List? keepOpenedAs}) async {
     decrypts++;
     return Uint8List.fromList(utf8.encode(jsonEncode(payload)));
   }
@@ -80,6 +80,7 @@ void main() {
         'id': id,
         'sealedContent': base64Encode(sealed.seal(
           recipientIdentityPubKey: me.signal.identityPublicKey!,
+          sender: bob.signal.sealingIdentity!,
           drCiphertext: Uint8List.fromList([1, 2, 3, 4]),
           certificate: gv2TestCertificate(serverKey, bob),
           messageContext: sealedType1to1,

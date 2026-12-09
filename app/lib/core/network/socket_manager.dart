@@ -3,7 +3,13 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-03-29
-/// @lastUpdated 2026-12-01 (comments translated to English; SC-41: the AI task relay streams, listeners and senders are gone; SC-45 §3.2: a SESSION_REVOKED handshake refusal forces one refresh of the refused token
+/// @lastUpdated 2026-12-09 (a connect error that is not a token problem — the server restarting, a network drop
+///              mid-handshake — schedules a reconnect: library reconnection is off, so the app stayed offline until
+///              the next resume or network change. One backoff for it and onDisconnect: 5 s doubling to 60 s, reset
+///              by a connection. socket_io_client 2.x hands a handshake refused in the server's middleware —
+///              SESSION_REVOKED, CLIENT_UPGRADE_REQUIRED, an expired token — to the socket's 'error' event, never
+///              'connect_error': none of them was handled; 'error' before a connection now goes to _onConnectError).
+///              Earlier 2026-12-08 (the six community events — channel_member_joined / _left / _role_changed / channel_owner_changed / channel_deleted / channel_application_received — and their streams are gone with the server's communities). Earlier 2026-12-01 (comments translated to English; SC-41: the AI task relay streams, listeners and senders are gone; SC-45 §3.2: a SESSION_REVOKED handshake refusal forces one refresh of the refused token
 ///              (ensureFreshToken(rejectedAccess:)); SC-08: no token prefix in the connect log). Earlier 2026-11-30 (no force_prekey_upload listener or onForcePrekeyUpload stream — the server no longer sends it: it hands out only bound devices, and the prekey-count self-check repairs a missing key). Earlier 2026-11-30 (minimum-build gate: the handshake carries auth.build; a CLIENT_UPGRADE_REQUIRED connect error is recorded for the update screen and the socket stays down — no refresh, no reconnect). Earlier 2026-11-29 (W-14: the call signal ack is {accepted: true} or an error — doc
 ///              only). Earlier 2026-11-29 (A-15: no message_status listener or onMessageStatus stream — the server
 ///              sends no status events any more ("delivered" is the peer device's sealed receipt);
@@ -155,40 +161,10 @@ class SocketManager with WidgetsBindingObserver {
 
   Stream<Map<String, dynamic>> get onTyping => _typingController.stream;
 
-  final _channelMemberJoinedController =
-      StreamController<Map<String, dynamic>>.broadcast();
-  Stream<Map<String, dynamic>> get onChannelMemberJoined =>
-      _channelMemberJoinedController.stream;
-
-  final _channelMemberLeftController =
-      StreamController<Map<String, dynamic>>.broadcast();
-  Stream<Map<String, dynamic>> get onChannelMemberLeft =>
-      _channelMemberLeftController.stream;
-
-  final _channelMemberRoleChangedController =
-      StreamController<Map<String, dynamic>>.broadcast();
-  Stream<Map<String, dynamic>> get onChannelMemberRoleChanged =>
-      _channelMemberRoleChangedController.stream;
-
   final _unauthorizedLoginController =
       StreamController<Map<String, dynamic>>.broadcast();
   Stream<Map<String, dynamic>> get onUnauthorizedLoginAttempt =>
       _unauthorizedLoginController.stream;
-
-  final _channelApplicationController =
-      StreamController<Map<String, dynamic>>.broadcast();
-  Stream<Map<String, dynamic>> get onChannelApplicationReceived =>
-      _channelApplicationController.stream;
-
-  final _channelOwnerChangedController =
-      StreamController<Map<String, dynamic>>.broadcast();
-  Stream<Map<String, dynamic>> get onChannelOwnerChanged =>
-      _channelOwnerChangedController.stream;
-
-  final _channelDeletedController =
-      StreamController<Map<String, dynamic>>.broadcast();
-  Stream<Map<String, dynamic>> get onChannelDeleted =>
-      _channelDeletedController.stream;
 
   Stream<bool> get onConnectionChange => _connectionController.stream;
   Stream<void> get onPrekeysLow => _prekeysLowController.stream;
@@ -290,6 +266,29 @@ class SocketManager with WidgetsBindingObserver {
   /// 5s timer) could race two parallel handshakes against the server.
   bool _connecting = false;
 
+  /// Reconnect backoff (onDisconnect and network connect errors): 5 s, then
+  /// doubling to 60 s; reset by a connection. One timer at a time.
+  Timer? _retryTimer;
+  int _retryAttempt = 0;
+
+  @visibleForTesting
+  static Duration retryDelay(int attempt) {
+    final seconds = 5 * (1 << (attempt < 4 ? attempt : 4));
+    return Duration(seconds: seconds > 60 ? 60 : seconds);
+  }
+
+  void _scheduleRetry(String why) {
+    if (_disposed || tokenProvider?.call() == null) return;
+    if (_retryTimer?.isActive ?? false) return;
+    final delay = retryDelay(_retryAttempt);
+    _retryAttempt++;
+    debugPrint('[SocketManager] Scheduled reconnect after $why (${delay.inSeconds}s)');
+    _retryTimer = Timer(delay, () {
+      _retryTimer = null;
+      if (!_disposed && !_isConnected && !_connecting) unawaited(connect());
+    });
+  }
+
   /// Connect to the Socket.IO server with JWT authentication.
   ///
   /// Phase 11 spec (`Documentation/Dev-plan2/Phase11-JWT-Token-Permanent-Solution.md` §4.3):
@@ -388,6 +387,69 @@ class SocketManager with WidgetsBindingObserver {
     }
   }
 
+  /// A handshake that failed: a network error, or the server's refusal (a
+  /// token or session problem → one refresh, an old build → the update
+  /// screen); anything else is retried with the backoff.
+  void _onConnectError(dynamic error) {
+    debugPrint('[SocketManager] Connection error: $error');
+    _isConnected = false;
+    _connectionController.add(false);
+
+    // Detect JWT expiry → ensureFresh via TokenManager, then reconnect.
+    // Server (auth.ts:91) sends "jwt expired: INVALID_TOKEN" / "jwt invalid: INVALID_TOKEN" /
+    // "jwt missing: AUTH_REQUIRED". Also include 'token' / 'invalid' for backward compat
+    // with the old format ("INVALID_TOKEN"/"AUTH_REQUIRED").
+    // The server refused this build — not a token problem. Record it for
+    // the update screen and stay down (connect() refuses from now on).
+    if (isSocketUpgradeRequired(error)) {
+      reportUpgradeRequired(0);
+      try { _socket?.disconnect(); } catch (_) {}
+      return;
+    }
+    final msg = error?.toString().toLowerCase() ?? '';
+    // SC-45 §3.2: the session behind this token ended (logout, reuse,
+    // eviction, account deletion) — refresh once; if that fails too, the
+    // TokenManager signs in again.
+    final looksExpired = msg.contains('session_revoked') ||
+        msg.contains('jwt') ||
+        msg.contains('expired') ||
+        msg.contains('auth') ||
+        msg.contains('token') ||
+        msg.contains('invalid');
+    if (!looksExpired) {
+      // The server could not be reached (a restart, a deploy, a network
+      // drop mid-handshake): library reconnection is off, so without this
+      // the app stayed offline until the next resume or network change.
+      _scheduleRetry('connect error');
+      return;
+    }
+    if (ensureFreshToken != null && !_jwtRefreshInFlight && !_disposed) {
+      _jwtRefreshInFlight = true;
+      debugPrint('[SocketManager] JWT expired suspected — triggering ensureFresh');
+      // Stop the old socket's internal auto-reconnect first to avoid stale-token retry race.
+      try { _socket?.disconnect(); } catch (_) {}
+      () async {
+        try {
+          final newToken = await ensureFreshToken!(rejectedAccess: _handshakeToken);
+          if (_disposed) return;
+          if (newToken == null) {
+            // TokenManager already emitted expiredHard event so the
+            // providers.dart listener fires logout + UI navigate. We just
+            // stay disconnected — no need to call out.
+            debugPrint('[SocketManager] ensureFresh returned null — staying disconnected');
+            return;
+          }
+          debugPrint('[SocketManager] Token refreshed — reconnecting');
+          unawaited(connect());
+        } catch (e) {
+          debugPrint('[SocketManager] ensureFresh failed: $e — staying disconnected');
+        } finally {
+          _jwtRefreshInFlight = false;
+        }
+      }();
+    }
+  }
+
   /// Set up the event listeners on [socket] without connecting: a test
   /// drives the events through it and reads what the streams pass on.
   @visibleForTesting
@@ -404,6 +466,9 @@ class SocketManager with WidgetsBindingObserver {
     socket.onConnect((_) {
       debugPrint('[SocketManager] Connected (id: ${socket.id})');
       _isConnected = true;
+      _retryAttempt = 0;
+      _retryTimer?.cancel();
+      _retryTimer = null;
       _connectionController.add(true);
     });
 
@@ -416,67 +481,19 @@ class SocketManager with WidgetsBindingObserver {
       // disconnect. connect() now does its own pre-flight ensureFresh, so we
       // do not need to gate on _jwtRefreshInFlight — the TokenManager mutex
       // and our _connecting flag coalesce.
-      if (!_disposed && tokenProvider?.call() != null) {
-        Future.delayed(const Duration(seconds: 5), () {
-          if (!_disposed && !_isConnected && !_connecting) {
-            debugPrint('[SocketManager] Scheduled reconnect after disconnect (5s)');
-            unawaited(connect());
-          }
-        });
-      }
+      _scheduleRetry('disconnect');
     });
 
-    socket.onConnectError((error) {
-      debugPrint('[SocketManager] Connection error: $error');
-      _isConnected = false;
-      _connectionController.add(false);
-
-      // Detect JWT expiry → ensureFresh via TokenManager, then reconnect.
-      // Server (auth.ts:91) sends "jwt expired: INVALID_TOKEN" / "jwt invalid: INVALID_TOKEN" /
-      // "jwt missing: AUTH_REQUIRED". Also include 'token' / 'invalid' for backward compat
-      // with the old format ("INVALID_TOKEN"/"AUTH_REQUIRED").
-      // The server refused this build — not a token problem. Record it for
-      // the update screen and stay down (connect() refuses from now on).
-      if (isSocketUpgradeRequired(error)) {
-        reportUpgradeRequired(0);
-        try { _socket?.disconnect(); } catch (_) {}
-        return;
-      }
-      final msg = error?.toString().toLowerCase() ?? '';
-      // SC-45 §3.2: the session behind this token ended (logout, reuse,
-      // eviction, account deletion) — refresh once; if that fails too, the
-      // TokenManager signs in again.
-      final looksExpired = msg.contains('session_revoked') ||
-          msg.contains('jwt') ||
-          msg.contains('expired') ||
-          msg.contains('auth') ||
-          msg.contains('token') ||
-          msg.contains('invalid');
-      if (looksExpired && ensureFreshToken != null && !_jwtRefreshInFlight && !_disposed) {
-        _jwtRefreshInFlight = true;
-        debugPrint('[SocketManager] JWT expired suspected — triggering ensureFresh');
-        // Stop the old socket's internal auto-reconnect first to avoid stale-token retry race.
-        try { _socket?.disconnect(); } catch (_) {}
-        () async {
-          try {
-            final newToken = await ensureFreshToken!(rejectedAccess: _handshakeToken);
-            if (_disposed) return;
-            if (newToken == null) {
-              // TokenManager already emitted expiredHard event so the
-              // providers.dart listener fires logout + UI navigate. We just
-              // stay disconnected — no need to call out.
-              debugPrint('[SocketManager] ensureFresh returned null — staying disconnected');
-              return;
-            }
-            debugPrint('[SocketManager] Token refreshed — reconnecting');
-            unawaited(connect());
-          } catch (e) {
-            debugPrint('[SocketManager] ensureFresh failed: $e — staying disconnected');
-          } finally {
-            _jwtRefreshInFlight = false;
-          }
-        }();
-      }
+    socket.onConnectError(_onConnectError);
+    // socket_io_client 2.x hands a handshake the server refused in its auth
+    // middleware (SESSION_REVOKED, CLIENT_UPGRADE_REQUIRED, an expired or
+    // invalid token) to the socket's own 'error' event, not 'connect_error' —
+    // so none of those refusals was ever handled: the server closed the
+    // half-open connection after 45 s and the app retried with the same token
+    // (found 2026-12-09 with a suspended account). Same handler while not
+    // connected. (socket.onError() would listen on the manager, not here.)
+    socket.on('error', (data) {
+      if (!_isConnected) _onConnectError(data);
     });
 
     socket.onReconnect((_) {
@@ -545,54 +562,6 @@ class SocketManager with WidgetsBindingObserver {
       _prekeysLowController.add(null);
     });
 
-    // Community member joined — refresh the community's member list
-    socket.on('channel_member_joined', (data) {
-      debugPrint('[SocketManager] channel_member_joined received');
-      if (data is Map) {
-        _channelMemberJoinedController.add(Map<String, dynamic>.from(data));
-      }
-    });
-
-    // Channel member left/kicked — refresh channel member list
-    socket.on('channel_member_left', (data) {
-      debugPrint('[SocketManager] channel_member_left received');
-      if (data is Map) {
-        _channelMemberLeftController.add(Map<String, dynamic>.from(data));
-      }
-    });
-
-    // Channel member role changed — refresh channel list for updated role
-    socket.on('channel_member_role_changed', (data) {
-      debugPrint('[SocketManager] channel_member_role_changed received');
-      if (data is Map) {
-        _channelMemberRoleChangedController.add(Map<String, dynamic>.from(data));
-      }
-    });
-
-    // Channel ownership transferred — refresh admin screen
-    socket.on('channel_owner_changed', (data) {
-      debugPrint('[SocketManager] channel_owner_changed received');
-      if (data is Map) {
-        _channelOwnerChangedController.add(Map<String, dynamic>.from(data));
-      }
-    });
-
-    // Channel deleted — remove from list, pop screens
-    socket.on('channel_deleted', (data) {
-      debugPrint('[SocketManager] channel_deleted received');
-      if (data is Map) {
-        _channelDeletedController.add(Map<String, dynamic>.from(data));
-      }
-    });
-
-    // Channel application received — admin should refresh pending list
-    socket.on('channel_application_received', (data) {
-      debugPrint('[SocketManager] channel_application_received');
-      if (data is Map) {
-        _channelApplicationController.add(Map<String, dynamic>.from(data));
-      }
-    });
-
     // Security: unauthorized login attempt from another device
     socket.on('unauthorized_login_attempt', (data) {
       debugPrint('[SocketManager] ⚠️ unauthorized_login_attempt received');
@@ -605,6 +574,8 @@ class SocketManager with WidgetsBindingObserver {
 
   /// Disconnect from the server.
   void disconnect() {
+    _retryTimer?.cancel();
+    _retryTimer = null;
     _socket?.disconnect();
     _isConnected = false;
     _connectionController.add(false);
@@ -749,8 +720,6 @@ class SocketManager with WidgetsBindingObserver {
     _typingController.close();
     _connectionController.close();
     _prekeysLowController.close();
-    _channelOwnerChangedController.close();
-    _channelDeletedController.close();
     _sealedCallSignalingController.close();
   }
 

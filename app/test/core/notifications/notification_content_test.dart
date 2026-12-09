@@ -6,7 +6,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-11-29
-/// @lastUpdated 2026-11-29
+/// @lastUpdated 2026-12-08 (the default is name only for everyone). Earlier 2026-11-29
 ///
 /// @functions
 ///  - main(): the cases above
@@ -85,11 +85,8 @@ void main() {
     }
   });
 
-  test('default: name only with an app passcode, else name and message', () {
-    expect(defaultNotificationContent(hasPasscode: true),
-        NotificationContent.nameOnly);
-    expect(defaultNotificationContent(hasPasscode: false),
-        NotificationContent.nameAndMessage);
+  test('default: name only, with or without an app passcode', () {
+    expect(defaultNotificationContent, NotificationContent.nameOnly);
   });
 
   test('stored values round-trip; anything else is "not chosen"', () {

@@ -7,7 +7,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-11-22
-/// @lastUpdated 2026-12-07 (PeerAliases: aliasOf() / allAliases() / putAlias() / deleteAlias(); the contact rows
+/// @lastUpdated 2026-12-09 (F-24: accountsNamed also finds the names this user gave — aliases). Earlier 2026-12-07 (PeerAliases: aliasOf() / allAliases() / putAlias() / deleteAlias(); the contact rows
 ///              with their alias — watchAllWithAliases() / allRowsWithAliases() / rowWithAlias()).
 ///              Earlier 2026-11-22 (ensureSyncState(restored:) — the v17 → v18 upgrade makes the row as
 ///              restored; deleteTombstones() — the rows whose only mark was a contact_removed; the new
@@ -70,7 +70,7 @@ class ContactDao extends DatabaseAccessor<SnowDatabase> with _$ContactDaoMixin {
       .go();
 
   /// The accounts this device knows under [name] (case-insensitive): contact
-  /// rows and names from certificates.
+  /// rows, names from certificates and the names this user gave (aliases).
   Future<Set<String>> accountsNamed(String name) async {
     final lower = name.trim().toLowerCase();
     if (lower.isEmpty) return const {};
@@ -80,9 +80,15 @@ class ContactDao extends DatabaseAccessor<SnowDatabase> with _$ContactDaoMixin {
     final peers = await (select(peerNames)
           ..where((p) => p.name.lower().equals(lower)))
         .get();
+    // F-24 (R-08): the names this user gave accounts count too — a newcomer
+    // under a name the user chose for someone else is the same confusion.
+    final aliases = await (select(peerAliases)
+          ..where((a) => a.alias.lower().equals(lower)))
+        .get();
     return {
       for (final c in contacts) c.snowId,
       for (final p in peers) p.peer,
+      for (final a in aliases) a.peer,
     };
   }
 

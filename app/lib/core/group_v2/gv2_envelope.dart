@@ -10,7 +10,10 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-11-13
-/// @lastUpdated 2026-11-13
+/// @lastUpdated 2026-12-08 (change notice v2: the body carries the entry that made the revision, the server's
+///              head signature and the endorsements of that revision — gv2OpenChangeNotice; a member one revision
+///              behind applies it without asking the server, design 2026-12-08-enterprise-admin-hidden-communities
+///              §3.11). Earlier 2026-11-13
 ///
 /// @functions
 ///  - Gv2EnvelopeKeys: the envelope and hint keys of one group
@@ -20,7 +23,7 @@
 ///  - gv2NewMessageId() / gv2LocalMessageId(): message identifiers
 ///  - gv2ContentBinding(): what ties a Sender Key message to its header
 ///  - gv2SealContentEnvelope() / gv2OpenContent(): kind 0x01
-///  - gv2SealChangeNoticeEnvelope() / gv2ChangeNoticeRevision(): kind 0x04
+///  - gv2SealChangeNoticeEnvelope() / gv2OpenChangeNotice() / Gv2ChangeNotice: kind 0x04
 ///  - gv2SealMemberNoticeEnvelope() / gv2VerifyMemberNotice(): kind 0x05
 ///
 /// Notes:
@@ -42,9 +45,16 @@
 ///      0x01 content       — the body is a Sender Key message (wire v4) whose
 ///                           signature covers SHA256(groupId ‖ header): the
 ///                           sender's own signature vouches for the header.
-///      0x04 change notice — nothing vouches for it. It is a hint to fetch
-///                           the change log, and must not change state or
-///                           raise an alarm by itself.
+///      0x04 change notice — nothing vouches for the notice itself. What it
+///                           carries (an entry and the server's signature over
+///                           the head after it, the server's endorsements) is
+///                           believed only after the same checks a fetched log
+///                           page and a fetched endorsement response get;
+///                           otherwise it is a hint to fetch the log, and must
+///                           not change state or raise an alarm by itself.
+///    Change notice body (v2): revision(u32) ‖ entryLength(u32) ‖ entry
+///      ‖ headSig(64, only when entryLength > 0) ‖ endorsementsLength(u32)
+///      ‖ endorsements. Either part may be absent (length 0); nothing after.
 ///      0x05 member notice — payload ‖ signature by the sender's member
 ///                           signing key over
 ///                           0xFF ‖ "SnowChat_GV2_MemberNotice_v1" ‖ groupId
@@ -505,15 +515,88 @@ Uint8List gv2OpenContent({
   );
 }
 
-/// "The change log has moved to [Gv2EnvelopeStamp.revision]": the body is
-/// that revision. Sent after the sender's own change was accepted.
+/// What a change notice carries. Nothing here is believed as it stands: the
+/// entry and [headSig] go through the checks of a log page, [endorsements]
+/// through those of an endorsement response.
+class Gv2ChangeNotice {
+  /// The revision the sender's log moved to (= the header's revision).
+  final int revision;
+
+  /// The encoded entry that made [revision], and the server's signature
+  /// over the head after it; both null when the sender did not hold them.
+  final Uint8List? entry;
+  final Uint8List? headSig;
+
+  /// The server's endorsement response for the members at [revision]; null
+  /// when the sender did not hold it.
+  final Uint8List? endorsements;
+
+  const Gv2ChangeNotice({
+    required this.revision,
+    this.entry,
+    this.headSig,
+    this.endorsements,
+  });
+}
+
+/// "The change log has moved to [Gv2EnvelopeStamp.revision]", with what lets
+/// a member one revision behind follow without asking the server: [entry]
+/// (the encoded entry that made that revision) and [headSig] (the server's
+/// signature over the head after it), and [endorsements] (the server's
+/// response for the members at that revision). Each part is left out when
+/// it is not given or the body would not fit [gv2MaxEnvelopeBody]: the
+/// endorsements first; when the entry alone does not fit, the endorsements
+/// without it; the revision alone is the notice of old. Sent after a change of the sender was accepted.
 Uint8List gv2SealChangeNoticeEnvelope({
   required Gv2EnvelopeKeys keys,
   required Gv2EnvelopeStamp stamp,
+  Uint8List? entry,
+  Uint8List? headSig,
+  Uint8List? endorsements,
   @visibleForTesting Uint8List? nonce,
 }) {
-  final body = Uint8List(4);
-  ByteData.sublistView(body).setUint32(0, stamp.revision, Endian.big);
+  if ((entry == null) != (headSig == null)) {
+    throw ArgumentError('gv2 envelope: an entry goes with its head signature');
+  }
+  if (headSig != null && headSig.length != gv2SignatureLen) {
+    throw ArgumentError('gv2 envelope: headSig must be $gv2SignatureLen bytes');
+  }
+  var withEntry = entry != null && entry.isNotEmpty;
+  var withEndorsements = endorsements != null && endorsements.isNotEmpty;
+  int length() =>
+      4 +
+      4 +
+      (withEntry ? entry!.length + gv2SignatureLen : 0) +
+      4 +
+      (withEndorsements ? endorsements!.length : 0);
+  // The entry is worth more (it saves every member a log request): kept
+  // before the endorsements; what is left out first is tried alone again.
+  if (length() > gv2MaxEnvelopeBody) {
+    final endorsementsAsked = withEndorsements;
+    withEndorsements = false;
+    if (length() > gv2MaxEnvelopeBody) {
+      withEntry = false;
+      withEndorsements = endorsementsAsked;
+      if (length() > gv2MaxEnvelopeBody) withEndorsements = false;
+    }
+  }
+
+  final body = Uint8List(length());
+  final view = ByteData.sublistView(body);
+  var at = 0;
+  view.setUint32(at, stamp.revision, Endian.big);
+  at += 4;
+  view.setUint32(at, withEntry ? entry!.length : 0, Endian.big);
+  at += 4;
+  if (withEntry) {
+    body.setAll(at, entry!);
+    at += entry.length;
+    body.setAll(at, headSig!);
+    at += gv2SignatureLen;
+  }
+  view.setUint32(at, withEndorsements ? endorsements!.length : 0, Endian.big);
+  at += 4;
+  if (withEndorsements) body.setAll(at, endorsements!);
   return gv2SealEnvelope(
     keys: keys,
     header: Gv2EnvelopeHeader(
@@ -523,13 +606,50 @@ Uint8List gv2SealChangeNoticeEnvelope({
   );
 }
 
-/// The revision a change notice points at, or null when [envelope] is not
-/// one. Nothing vouches for the number: it only says "fetch the log".
-int? gv2ChangeNoticeRevision(Gv2OpenedEnvelope envelope) {
-  if (envelope.kind != gv2KindChangeNotice || envelope.body.length != 4) {
-    return null;
+/// The change notice in [envelope], or null when it is not one or its body
+/// is not laid out exactly as gv2SealChangeNoticeEnvelope lays it out, or
+/// names another revision than its header.
+Gv2ChangeNotice? gv2OpenChangeNotice(Gv2OpenedEnvelope envelope) {
+  if (envelope.kind != gv2KindChangeNotice) return null;
+  final body = envelope.body;
+  final view = ByteData.sublistView(body);
+  var at = 0;
+  int? u32() {
+    if (at + 4 > body.length) return null;
+    final v = view.getUint32(at, Endian.big);
+    at += 4;
+    return v;
   }
-  return ByteData.sublistView(envelope.body).getUint32(0, Endian.big);
+
+  Uint8List? take(int n) {
+    if (n < 0 || at + n > body.length) return null;
+    final out = Uint8List.fromList(body.sublist(at, at + n));
+    at += n;
+    return out;
+  }
+
+  final revision = u32();
+  if (revision == null || revision != envelope.stamp.revision) return null;
+  final entryLength = u32();
+  if (entryLength == null) return null;
+  Uint8List? entry;
+  Uint8List? headSig;
+  if (entryLength > 0) {
+    entry = take(entryLength);
+    headSig = take(gv2SignatureLen);
+    if (entry == null || headSig == null) return null;
+  }
+  final endorsementsLength = u32();
+  if (endorsementsLength == null) return null;
+  final endorsements = endorsementsLength > 0 ? take(endorsementsLength) : null;
+  if (endorsementsLength > 0 && endorsements == null) return null;
+  if (at != body.length) return null;
+  return Gv2ChangeNotice(
+    revision: revision,
+    entry: entry,
+    headSig: headSig,
+    endorsements: endorsements,
+  );
 }
 
 /// What a member signing key signs for a member notice.

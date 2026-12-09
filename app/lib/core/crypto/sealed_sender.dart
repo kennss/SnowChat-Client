@@ -3,7 +3,10 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-04-11
-/// @lastUpdated 2026-11-22 (SealedSenderService takes the server keys pinned in the build —
+/// @lastUpdated 2026-12-09 (the replay cache records an envelope only when the caller says its inner ciphertext
+///              decrypted — markConsumed. unseal() recorded it at once, so a decrypt that failed for a passing reason
+///              (the session manager not ready right after a login) made every retry "Sealed message rejected" and the
+///              message was lost). Earlier 2026-11-22 (SealedSenderService takes the server keys pinned in the build —
 ///              trustedServerKeys, any of which may sign a certificate; no key fetched at run time
 ///              — SC-06). Earlier 2026-08-03 (F3: Step 9 comment refreshed — the identity cross-check is now performed by SignalProtocolService.resolveSealedMessageType() before DR decrypt for prekey messages, binding the returned certificate identity to the X3DH-header identity; closes a Step 9 gap that was documented but never implemented pre-F3. No code change here — unseal already returns senderIdentityKey). Earlier 2026-04-26 (header English translation)
 ///
@@ -11,6 +14,7 @@
 ///  - SealedSenderService: Sealed Sender encryption/decryption service
 ///  - SealedSenderService.seal(): Seal DR ciphertext with recipient IK (ephemeral DH -> HKDF -> XSalsa20-Poly1305)
 ///  - SealedSenderService.unseal(): Unseal (replay check -> DH -> HKDF -> decrypt -> certificate verify)
+///  - SealedSenderService.markConsumed(): record the envelope as consumed once the inner ciphertext decrypted
 ///  - UnsealedMessage: Unseal result data class
 ///  - _ReplayCache: EK_seal based LRU replay cache (10K entries, 24h TTL)
 
@@ -111,6 +115,10 @@ class UnsealedMessage {
   /// Double Ratchet or Sender Key ciphertext (to pass into existing pipeline).
   final Uint8List drCiphertext;
 
+  /// The envelope's EK_seal — the replay key. The caller hands the message to
+  /// [SealedSenderService.markConsumed] once the inner ciphertext decrypted.
+  final Uint8List ekSeal;
+
   const UnsealedMessage({
     required this.senderSnowchatId,
     required this.senderDeviceId,
@@ -118,6 +126,7 @@ class UnsealedMessage {
     required this.messageContext,
     required this.timestampMs,
     required this.drCiphertext,
+    required this.ekSeal,
   });
 }
 
@@ -134,26 +143,26 @@ class _ReplayCache {
   /// EK_seal hex → receive timestamp in ms.
   final Map<String, int> _entries = {};
 
-  /// Check if [ekSeal] has been seen before. If not, record it.
-  ///
-  /// Returns true if this is a DUPLICATE (replay). Returns false if new.
-  bool isDuplicate(Uint8List ekSeal) {
+  /// True when [ekSeal] was consumed already (a replay). Records nothing:
+  /// an envelope counts as consumed only once its inner ciphertext decrypted
+  /// ([record]) — one whose decrypt failed for a passing reason (the session
+  /// manager not ready yet, right after a login) must open again on retry.
+  bool contains(Uint8List ekSeal) {
     _evictExpired();
+    return _entries.containsKey(_bytesToHex(ekSeal));
+  }
 
+  /// Record [ekSeal] as consumed.
+  void record(Uint8List ekSeal) {
+    _evictExpired();
     final key = _bytesToHex(ekSeal);
-    if (_entries.containsKey(key)) {
-      return true;
-    }
-
-    // Record this entry.
+    if (_entries.containsKey(key)) return;
     _entries[key] = DateTime.now().millisecondsSinceEpoch;
 
     // Size-based eviction (remove oldest if over limit).
     while (_entries.length > _maxReplayCacheEntries) {
       _entries.remove(_entries.keys.first);
     }
-
-    return false;
   }
 
   /// Remove entries older than the timestamp window.
@@ -322,7 +331,8 @@ class SealedSenderService {
     }
 
     // Step 2b: EK_seal replay check (before DH to avoid CPU waste on replays).
-    if (_replayCache.isDuplicate(ekSeal)) {
+    // Checked only — recorded by markConsumed() after the inner decrypt.
+    if (_replayCache.contains(ekSeal)) {
       throw StateError('Sealed message rejected');
     }
 
@@ -446,8 +456,15 @@ class SealedSenderService {
       messageContext: messageContext,
       timestampMs: timestampMs,
       drCiphertext: drCiphertext,
+      ekSeal: Uint8List.fromList(ekSeal),
     );
   }
+
+  /// The envelope of [message] is consumed: its inner ciphertext decrypted
+  /// (the ratchet moved on — it cannot open twice anyway). From now on the same
+  /// envelope is refused at Step 2b. Not called after a failed decrypt, so a
+  /// retry can open it again.
+  void markConsumed(UnsealedMessage message) => _replayCache.record(message.ekSeal);
 
   // -------------------------------------------------------------------------
   // Inner payload construction

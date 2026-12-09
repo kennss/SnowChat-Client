@@ -18,7 +18,7 @@
 /// Notes:
 ///  - Needs an app that is already onboarded on the device (the test uses
 ///    the account that is there; it creates none) and a build for a
-///    SERVER_ENV whose group server keys it pins (dev).
+///    server profile whose group server keys it pins (dev).
 ///  - Roles (`--dart-define=GV2_E2E_ROLE=...`):
 ///      whoami  print this device's account id (to pass to the other run)
 ///      create  create a group inviting GV2_E2E_PEER, wait until the peer
@@ -126,7 +126,7 @@ void main() {
     }
 
     expect(gv2GroupsAvailable, isTrue,
-        reason: 'a SERVER_ENV whose group server keys this build pins');
+        reason: 'a server profile whose group server keys this build pins');
     if (_role != 'backup') {
       expect(_peer.length, 36, reason: 'set GV2_E2E_PEER to the other account');
       expect(_peer, isNot(me));

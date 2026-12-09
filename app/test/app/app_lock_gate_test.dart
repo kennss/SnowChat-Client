@@ -8,13 +8,15 @@
 ///              conversation counts as seen only when it is uncovered (popups
 ///              do not cover it, a page route does), the app is resumed and
 ///              the lock is open — and it is marked read again when the
-///              covering route is popped; a link delivered twice opens once;
+///              covering route is popped; a link handed over again (tapped
+///              again) opens again;
 ///              the BFU waiting screen asks for a new start on resume and on
 ///              the protected-data event, and on nothing else.
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-12-01
-/// @lastUpdated 2026-12-01 (the CallService fake has an empty unboundEnds — SC-36)
+/// @lastUpdated 2026-12-09 (a link tapped again opens again — app_links hands each system delivery on once
+///              per engine; the re-created Activity's old link is dropped in MainActivity). Earlier 2026-12-01 (the CallService fake has an empty unboundEnds — SC-36)
 ///
 /// @functions
 ///  - _Harness: a ProviderContainer + router + AppLockGate around a small route table
@@ -369,8 +371,8 @@ void main() {
     expect(MarkReadHelper.isConversationActive('c1'), isFalse);
   });
 
-  testWidgets('a link delivered again (launch link re-sent, a rebuild) opens '
-      'once', (tester) async {
+  testWidgets('a link handed over again (the user tapped it again) opens '
+      'again', (tester) async {
     final h = await _Harness.pump(tester);
     final link = Uri.parse(
         'snowchat://user/snow00000000000000000000000000000abc');
@@ -378,7 +380,7 @@ void main() {
     expect(h.queue.pending?.path, startsWith('/add-friend?id='));
     h.queue.discard();
     DeeplinkHandler.instance.handleForTest(link);
-    expect(h.queue.pending, isNull);
+    expect(h.queue.pending?.path, startsWith('/add-friend?id='));
   });
 
   testWidgets('the waiting screen asks for a new start on resume and on the '

@@ -7,7 +7,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-11-13
-/// @lastUpdated 2026-11-13
+/// @lastUpdated 2026-12-08 (a test group is a chat group unless a kind is asked — its master key is drawn for the kind; title and member payload format v2; Gv2TestGroup.kind / title())
 ///
 /// @functions
 ///  - gv2TestSha() / gv2TestBytes(): deterministic bytes from a label
@@ -31,7 +31,7 @@ import 'package:pinenacl/ed25519.dart' as ed;
 import 'package:snowchat/core/crypto/key_derivation.dart';
 import 'package:snowchat/core/group_v2/gv2_codec.dart';
 import 'package:snowchat/core/group_v2/gv2_keys.dart';
-import 'package:snowchat/core/group_v2/gv2_payloads.dart';
+import 'package:snowchat/core/group_v2/gv2_payloads_v2.dart';
 import 'package:snowchat_zkgroup/snowchat_zkgroup.dart';
 
 Uint8List gv2TestSha(String label) =>
@@ -78,8 +78,8 @@ class Gv2TestPerson {
 
   String get snowId => KeyDerivation.deriveSnowChatId(accountPub);
 
-  Gv2MemberPayload payload(Uint8List groupId, {required int issuedAtMs}) =>
-      Gv2MemberPayload(
+  Gv2MemberPayloadV2 payload(Uint8List groupId, {required int issuedAtMs}) =>
+      Gv2MemberPayloadV2(
         accountPublicKey: accountPub,
         issuedAtMs: issuedAtMs,
         certSignature: Uint8List.fromList(ed.SigningKey(seed: accountSeed)
@@ -111,10 +111,19 @@ class Gv2TestGroup {
       : stateKey = gv2DeriveStateKey(masterKey, groupId),
         serverKeyHash = gv2TestSha('gv2 test — server keys');
 
-  factory Gv2TestGroup([String label = 'main']) {
-    final masterKey = gv2TestSha('gv2 test — master key $label');
-    return Gv2TestGroup._(
-        label, masterKey, ZkGroup.groupParams(masterKey).groupId);
+  /// A group of [kind] (a chat group unless asked), its master key drawn
+  /// from fixed labels the way Gv2GroupActions.create draws one of a kind —
+  /// a group that carries messages must be a chat group (design 2026-12-08
+  /// §3.1).
+  factory Gv2TestGroup([String label = 'main', Gv2GroupKind kind = Gv2GroupKind.chat]) {
+    for (var draw = 0;; draw++) {
+      final masterKey = gv2TestSha(
+          draw == 0 ? 'gv2 test — master key $label' : 'gv2 test — master key $label #$draw');
+      final groupId = ZkGroup.groupParams(masterKey).groupId;
+      if (gv2GroupKindOf(masterKey, groupId) == kind) {
+        return Gv2TestGroup._(label, masterKey, groupId);
+      }
+    }
   }
 
   String get id => gv2Hex(groupId);
@@ -145,11 +154,27 @@ class Gv2TestGroup {
   Uint8List headSig(int revision) => headKey
       .sign(gv2HeadMessage(groupId, revision, states[revision].chain));
 
-  Uint8List titlePayload(String name, {Uint8List? key}) => gv2SealTitlePayload(
-      key ?? stateKey, Gv2TitlePayload(name: name, serverKeyHash: serverKeyHash));
+  /// The kind the master key fixes.
+  Gv2GroupKind get kind => gv2GroupKindOf(masterKey, groupId);
+
+  /// A fresh title of this group's kind (or [kind]) named [name].
+  Gv2TitleV2 title(String name, {Uint8List? serverKeyHash, Gv2GroupKind? kind}) =>
+      Gv2TitleV2(
+        groupKind: kind ?? this.kind,
+        serverKeyHash: serverKeyHash ?? this.serverKeyHash,
+        name: name,
+        description: '',
+        category: 0,
+        avatarHash: Uint8List(gv2HashLen),
+        linkEpoch: 1,
+        revoked: const [],
+      );
+
+  Uint8List titlePayload(String name, {Uint8List? key, Gv2GroupKind? kind}) =>
+      gv2SealTitleV2(key ?? stateKey, title(name, kind: kind));
 
   Uint8List memberPayload(Gv2TestPerson p, {int issuedAtMs = 1794528000000}) =>
-      gv2SealMemberPayload(stateKey, p.payload(groupId, issuedAtMs: issuedAtMs));
+      gv2SealMemberPayloadV2(stateKey, p.payload(groupId, issuedAtMs: issuedAtMs));
 
   Gv2SigningKey _newInviteKey(Gv2TestPerson invitee) {
     final key = Gv2SigningKey.fromSeed(gv2TestSha(
@@ -245,11 +270,12 @@ class Gv2TestGroup {
     Gv2TestPerson actor,
     List<Gv2Action> actions, {
     String? newTitle,
+    Uint8List? newTitlePayload,
   }) =>
       _append(
         actor,
         actions,
         actor.memberKey,
-        title: newTitle == null ? null : titlePayload(newTitle),
+        title: newTitlePayload ?? (newTitle == null ? null : titlePayload(newTitle)),
       );
 }

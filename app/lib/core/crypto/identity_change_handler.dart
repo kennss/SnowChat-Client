@@ -17,7 +17,8 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-04-18
-/// @lastUpdated 2026-11-21 (two event kinds left — deviceKeysChanged and bindingRejected; the legacy key-change and interception notices are gone with the legacy TOFU policy). Earlier 2026-11-11 (bindingRequired rejection text). Earlier 2026-11-10 (B-2: event-driven from VerifiedIdentityStore —
+/// @lastUpdated 2026-12-09 (F-22: every bindingRejected sets the latch; only the conversation line is rate-limited).
+///              Earlier 2026-11-21 (two event kinds left — deviceKeysChanged and bindingRejected; the legacy key-change and interception notices are gone with the legacy TOFU policy). Earlier 2026-11-11 (bindingRequired rejection text). Earlier 2026-11-10 (B-2: event-driven from VerifiedIdentityStore —
 ///              replaces handleMismatch(), which callers invoked from catch
 ///              blocks; Safety Number is no longer recomputed here because v2
 ///              is over ACCOUNT keys and does not change on device-key changes)
@@ -108,7 +109,17 @@ class IdentityChangeHandler {
         debugPrint('[IdentityChange] persist failed: ${err.runtimeType}');
       }
     } else {
-      debugPrint('[IdentityChange] ${e.kind.name} rate-limited — event only');
+      // F-22 (R-08): only the conversation line is rate-limited; the red
+      // shield's latch is set on every rejection (an idempotent row update),
+      // so a rejection inside the cooldown is never lost.
+      if (critical) {
+        try {
+          await _dao.markIdentityRejected(snowchatId: peer);
+        } catch (err) {
+          debugPrint('[IdentityChange] latch failed: ${err.runtimeType}');
+        }
+      }
+      debugPrint('[IdentityChange] ${e.kind.name} rate-limited — no conversation line');
     }
 
     if (!_eventsController.isClosed) {

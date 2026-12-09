@@ -6,7 +6,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-12-06
-/// @lastUpdated 2026-12-06
+/// @lastUpdated 2026-12-09 (F-25: missedCallLabel). Earlier 2026-12-06
 ///
 /// @functions
 ///  - main(): missedCallTime cases
@@ -40,5 +40,12 @@ void main() {
     final shown = missedCallTime(queuedAt: parsed, now: now);
     expect(shown, parsed!.toLocal());
     expect(shown.isBefore(now), isTrue);
+  });
+
+  test('F-25: the label is the time today, with the date otherwise', () {
+    final today = DateTime(2026, 12, 9, 15, 0);
+    expect(missedCallLabel(DateTime(2026, 12, 9, 9, 5), today), '09:05');
+    expect(missedCallLabel(DateTime(2026, 12, 8, 23, 59), today), 'Dec 8, 23:59');
+    expect(missedCallLabel(DateTime(2025, 12, 9, 9, 5), today), 'Dec 9 2025, 09:05');
   });
 }

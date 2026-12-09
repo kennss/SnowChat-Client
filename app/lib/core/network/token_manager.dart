@@ -27,7 +27,9 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-05-03
-/// @lastUpdated 2026-12-06 (SC-61: close() — terminal for this instance: no refresh, no login, no
+/// @lastUpdated 2026-12-09 (R-08: a login refused after close() is logged out on the server with its own access token —
+///              endRefusedSession). Earlier 2026-12-09 (hardExpired: an expiredHard emitted during start-up, before the app listened, was lost —
+///              the app had no tokens and never logged in again). Earlier 2026-12-06 (SC-61: close() — terminal for this instance: no refresh, no login, no
 ///              hydrate, no expiredHard, and a refresh already in flight is dropped when it lands; the
 ///              reset closes the manager before it wipes the identity, so a request refused meanwhile
 ///              can no longer bring a session back). Earlier 2026-12-01 (comments translated to English; ensureFresh(rejectedAccess:): a token the server refused forces one refresh whatever time it
@@ -53,6 +55,7 @@
 ///  - TokenManager.hydrateFromStorage(): includes the legacy → v2 migration on cold boot
 ///  - TokenManager.setFromLogin(): injects the authenticate() result into the SSoT
 ///  - TokenManager.clear(): wipe + cancel timer after logout / expiredHard
+///  - TokenManager.hardExpired: an expiredHard happened and no login since (caught up by the app after start-up)
 ///  - TokenManager.close(): terminal stop for this instance (reset — SC-61); TokenManagerClosed
 ///  - TokenManager.isMainIsolateOwner(): IsolateNameServer guard (blocks BG isolates)
 ///  - TokenManager._decodeExpAt(): exp claim of the JWT payload → DateTime
@@ -374,11 +377,20 @@ class TokenManager {
   /// SC-61: set by [close]; never cleared on this instance.
   bool _closed = false;
 
+  /// R-08 (report 2.4 "settings reset"): ends on the server a session whose
+  /// login landed after [close] — an automatic re-login that had passed its
+  /// checks before the reset began. Its tokens are refused here, so nothing
+  /// on the device holds that session; without this it would live on the
+  /// server until it expired. Given the refused snapshot; errors are its own.
+  final Future<void> Function(TokenSnapshot refused)? _endRefusedSession;
+
   TokenManager({
     required SecureStorageService storage,
     required RefreshFn refreshFn,
+    Future<void> Function(TokenSnapshot refused)? endRefusedSession,
   })  : _storage = storage,
-        _refreshFn = refreshFn;
+        _refreshFn = refreshFn,
+        _endRefusedSession = endRefusedSession;
 
   // ── Sync getters ─────────────────────────────────────────────────────
 
@@ -398,6 +410,12 @@ class TokenManager {
 
   /// True once [close] ran: nothing refreshes, logs in or loads any more.
   bool get isClosed => _closed;
+
+  /// True from an expiredHard until the next login. The app's expiredHard
+  /// listener is registered only once start-up is over; one emitted before
+  /// (a refresh refused during start-up) is caught up through this.
+  bool get hardExpired => _hardExpired;
+  bool _hardExpired = false;
 
   // ── Mutex-safe refresh entry ─────────────────────────────────────────
 
@@ -512,6 +530,7 @@ class TokenManager {
                   'elapsed=${elapsed.inSeconds}s/${_kTransientWallCap.inSeconds}s');
             }
             if (elapsed >= _kTransientWallCap) {
+              _hardExpired = true;
               if (!_disposed) {
                 _events.add(TokenEvent.expiredHard(
                   reason:
@@ -533,6 +552,7 @@ class TokenManager {
                 '[TokenManager] refresh hard attempt $hardAttempts/$_kMaxAttempts: ${e.runtimeType}');
           }
           if (hardAttempts >= _kMaxAttempts) {
+            _hardExpired = true;
             if (!_disposed) {
               _events.add(TokenEvent.expiredHard(
                 reason: 'refresh hard-rejected ${_kMaxAttempts}x',
@@ -623,9 +643,14 @@ class TokenManager {
   /// Bumps version (or sets to 1 if first). Persists + emits `login`.
   ///
   /// SC-61: refused once the manager is closed — nothing stored, nothing
-  /// emitted ([TokenManagerClosed]).
+  /// emitted ([TokenManagerClosed]). The refused session is logged out on the
+  /// server with its own access token (R-08, [_endRefusedSession]).
   Future<void> setFromLogin(TokenSnapshot s) async {
-    if (_closed) throw const TokenManagerClosed('setFromLogin');
+    if (_closed) {
+      final end = _endRefusedSession;
+      if (end != null) unawaited(end(s).catchError((Object _) {}));
+      throw const TokenManagerClosed('setFromLogin');
+    }
     final prev = _current;
     final next = TokenSnapshot(
       access: s.access,
@@ -634,6 +659,7 @@ class TokenManager {
       version: prev != null ? prev.version + 1 : (s.version > 0 ? s.version : 1),
     );
     _current = next;
+    _hardExpired = false;
     await _saveAtomic();
     _scheduleProactive();
     if (!_disposed) _events.add(TokenEvent.login(next));

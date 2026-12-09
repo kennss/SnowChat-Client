@@ -3,7 +3,8 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-03-29
-/// @lastUpdated 2026-12-01 (SC-08 / D4: debugPrint is silent in release builds at both entry points; the FCM
+/// @lastUpdated 2026-12-09 (F-15: a call_cancel push ends a window only through VoipPushHandler.handleCancel — id and nonce).
+///              Earlier 2026-12-01 (SC-08 / D4: debugPrint is silent in release builds at both entry points; the FCM
 ///              background isolate's diagnostic _bgLog and its listener are gone, and a push's data is never logged;
 ///              SC-49: a release build without its release page does not start). Earlier 2026-12-01 (SC-37: DeeplinkHandler starts here, once per process — it was started from
 ///              every build of SnowChatApp and re-read the launch link each time). Earlier 2026-11-21 (QA_DISABLE_SCREEN_PROTECT now also calls preventScreenshotOff on iOS — at start, after the first frame and on every resume — the plugin wraps the Flutter view in a secure text field when it registers, which blanked screenshots and hid the UI from XCUITest even with the flag set, and it can unwrap only once the scene is foreground-active). Earlier 2026-08-04 (wrap root ProviderScope in RestartWidget so "Reset App" / "Delete Account" can rebuild the whole app + provider tree in-session — clears identity-scoped in-memory state that survived storage/drift wipes). Earlier 2026-08-02 (QA_DISABLE_SCREEN_PROTECT dart-define guard around ScreenProtector — lets a headless-emulator QA build screencap the UI; prod/release keep FLAG_SECURE, default off). Earlier 2026-05-11 (App-wide screen capture protection — moved
@@ -41,7 +42,6 @@ import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:flutter/foundation.dart' show kReleaseMode;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:flutter_callkit_incoming/flutter_callkit_incoming.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:screen_protector/screen_protector.dart';
 import 'app/app.dart';
@@ -111,14 +111,13 @@ Future<void> _firebaseBackgroundHandler(RemoteMessage message) async {
   // Android implementation routes through Telecom regardless of main engine
   // presence. iOS does not reach this branch (Apple PushKit only delivers
   // 'incoming_call' type pushes; we never send 'call_cancel' to iOS).
+  // F-15 (R-07): only the window this device raised for the push's nonce
+  // ends — VoipPushHandler.handleCancel checks the id and the nonce.
   if (type == 'call_cancel') {
-    final callId = message.data['callId'] as String?;
-    if (callId != null && callId.isNotEmpty) {
-      try {
-        await FlutterCallkitIncoming.endCall(callId);
-      } catch (e) {
-        debugPrint('[FCM] call_cancel endCall failed: ${e.runtimeType}');
-      }
+    try {
+      await VoipPushHandler.handleCancel(message.data);
+    } catch (e) {
+      debugPrint('[FCM] call_cancel endCall failed: ${e.runtimeType}');
     }
     return;
   }

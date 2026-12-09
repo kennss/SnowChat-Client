@@ -3,14 +3,13 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-03-30
-/// @lastUpdated 2026-04-26 (header English translation; previous: 2026-03-30)
+/// @lastUpdated 2026-12-08 (Copy Text only returns MessageAction.copy — the chat screen copies through SecureClipboard, W-18). Earlier 2026-04-26 (header English translation; previous: 2026-03-30)
 ///
 /// @functions
 ///  - showMessageContextMenu(): show the message context-menu bottom sheet
 ///  - MessageContextMenu: context-menu bottom-sheet widget
 
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import '../../../shared/constants/colors.dart';
 import '../models/message.dart';
 
@@ -89,10 +88,9 @@ class MessageContextMenu extends StatelessWidget {
             _ActionTile(
               icon: Icons.copy_rounded,
               label: 'Copy Text',
-              onTap: () {
-                Clipboard.setData(ClipboardData(text: message.plaintext));
-                Navigator.pop(context, MessageAction.copy);
-              },
+              // The copy itself is made by the chat screen (SecureClipboard), which can
+              // say when it failed.
+              onTap: () => Navigator.pop(context, MessageAction.copy),
             ),
 
           const Divider(color: SnowColors.divider, height: 1),

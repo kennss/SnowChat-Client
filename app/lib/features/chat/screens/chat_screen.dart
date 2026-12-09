@@ -3,7 +3,8 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-03-29
-/// @lastUpdated 2026-12-07 (1:1 header: the trust shield — green / grey / red — after the name, a tap opens the
+/// @lastUpdated 2026-12-09 (a call that cannot start says so in words — callStartFailureText; a failure after the call
+///              went out shows on the call screen). Earlier 2026-12-09 (OrgStatusBar under the friend bar of a 1:1 chat — organisation builds, §6.4). Earlier 2026-12-09 (a narrow screen — under 360 dp — puts Summarize and Translation in the menu: with four header buttons a 320 dp phone left the title 28 dp, no name and the trust shield cut; found by the two-device test). Earlier 2026-12-09 (a group a member started over — Gv2Standing.moved — says so above and takes nothing below, design 2026-12-08 §6.6). Earlier 2026-12-08 (MessageAction.copy copies through SecureClipboard, marked sensitive, and says when it failed — W-18). Earlier 2026-12-07 (1:1 header: the trust shield — green / grey / red — after the name, a tap opens the
 ///              safety number; the red banner shows while a refused key's warning is unread, verified
 ///              or not — design 2026-12-07-peer-trust-shield). Earlier 2026-12-07 (1:1: "Edit name" in the menu — the name this user gives the peer — and a mark after
 ///              the header name when its safety number was verified; design
@@ -54,9 +55,11 @@ import '../../../core/contacts/contact_store.dart' show ContactLabel;
 import '../../../core/diagnostics/log_ref.dart';
 import '../../../core/group_v2/gv2_codec.dart';
 import '../../../core/privacy/privacy_switches.dart';
+import '../../../core/privacy/secure_clipboard.dart';
 import '../../../shared/constants/colors.dart';
 import '../../../shared/constants/sizes.dart';
 import '../../../shared/widgets/snow_avatar.dart';
+import '../../call/providers/call_provider.dart' show callStartFailureText;
 import '../../call/screens/voip_policy_dialog.dart';
 import '../../contacts/contact_provider.dart';
 import '../../contacts/widgets/peer_name_sheet.dart';
@@ -68,6 +71,7 @@ import '../providers/link_preview_draft.dart';
 import '../providers/mark_read_helper.dart';
 import '../utils/sender_name_resolver.dart';
 import '../widgets/contact_status_banner.dart';
+import '../../org/org_status.dart';
 import '../widgets/disappearing_timer_selector.dart';
 import '../widgets/identity_change_banner.dart';
 import '../widgets/message_bubble.dart';
@@ -529,7 +533,15 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with RouteAware {
         notifier.setReplyTo(message);
         break;
       case MessageAction.copy:
-        // Already copied in the context menu widget
+        // W-18: marked sensitive (Android hides it in the clipboard preview, iOS keeps it
+        // on this device); no lifetime — the user copies a message to paste it somewhere.
+        final copied = await SecureClipboard.copy(message.plaintext, sensitive: true);
+        if (!mounted) break;
+        if (!copied) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('Could not copy the message')),
+          );
+        }
         break;
       case MessageAction.deleteForMe:
         notifier.deleteMessageForMe(message.id);
@@ -830,6 +842,12 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with RouteAware {
           SnowColors.textSecondary,
           'You are invited to this group. Accept the invite in Chats to '
               'write here.',
+        ),
+      Gv2Standing.moved => (
+          Icons.restart_alt_rounded,
+          SnowColors.textSecondary,
+          'A member started this group over. Accept the new invite in Chats; '
+              'this group is read-only now.',
         ),
       _ => null,
     };
@@ -1187,6 +1205,12 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with RouteAware {
     // _markAsRead() is already called in initState via addPostFrameCallback
     // Do NOT call it here in build() — causes Riverpod state modification during build
 
+    // A narrow screen (a 320 dp phone): the summary and translation buttons
+    // move into the menu, so the header keeps room for the name and the
+    // trust shield (with four buttons the title got 28 dp — no name, the
+    // shield cut).
+    final compact = MediaQuery.sizeOf(context).width < 360;
+
     return Scaffold(
       backgroundColor: SnowColors.background,
       appBar: AppBar(
@@ -1264,9 +1288,9 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with RouteAware {
         ),
         actions: [
           // AI summary icon (on-device, Zero-Knowledge)
-          _buildSummaryIcon(chatState.messages),
+          if (!compact) _buildSummaryIcon(chatState.messages),
           // Translation icon + native-character badge (i18n-safe, in place of a flag)
-          _buildTranslateIcon(conversation),
+          if (!compact) _buildTranslateIcon(conversation),
           // Phase 8.2 VoIP: 1:1 voice call (group deferred to V3 — §19.4)
           if (!isGroup && otherSnowId.isNotEmpty)
             IconButton(
@@ -1303,14 +1327,14 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with RouteAware {
                   ).catchError((Object e) {
                     if (context.mounted) {
                       ScaffoldMessenger.of(context).showSnackBar(
-                        SnackBar(content: Text('Failed to start call: $e')),
+                        SnackBar(content: Text(callStartFailureText(e))),
                       );
                     }
                   }));
                 } catch (e) {
                   if (context.mounted) {
                     ScaffoldMessenger.of(context).showSnackBar(
-                      SnackBar(content: Text('Failed to start call: $e')),
+                      SnackBar(content: Text(callStartFailureText(e))),
                     );
                   }
                 }
@@ -1321,6 +1345,12 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with RouteAware {
             color: SnowColors.surface,
             onSelected: (value) {
               switch (value) {
+                case 'summary':
+                  _summarize(chatState.messages);
+                  break;
+                case 'translate':
+                  _showTranslationSheet(conversation);
+                  break;
                 case 'group_info':
                   context.push(
                     '/group-info/${conversation?.groupId ?? widget.conversationId}',
@@ -1365,7 +1395,33 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with RouteAware {
             },
             itemBuilder: (_) {
               return <PopupMenuEntry<String>>[
-              // Auto-translate toggle
+              // On a narrow screen: the summary and translation buttons
+              if (compact)
+                const PopupMenuItem(
+                  value: 'summary',
+                  child: Row(
+                    children: [
+                      Icon(Icons.auto_awesome,
+                          color: SnowColors.textSecondary, size: 20),
+                      SizedBox(width: 12),
+                      Text('Summarize',
+                          style: TextStyle(color: SnowColors.textPrimary)),
+                    ],
+                  ),
+                ),
+              if (compact)
+                const PopupMenuItem(
+                  value: 'translate',
+                  child: Row(
+                    children: [
+                      Icon(Icons.translate,
+                          color: SnowColors.textSecondary, size: 20),
+                      SizedBox(width: 12),
+                      Text('Translation',
+                          style: TextStyle(color: SnowColors.textPrimary)),
+                    ],
+                  ),
+                ),
               // Group info (group only)
               if (isGroup)
                 const PopupMenuItem(
@@ -1523,6 +1579,9 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with RouteAware {
                   : conversation?.title,
               onBlock: () => _confirmBlockContact(otherSnowId),
             ),
+          // Stage 4 (§6.4): on an organisation build, whether the peer is one
+          // of the organisation's accounts. Nothing on a public build.
+          if (isDirect && otherSnowId.isNotEmpty) OrgStatusBar(snowId: otherSnowId),
           // P0-2: Safety Number change banner (1:1 only).
           // Visible iff the IdentityVerifications row reports a recent
           // mismatch and the user hasn't dismissed it for this screen.
@@ -1753,6 +1812,8 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with RouteAware {
                       'Accept the invite to write in this group.',
                     Gv2Standing.creating =>
                       'This group is still being created.',
+                    Gv2Standing.moved =>
+                      'This group moved to a new one.',
                     _ => 'This group is read-only.',
                   },
                   textAlign: TextAlign.center,
@@ -1823,25 +1884,32 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with RouteAware {
 
     return IconButton(
       tooltip: tooltip,
-      onPressed: enabled
-          ? () => showSummarySheet(
-                context: context,
-                conversationId: widget.conversationId,
-                messages: messages,
-              )
-          : () {
-              ScaffoldMessenger.of(context).showSnackBar(
-                SnackBar(
-                  content: Text(tooltip),
-                  behavior: SnackBarBehavior.floating,
-                  duration: const Duration(seconds: 2),
-                ),
-              );
-            },
+      onPressed: () => _summarize(messages),
       icon: Icon(
         Icons.auto_awesome,
         color: enabled ? activeColor : SnowColors.textTertiary,
         size: 22,
+      ),
+    );
+  }
+
+  /// Summarize [messages] on this device, or say why it cannot be done (the
+  /// summary button, or its menu item on a narrow screen).
+  void _summarize(List<Message> messages) {
+    final aiReady = ref.read(aiAvailableProvider).valueOrNull ?? false;
+    if (aiReady && ConversationSummarizer.canSummarize(messages)) {
+      showSummarySheet(
+        context: context,
+        conversationId: widget.conversationId,
+        messages: messages,
+      );
+      return;
+    }
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(aiReady ? 'Conversation too short to summarize' : 'AI model not ready'),
+        behavior: SnackBarBehavior.floating,
+        duration: const Duration(seconds: 2),
       ),
     );
   }

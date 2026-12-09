@@ -1,17 +1,17 @@
 /// @file        gv2_keys_test.dart
-/// @description Group protocol v2 client keys, payloads and member checks:
+/// @description Group protocol v2 client keys and member checks:
 ///              key derivations against an independent HKDF, the golden
 ///              vectors of test/fixtures/gv2_keys_v1.json (this Dart
 ///              implementation is the reference for these formats — the
 ///              server never sees them in the clear), the member certificate,
-///              the sealed member and title payloads, entries signed here and
-///              accepted by the state machine, confirming the account behind
-///              a member, deletion verdicts, and the IdentityManager methods
+///              entries signed here and accepted by the state machine,
+///              confirming the account behind a member (and the name it
+///              joined with), deletion verdicts, and the IdentityManager methods
 ///              that reach the account key.
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-11-13
-/// @lastUpdated 2026-12-01 (Hangul test data written as escapes). Earlier 2026-11-13
+/// @lastUpdated 2026-12-08 (member payload format v2 — the v1 payload groups and vectors are gone, the v2 formats have their own vectors in gv2_formats_v2.json; the join name from the name certificate). Earlier 2026-12-01 (Hangul test data written as escapes). Earlier 2026-11-13
 ///
 /// @functions
 ///  - main(): the test groups below.
@@ -36,7 +36,7 @@ import 'dart:typed_data';
 import 'package:crypto/crypto.dart' as hash;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:pinenacl/ed25519.dart' as ed;
-import 'package:pinenacl/x25519.dart' as nacl;
+import 'package:snowchat/core/contacts/name_certificate.dart';
 import 'package:snowchat/core/crypto/account_deletion_proof.dart';
 import 'package:snowchat/core/crypto/ed25519_strict.dart';
 import 'package:snowchat/core/crypto/hkdf.dart' show hkdfDerive;
@@ -46,7 +46,7 @@ import 'package:snowchat/core/crypto/key_derivation.dart';
 import 'package:snowchat/core/group_v2/gv2_codec.dart';
 import 'package:snowchat/core/group_v2/gv2_keys.dart';
 import 'package:snowchat/core/group_v2/gv2_member_check.dart';
-import 'package:snowchat/core/group_v2/gv2_payloads.dart';
+import 'package:snowchat/core/group_v2/gv2_payloads_v2.dart';
 import 'package:snowchat/core/group_v2/gv2_state_machine.dart';
 
 import '../crypto/identity_test_support.dart';
@@ -79,12 +79,6 @@ Uint8List _hkdf(List<int> ikm, List<int> salt, List<int> info, int length) {
     out.addAll(previous);
   }
   return Uint8List.fromList(out.sublist(0, length));
-}
-
-/// SecretBox with a FIXED nonce — for golden vectors only.
-Uint8List _sealWithNonce(Uint8List key, Uint8List nonce, Uint8List plain) {
-  final sealed = nacl.SecretBox(key).encrypt(plain, nonce: nonce);
-  return _concat([nonce, sealed.cipherText]);
 }
 
 /// What plain TweetNaCl says, without the strict checks.
@@ -146,11 +140,13 @@ class _Person {
           .signature
           .asTypedList);
 
-  Gv2MemberPayload payload(Uint8List groupId, {int issuedAtMs = _issuedAtMs}) =>
-      Gv2MemberPayload(
+  Gv2MemberPayloadV2 payload(Uint8List groupId,
+          {int issuedAtMs = _issuedAtMs, Uint8List? nameCertificate}) =>
+      Gv2MemberPayloadV2(
         accountPublicKey: accountPub,
         issuedAtMs: issuedAtMs,
         certSignature: certSignature(groupId, issuedAtMs: issuedAtMs),
+        nameCertificate: nameCertificate,
       );
 }
 
@@ -163,15 +159,11 @@ Map<String, dynamic> _buildVectors() {
 
   final certMessage = gv2MemberCertMessage(
       groupId: groupId, memberPub: alice.memberKey.publicKey, issuedAtMs: _issuedAtMs);
-  final memberPlain = gv2EncodeMemberPayload(alice.payload(groupId));
 
   final serverPublicParams = _bytes('gv2 keys v1 — server public params', 97);
   final headKey = Gv2SigningKey.fromSeed(_sha('gv2 keys v1 — head key'));
   final serverKeyHash = gv2ServerKeyHash(
       serverPublicParams: serverPublicParams, headPublicKey: headKey.publicKey);
-  const name = 'Snow ❄ \u{B208} \u{B0B4}\u{B9AC}\u{B294} \u{BC29}'; // Korean "a room where snow falls"
-  final titlePlain = gv2EncodeTitlePayload(
-      Gv2TitlePayload(name: name, serverKeyHash: serverKeyHash));
 
   final inviteKey = Gv2SigningKey.fromSeed(_sha('gv2 keys v1 — invite key'));
   final acceptMessage = gv2InviteAcceptMessage(
@@ -180,7 +172,8 @@ Map<String, dynamic> _buildVectors() {
   return {
     'version': 1,
     'note': 'Golden vectors for the client-side formats of group protocol v2 '
-        '(app/lib/core/group_v2/gv2_keys.dart, gv2_payloads.dart). The Dart '
+        '(app/lib/core/group_v2/gv2_keys.dart). The sealed payloads have '
+        'their own vectors (gv2_formats_v2.json). The Dart '
         'implementation is the reference: the server stores these values as '
         'opaque bytes. Every value is derived from fixed labels '
         '(seed = SHA256(label)); groupId and ciphertext are arbitrary bytes '
@@ -207,21 +200,10 @@ Map<String, dynamic> _buildVectors() {
       'messageHex': gv2Hex(certMessage),
       'sigHex': gv2Hex(alice.certSignature(groupId)),
     },
-    'memberPayload': {
-      'plainHex': gv2Hex(memberPlain),
-      'sealedHex': gv2Hex(_sealWithNonce(
-          stateKey, _bytes('gv2 keys v1 — member nonce', 24), memberPlain)),
-    },
     'serverKeys': {
       'publicParamsHex': gv2Hex(serverPublicParams),
       'headPublicKeyHex': gv2Hex(headKey.publicKey),
       'hashHex': gv2Hex(serverKeyHash),
-    },
-    'titlePayload': {
-      'name': name,
-      'plainHex': gv2Hex(titlePlain),
-      'sealedHex': gv2Hex(_sealWithNonce(
-          stateKey, _bytes('gv2 keys v1 — title nonce', 24), titlePlain)),
     },
     'invite': {
       'seedHex': gv2Hex(inviteKey.seed),
@@ -372,160 +354,6 @@ void main() {
     });
   });
 
-  group('member payload', () {
-    final plain = gv2Unhex(section('memberPayload')['plainHex'] as String);
-    final sealed = gv2Unhex(section('memberPayload')['sealedHex'] as String);
-
-    test('the golden bytes open to the account and its certificate', () {
-      expect(plain.length, gv2MemberPayloadPlainLen);
-      expect(sealed.length, gv2MemberPayloadSealedLen);
-      final payload = gv2OpenMemberPayload(stateKey, sealed)!;
-      expect(payload.accountPublicKey, alice.accountPub);
-      expect(payload.issuedAtMs, _issuedAtMs);
-      expect(payload.certSignature, gv2Unhex(section('memberCert')['sigHex'] as String));
-      expect(gv2EncodeMemberPayload(payload), plain);
-    });
-
-    test('sealing uses a fresh nonce and round-trips', () {
-      final a = gv2SealMemberPayload(stateKey, alice.payload(groupId));
-      final b = gv2SealMemberPayload(stateKey, alice.payload(groupId));
-      expect(a, isNot(b));
-      expect(a.length, gv2MemberPayloadSealedLen);
-      expect(gv2EncodeMemberPayload(gv2OpenMemberPayload(stateKey, a)!), plain);
-      expect(gv2EncodeMemberPayload(gv2OpenMemberPayload(stateKey, b)!), plain);
-    });
-
-    test('fits the size the server allows', () {
-      expect(gv2MemberPayloadSealedLen, lessThanOrEqualTo(gv2MaxMemberPayload));
-      expect(gv2TitlePayloadSealedLen, lessThanOrEqualTo(gv2MaxTitlePayload));
-    });
-
-    test('does not open with another key, altered, cut or extended', () {
-      expect(gv2OpenMemberPayload(gv2DeriveEnvelopeKey(masterKey, groupId), sealed), isNull);
-      expect(gv2OpenMemberPayload(Uint8List(31), sealed), isNull);
-      for (final index in [0, 23, 24, 40, sealed.length - 1]) {
-        final altered = Uint8List.fromList(sealed)..[index] ^= 0x01;
-        expect(gv2OpenMemberPayload(stateKey, altered), isNull, reason: 'byte $index');
-      }
-      expect(gv2OpenMemberPayload(stateKey, sealed.sublist(0, sealed.length - 1)), isNull);
-      expect(gv2OpenMemberPayload(stateKey, _concat([sealed, [0]])), isNull);
-      expect(gv2OpenMemberPayload(stateKey, Uint8List(0)), isNull);
-    });
-
-    test('a title payload is not a member payload, and the reverse', () {
-      final title = gv2Unhex(section('titlePayload')['sealedHex'] as String);
-      expect(gv2OpenMemberPayload(stateKey, title), isNull);
-      expect(gv2OpenTitlePayload(stateKey, sealed), isNull);
-    });
-
-    test('only the one encoding decodes', () {
-      Uint8List mutate(void Function(Uint8List b) f) {
-        final copy = Uint8List.fromList(plain);
-        f(copy);
-        return copy;
-      }
-
-      expect(gv2DecodeMemberPayload(plain), isNotNull);
-      expect(gv2DecodeMemberPayload(mutate((b) => b[0] = 0x02)), isNull, reason: 'kind');
-      expect(gv2DecodeMemberPayload(mutate((b) => b[1] = 0x02)), isNull, reason: 'version');
-      expect(gv2DecodeMemberPayload(mutate((b) => b[34] = 0x80)), isNull,
-          reason: 'time beyond 2^63');
-      expect(gv2DecodeMemberPayload(plain.sublist(0, plain.length - 1)), isNull);
-      expect(gv2DecodeMemberPayload(_concat([plain, [0]])), isNull);
-      // Sealed correctly but with a body of another shape.
-      final odd = _sealWithNonce(stateKey, Uint8List(24), mutate((b) => b[1] = 0x09));
-      expect(gv2OpenMemberPayload(stateKey, odd), isNull);
-    });
-
-    test('fields of the wrong length are refused when encoding', () {
-      expect(
-          () => gv2EncodeMemberPayload(Gv2MemberPayload(
-              accountPublicKey: Uint8List(31),
-              issuedAtMs: 1,
-              certSignature: Uint8List(64))),
-          throwsArgumentError);
-      expect(
-          () => gv2EncodeMemberPayload(Gv2MemberPayload(
-              accountPublicKey: Uint8List(32),
-              issuedAtMs: -1,
-              certSignature: Uint8List(64))),
-          throwsArgumentError);
-    });
-  });
-
-  group('title payload', () {
-    final plain = gv2Unhex(section('titlePayload')['plainHex'] as String);
-    final sealed = gv2Unhex(section('titlePayload')['sealedHex'] as String);
-
-    test('the golden bytes open to the name and the server key hash', () {
-      final title = gv2OpenTitlePayload(stateKey, sealed)!;
-      expect(title.name, section('titlePayload')['name']);
-      expect(title.serverKeyHash, serverKeyHash);
-      expect(gv2EncodeTitlePayload(title), plain);
-    });
-
-    test('every name seals to the same length', () {
-      for (final name in ['', 'a', '\u{B208}', 'x' * 256, '\u{B208}' * 85]) { // Hangul "snow" (3 UTF-8 bytes)
-        final s = gv2SealTitlePayload(
-            stateKey, Gv2TitlePayload(name: name, serverKeyHash: serverKeyHash));
-        expect(s.length, gv2TitlePayloadSealedLen, reason: 'name of ${name.length}');
-        expect(gv2OpenTitlePayload(stateKey, s)!.name, name);
-      }
-    });
-
-    test('a name that is too long or has no canonical bytes is refused', () {
-      Uint8List encode(String name) => gv2EncodeTitlePayload(
-          Gv2TitlePayload(name: name, serverKeyHash: serverKeyHash));
-      expect(() => encode('x' * 257), throwsArgumentError);
-      expect(() => encode('\u{B208}' * 86), throwsArgumentError, reason: '258 bytes'); // Hangul "snow"
-      expect(() => encode('﻿name'), throwsArgumentError, reason: 'byte-order mark');
-      expect(() => encode('a${String.fromCharCode(0xD800)}b'), throwsArgumentError,
-          reason: 'unpaired surrogate');
-      expect(
-          () => gv2EncodeTitlePayload(
-              Gv2TitlePayload(name: 'a', serverKeyHash: Uint8List(31))),
-          throwsArgumentError);
-    });
-
-    test('only the one encoding decodes', () {
-      Uint8List mutate(void Function(Uint8List b) f) {
-        final copy = Uint8List.fromList(plain);
-        f(copy);
-        return copy;
-      }
-
-      final nameLength = ByteData.sublistView(plain).getUint16(34);
-      expect(gv2DecodeTitlePayload(plain), isNotNull);
-      expect(gv2DecodeTitlePayload(mutate((b) => b[0] = 0x01)), isNull, reason: 'kind');
-      expect(gv2DecodeTitlePayload(mutate((b) => b[1] = 0x00)), isNull, reason: 'version');
-      expect(gv2DecodeTitlePayload(mutate((b) => b[291] = 0x01)), isNull,
-          reason: 'non-zero padding');
-      expect(gv2DecodeTitlePayload(mutate((b) => b[36 + nameLength] = 0x20)), isNull,
-          reason: 'byte after the name');
-      expect(gv2DecodeTitlePayload(mutate((b) => b[34] = 0x01)), isNull,
-          reason: 'length beyond the field');
-      expect(gv2DecodeTitlePayload(mutate((b) => b[36] = 0xff)), isNull,
-          reason: 'not UTF-8');
-      expect(
-          gv2DecodeTitlePayload(mutate((b) {
-            // A name that starts with a byte-order mark.
-            b[35] = 4;
-            b.setAll(36, [0xef, 0xbb, 0xbf, 0x61]);
-            b.fillRange(40, b.length, 0);
-          })),
-          isNull,
-          reason: 'byte-order mark');
-      expect(gv2DecodeTitlePayload(plain.sublist(0, plain.length - 1)), isNull);
-      expect(gv2DecodeTitlePayload(_concat([plain, [0]])), isNull);
-    });
-
-    test('does not open with another key or altered', () {
-      expect(gv2OpenTitlePayload(gv2DeriveHintKey(masterKey, groupId), sealed), isNull);
-      final altered = Uint8List.fromList(sealed)..[100] ^= 0x01;
-      expect(gv2OpenTitlePayload(stateKey, altered), isNull);
-    });
-  });
-
   group('server key hash', () {
     final keys = section('serverKeys');
     final params = gv2Unhex(keys['publicParamsHex'] as String);
@@ -572,9 +400,19 @@ void main() {
             Gv2Invite(bob.ciphertext, bobInvite.publicKey),
             Gv2Invite(carol.ciphertext, carolInvite.publicKey),
           ],
-          memberPayload: gv2SealMemberPayload(stateKey, alice.payload(groupId)),
-          titlePayload: gv2SealTitlePayload(stateKey,
-              Gv2TitlePayload(name: 'Snow', serverKeyHash: serverKeyHash)),
+          memberPayload: gv2SealMemberPayloadV2(stateKey, alice.payload(groupId)),
+          titlePayload: gv2SealTitleV2(
+              stateKey,
+              Gv2TitleV2(
+                groupKind: Gv2GroupKind.chat,
+                serverKeyHash: serverKeyHash,
+                name: 'Snow',
+                description: '',
+                category: 0,
+                avatarHash: Uint8List(32),
+                linkEpoch: 7,
+                revoked: const [],
+              )),
         );
 
     Gv2EntryDraft acceptDraft(Gv2GroupState state, Gv2SigningKey inviteKey) =>
@@ -594,7 +432,7 @@ void main() {
               ),
             ),
           ],
-          memberPayload: gv2SealMemberPayload(stateKey, bob.payload(groupId)),
+          memberPayload: gv2SealMemberPayloadV2(stateKey, bob.payload(groupId)),
           titlePayload: none,
         );
 
@@ -720,7 +558,7 @@ void main() {
           role: gv2RoleMember,
           memberPub: memberPub ?? p.memberKey.publicKey,
           joinedRevision: 0,
-          memberPayload: payload ?? gv2SealMemberPayload(stateKey, p.payload(groupId)),
+          memberPayload: payload ?? gv2SealMemberPayloadV2(stateKey, p.payload(groupId)),
         );
 
     Gv2MemberCheck check(
@@ -728,6 +566,7 @@ void main() {
       Uint8List? accountId,
       Uint8List? key,
       Uint8List? pinned,
+      List<Uint8List> nameCertKeys = const [],
     }) =>
         gv2CheckMember(
           stateKey: key ?? stateKey,
@@ -735,6 +574,7 @@ void main() {
           accountId: accountId ?? alice.accountId,
           member: member,
           pinnedAccountKey: pinned,
+          nameCertKeys: nameCertKeys,
         );
 
     test('a member with a valid certificate is confirmed', () {
@@ -780,9 +620,9 @@ void main() {
           Gv2MemberCheckFailure.certificate);
       // A certificate made for another group.
       final otherGroup = _sha('gv2 keys v1 — another group');
-      final foreign = gv2SealMemberPayload(
+      final foreign = gv2SealMemberPayloadV2(
           stateKey,
-          Gv2MemberPayload(
+          Gv2MemberPayloadV2(
             accountPublicKey: alice.accountPub,
             issuedAtMs: _issuedAtMs,
             certSignature: Uint8List.fromList(ed.SigningKey(seed: alice.accountSeed)
@@ -797,15 +637,80 @@ void main() {
           Gv2MemberCheckFailure.certificate);
       // A key with the right first 16 bytes that signed nothing.
       final lookalike = Uint8List.fromList(alice.accountPub)..[31] ^= 0x01;
-      final forged = gv2SealMemberPayload(
+      final forged = gv2SealMemberPayloadV2(
           stateKey,
-          Gv2MemberPayload(
+          Gv2MemberPayloadV2(
             accountPublicKey: lookalike,
             issuedAtMs: _issuedAtMs,
             certSignature: alice.certSignature(groupId),
           ));
       expect(check(stateOf(alice, payload: forged)).failure,
           Gv2MemberCheckFailure.certificate);
+    });
+
+    group('the name it joined with', () {
+      final serverKey = ed.SigningKey(seed: _sha('gv2 keys v1 — name certificate key'));
+      final serverPub = Uint8List.fromList(serverKey.verifyKey.asTypedList);
+
+      Uint8List nameCert(String snowId, String name, int issuedAtMs,
+          {ed.SigningKey? key}) {
+        final nameBytes = utf8.encode(name);
+        final body = Uint8List(1 + 8 + 1 + snowId.length + 2 + nameBytes.length);
+        final view = ByteData.sublistView(body);
+        body[0] = nameCertVersion;
+        view.setUint64(1, issuedAtMs, Endian.big);
+        body[9] = snowId.length;
+        body.setAll(10, ascii.encode(snowId));
+        view.setUint16(10 + snowId.length, nameBytes.length, Endian.big);
+        body.setAll(12 + snowId.length, nameBytes);
+        final signature = (key ?? serverKey)
+            .sign(NameCertificate.signedMessage(body))
+            .signature
+            .asTypedList;
+        return Uint8List.fromList([...body, ...signature]);
+      }
+
+      Gv2MemberCheck checkWith(Uint8List certificate, {List<Uint8List>? keys}) {
+        final payload = gv2SealMemberPayloadV2(
+            stateKey, alice.payload(groupId, nameCertificate: certificate));
+        return check(stateOf(alice, payload: payload), nameCertKeys: keys ?? [serverPub]);
+      }
+
+      test('a certificate the server signed for this account around the member '
+          'certificate gives the name', () {
+        for (final at in [
+          _issuedAtMs,
+          _issuedAtMs - gv2JoinNameBefore.inMilliseconds,
+          _issuedAtMs + gv2JoinNameAfter.inMilliseconds,
+        ]) {
+          final result = checkWith(nameCert(alice.snowId, 'Alice', at));
+          expect(result.member!.joinName, 'Alice', reason: '$at');
+        }
+      });
+
+      test('anything else costs the name, never the confirmation', () {
+        final cases = {
+          'another account': nameCert(bob.snowId, 'Alice', _issuedAtMs),
+          'too old': nameCert(alice.snowId, 'Alice',
+              _issuedAtMs - gv2JoinNameBefore.inMilliseconds - 1),
+          'too new': nameCert(alice.snowId, 'Alice',
+              _issuedAtMs + gv2JoinNameAfter.inMilliseconds + 1),
+          'another signer': nameCert(alice.snowId, 'Alice', _issuedAtMs,
+              key: ed.SigningKey(seed: _sha('gv2 keys v1 — not the server'))),
+          'no name': nameCert(alice.snowId, '', _issuedAtMs),
+        };
+        for (final e in cases.entries) {
+          final result = checkWith(e.value);
+          expect(result.confirmed, isTrue, reason: e.key);
+          expect(result.member!.joinName, isNull, reason: e.key);
+        }
+        // No trusted keys in this build: no join names at all.
+        final unkeyed = checkWith(nameCert(alice.snowId, 'Alice', _issuedAtMs), keys: const []);
+        expect(unkeyed.confirmed, isTrue);
+        expect(unkeyed.member!.joinName, isNull);
+        // No certificate carried.
+        expect(check(stateOf(alice), nameCertKeys: [serverPub]).member!.joinName, isNull);
+      });
     });
 
     test('an account id of the wrong length has no snowId', () {

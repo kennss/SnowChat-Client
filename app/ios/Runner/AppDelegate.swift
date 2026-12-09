@@ -9,7 +9,13 @@
 // @author      Kennt Kim
 // @company     Calida Lab
 // @created     2026-03-29
-// @lastUpdated 2026-12-01 (SC-29: the native Signal Protocol bridge (SignalBridge /
+// @lastUpdated 2026-12-08 ("Block third-party keyboards": application(_:shouldAllowExtensionPointIdentifier:)
+//              refuses the keyboard extension point while the switch is on — the value in
+//              UserDefaults, set through snowchat/keyboard_extensions, registered in both paths;
+//              snowchat/secure_clipboard — a copy marked sensitive stays on this
+//              device (UIPasteboard localOnly: not handed to other devices through Universal
+//              Clipboard), a lifetime becomes the pasteboard expirationDate; registered in both
+//              engine-bridge paths; W-18). Earlier 2026-12-01 (SC-29: the native Signal Protocol bridge (SignalBridge /
 //              SignalStore, MethodChannel com.snowchat/signal) is gone — messaging E2EE is
 //              Pure Dart; SC-48: no relaxed keychain channel (nothing native reads the
 //              tokens any more); onAccept passes the nonce in lower case (the form Dart and
@@ -46,6 +52,9 @@
 //  - AppDelegate.application(_:didRegisterForRemoteNotificationsWithDeviceToken:): APNs alert token → FirebaseMessaging forward (v215)
 //  - AppDelegate.application(_:didFailToRegisterForRemoteNotificationsWithError:): APNs register failure log (v215)
 //  - AppDelegate.registerFileProtectionChannel(messenger:): snowchat/file_protection (backup exclusion, CompleteUnlessOpen)
+//  - AppDelegate.registerSecureClipboardChannel(messenger:): snowchat/secure_clipboard (localOnly, expirationDate)
+//  - AppDelegate.application(_:shouldAllowExtensionPointIdentifier:): no App Store keyboards while the switch is on
+//  - AppDelegate.registerKeyboardExtensionsChannel(messenger:): snowchat/keyboard_extensions (the switch's value)
 //
 
 import AVFoundation
@@ -54,6 +63,7 @@ import CallKit
 import FirebaseMessaging
 import Flutter
 import UIKit
+import UniformTypeIdentifiers
 import flutter_callkit_incoming
 import flutter_local_notifications
 
@@ -133,6 +143,10 @@ import flutter_local_notifications
       // At-rest level 1 (2026-11-11): backup exclusion + attachment
       // data-protection class for the Dart storage layer.
       registerFileProtectionChannel(messenger: messenger)
+      // W-18 (2026-12-08): what the user copies, marked (localOnly, expirationDate).
+      registerSecureClipboardChannel(messenger: messenger)
+      // 2026-12-08: the "Block third-party keyboards" switch.
+      registerKeyboardExtensionsChannel(messenger: messenger)
       NSLog("[AppDelegate] All bridges registered via FlutterViewController")
     } else if let registrar = engineBridge.pluginRegistry.registrar(forPlugin: "LlamaBridge") {
       let messenger = registrar.messenger()
@@ -153,6 +167,9 @@ import flutter_local_notifications
       registerDeviceCapabilityChannel(messenger: messenger)
       // At-rest level 1 — mirror in the fallback path (cold launches).
       registerFileProtectionChannel(messenger: messenger)
+      // W-18 — mirror in the fallback path (cold launches).
+      registerSecureClipboardChannel(messenger: messenger)
+      registerKeyboardExtensionsChannel(messenger: messenger)
       NSLog("[AppDelegate] Bridges registered via engineBridge fallback")
     } else {
       NSLog("[AppDelegate] WARNING: Could not register bridges")
@@ -322,6 +339,84 @@ import flutter_local_notifications
         }
         DispatchQueue.main.async { result(reply) }
       }
+    }
+  }
+
+  // 2026-12-08: "Block third-party keyboards" (Settings → Privacy, off by default). The value is a
+  // plain boolean in this app's UserDefaults so the delegate below can answer synchronously.
+  static let blockThirdPartyKeyboardsKey = "snowchat.blockThirdPartyKeyboards"
+
+  // Refuses keyboard extensions (App Store keyboards) app-wide while the switch is on: inside
+  // SnowChat only the system keyboard shows. Other extension points are allowed as before.
+  // `override` only because Swift sees the optional UIApplicationDelegate method through the
+  // Objective-C superclass; FlutterAppDelegate does not implement it (engine source), so super
+  // is not called — UIKit's documented default for an unimplemented method is "allow".
+  override func application(
+    _ application: UIApplication,
+    shouldAllowExtensionPointIdentifier extensionPointIdentifier: UIApplication.ExtensionPointIdentifier
+  ) -> Bool {
+    if extensionPointIdentifier == .keyboard {
+      return !UserDefaults.standard.bool(forKey: AppDelegate.blockThirdPartyKeyboardsKey)
+    }
+    return true
+  }
+
+  // snowchat/keyboard_extensions: isBlocked / setBlocked(blocked) for the settings switch.
+  private func registerKeyboardExtensionsChannel(messenger: FlutterBinaryMessenger) {
+    let channel = FlutterMethodChannel(
+      name: "snowchat/keyboard_extensions",
+      binaryMessenger: messenger
+    )
+    channel.setMethodCallHandler { call, result in
+      let defaults = UserDefaults.standard
+      switch call.method {
+      case "isBlocked":
+        result(defaults.bool(forKey: AppDelegate.blockThirdPartyKeyboardsKey))
+      case "setBlocked":
+        guard let args = call.arguments as? [String: Any],
+              let blocked = args["blocked"] as? Bool else {
+          result(FlutterError(code: "BAD_ARG", message: "blocked missing", details: nil))
+          return
+        }
+        defaults.set(blocked, forKey: AppDelegate.blockThirdPartyKeyboardsKey)
+        result(defaults.bool(forKey: AppDelegate.blockThirdPartyKeyboardsKey))
+      default:
+        result(FlutterMethodNotImplemented)
+      }
+    }
+  }
+
+  // W-18 (2026-12-08): snowchat/secure_clipboard. Flutter's Clipboard.setData sets
+  // UIPasteboard.general.string with no options, so a copied recovery phrase went to the
+  // user's other Apple devices and stayed until something else was copied. "copy" takes
+  // text, sensitive (→ localOnly) and lifetimeMs (→ expirationDate). The text is never logged.
+  private func registerSecureClipboardChannel(messenger: FlutterBinaryMessenger) {
+    let channel = FlutterMethodChannel(
+      name: "snowchat/secure_clipboard",
+      binaryMessenger: messenger
+    )
+    channel.setMethodCallHandler { call, result in
+      guard call.method == "copy" else {
+        result(FlutterMethodNotImplemented)
+        return
+      }
+      guard let args = call.arguments as? [String: Any],
+            let text = args["text"] as? String else {
+        result(false)
+        return
+      }
+      var options: [UIPasteboard.OptionsKey: Any] = [:]
+      if (args["sensitive"] as? Bool) == true {
+        options[.localOnly] = true
+      }
+      if let lifetimeMs = (args["lifetimeMs"] as? NSNumber)?.doubleValue, lifetimeMs > 0 {
+        options[.expirationDate] = Date().addingTimeInterval(lifetimeMs / 1000)
+      }
+      UIPasteboard.general.setItems(
+        [[UTType.utf8PlainText.identifier: text]],
+        options: options
+      )
+      result(true)
     }
   }
 

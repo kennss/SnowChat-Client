@@ -149,7 +149,7 @@ void main() {
       expect(id.length, 36, reason: 'GV4_OWNER / GV4_MEMBER / GV4_AGAIN');
     }
     expect(gv2GroupsAvailable, isTrue,
-        reason: 'a SERVER_ENV whose group server keys this build pins');
+        reason: 'a server profile whose group server keys this build pins');
     final title = 'gv4 $_tag';
     final d = ScreenDriver(tester, _say);
 

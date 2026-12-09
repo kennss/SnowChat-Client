@@ -10,7 +10,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-11-13
-/// @lastUpdated 2026-11-29 (A-14: Gv2SignalSessions.decrypt takes the certificate's identity key — only
+/// @lastUpdated 2026-12-09 (open() marks the sealed envelope consumed only after it decrypted). Earlier 2026-11-29 (A-14: Gv2SignalSessions.decrypt takes the certificate's identity key — only
 ///              a session with that identity opens the envelope). Earlier 2026-11-21 (no IdentityKeyChangedException (the legacy identity policy is gone)). Earlier 2026-11-20
 ///
 /// @functions
@@ -221,6 +221,8 @@ class Gv2SealedPairwiseCrypto implements Gv2PairwiseCrypto {
         messageType,
         unsealed.senderIdentityKey,
       );
+      // Consumed only once it decrypted (sealed_sender.dart markConsumed).
+      _sealed.markConsumed(unsealed);
       return Gv2PairwiseOpened(
         senderSnowId: sender,
         senderDeviceId: unsealed.senderDeviceId,

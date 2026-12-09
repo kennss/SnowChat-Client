@@ -18,7 +18,8 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-03-29
-/// @lastUpdated 2026-12-07 (v20: peer_aliases — design 2026-12-07-nickname-rename-notice-alias §4; an
+/// @lastUpdated 2026-12-09 (v24: org_peer_proofs — organisation account proofs of other accounts, design 2026-12-08
+///              §6.4). Earlier 2026-12-09 (v23: gv2_listings, gv2_hidden_listings, gv2_links.listing and Gv2ListingStore — public listings, design 2026-12-08 §3.10). Earlier 2026-12-09 (v22: gv2_groups.moved_by_snow_id and moving_to — "start over", design 2026-12-08 §6.6). Earlier 2026-12-08 (v21: gv2_links, gv2_join_requests, gv2_removed_accounts and Gv2LinkStore — request links and join requests; gv2_groups.valid_title_payload, head_entry, endorsements_response / endorsements_revision and gv2_members.join_name — title and member payload format v2; the groups of format v1, their rows and their chats go). Earlier 2026-12-07 (v20: peer_aliases — design 2026-12-07-nickname-rename-notice-alias §4; an
 ///              upgrade creates the table empty). Earlier 2026-11-27 (v19: the four wallet tables, their DAOs and their hand-made indexes are
 ///              gone; an upgrade drops the tables — the v4 / v9 steps that created them create
 ///              nothing now). Earlier 2026-11-22 (the v17 → v18 upgrade writes the contact sync state as restored with
@@ -46,6 +47,7 @@ import 'tables/ai_messages_table.dart';
 import 'tables/identity_verifications_table.dart';
 import 'tables/gv2_tables.dart';
 import 'tables/blocked_accounts_table.dart';
+import 'tables/org_peer_proofs_table.dart';
 import 'tables/direct_outbox_table.dart';
 
 // Import DAOs
@@ -59,6 +61,8 @@ import 'daos/direct_outbox_dao.dart';
 import 'daos/contact_dao.dart';
 import '../contacts/contact_backup.dart' show drawContactWritePeriodMs;
 import '../group_v2/gv2_inbox_store.dart';
+import '../group_v2/gv2_link_store.dart';
+import '../group_v2/gv2_listing_store.dart';
 import '../group_v2/gv2_outbox.dart';
 import '../group_v2/gv2_sender_key_store.dart';
 import '../group_v2/gv2_store.dart';
@@ -98,12 +102,18 @@ part 'database.g.dart';
     Gv2OutboxRows,
     Gv2MessageIds,
     Gv2BackupStates,
+    Gv2Links,
+    Gv2JoinRequests,
+    Gv2RemovedAccounts,
+    Gv2Listings,
+    Gv2HiddenListings,
     BlockedAccounts,
     DirectOutboxJobs,
     ContactList,
     PeerNames,
     PeerAliases,
     ContactSyncStates,
+    OrgPeerProofs,
   ],
   daos: [
     MessageDao,
@@ -118,13 +128,15 @@ part 'database.g.dart';
     ContactDao,
     Gv2SenderKeyStore,
     Gv2OutboxStore,
+    Gv2LinkStore,
+    Gv2ListingStore,
   ],
 )
 class SnowDatabase extends _$SnowDatabase {
   SnowDatabase(super.e);
 
   @override
-  int get schemaVersion => 20;
+  int get schemaVersion => 24;
 
   @override
   MigrationStrategy get migration {
@@ -383,6 +395,79 @@ class SnowDatabase extends _$SnowDatabase {
           // The name this user gives an account on this device (design
           // 2026-12-07-nickname-rename-notice-alias §4). Starts empty.
           await m.createTable(peerAliases);
+        }
+        if (from < 21 && to >= 21) {
+          // Group protocol v2, title and member payload format v2 (design
+          // 2026-12-08-enterprise-admin-hidden-communities §3.2-3.3, §11):
+          // the last valid title a rename merges into, and the name a member
+          // joined with; what a change notice carries (the entry of the head
+          // and the endorsement response — §3.11). Groups made in format v1 cannot be read by this
+          // build and are not carried over (the alpha reset — the server's
+          // group tables are reset in the same deploy): every group row,
+          // what hangs on it, and the group chats with their messages go.
+          // (A database below v11 got the columns with the tables and holds
+          // no groups.)
+          if (from >= 11) {
+            await m.addColumn(gv2Groups, gv2Groups.validTitlePayload);
+            await m.addColumn(gv2Groups, gv2Groups.headEntry);
+            await m.addColumn(gv2Groups, gv2Groups.endorsementsResponse);
+            await m.addColumn(gv2Groups, gv2Groups.endorsementsRevision);
+          }
+          // Request links and join requests of communities (§3.5).
+          await m.createTable(gv2Links);
+          await m.createTable(gv2JoinRequests);
+          await m.createTable(gv2RemovedAccounts);
+          if (from >= 11) {
+            await m.addColumn(gv2Members, gv2Members.joinName);
+            for (final table in const [
+              'gv2_members',
+              'gv2_pending',
+              'gv2_heads',
+              'gv2_endorsements',
+              'gv2_inbox',
+              'gv2_seen',
+              'gv2_sender_keys',
+              'gv2_key_deliveries',
+              'gv2_outbox',
+              'gv2_message_ids',
+              'gv2_groups',
+            ]) {
+              await customStatement('DELETE FROM $table');
+            }
+            if (from >= 12) await customStatement('DELETE FROM gv2_backup_state');
+            const groupChat =
+                "(length(conversation_id) = 64 AND conversation_id NOT GLOB '*[^0-9a-f]*')";
+            await customStatement(
+              'DELETE FROM local_attachments WHERE message_id IN '
+              '(SELECT id FROM local_messages WHERE $groupChat)',
+            );
+            await customStatement('DELETE FROM local_messages WHERE $groupChat');
+            await customStatement(
+              "DELETE FROM conversations WHERE length(id) = 64 AND id NOT GLOB '*[^0-9a-f]*'",
+            );
+          }
+        }
+        if (from < 22 && to >= 22 && from >= 11) {
+          // Group protocol v2 "start over" (design 2026-12-08 §6.6): the
+          // member whose moved notice closed a group, and the group this
+          // account is moving one into. Start empty. (Below
+          // v11 the column comes with the table.)
+          await m.addColumn(gv2Groups, gv2Groups.movedBySnowId);
+          await m.addColumn(gv2Groups, gv2Groups.movingTo);
+        }
+        if (from < 23 && to >= 23) {
+          // Public listings of communities (design 2026-12-08 §3.10, 2-4d):
+          // this device's listings, the listings this user hid, and which
+          // request links a listing made. Start empty. (Below v21 the column
+          // comes with the gv2_links table.)
+          await m.createTable(gv2Listings);
+          await m.createTable(gv2HiddenListings);
+          if (from >= 21) await m.addColumn(gv2Links, gv2Links.listing);
+        }
+        if (from < 24 && to >= 24) {
+          // Organisation account proofs of other accounts (design 2026-12-08
+          // §6.4, stage 4). Starts empty.
+          await m.createTable(orgPeerProofs);
         }
         debugPrint('[Perf] 💾 drift onUpgrade complete: ${sw.elapsedMilliseconds}ms');
       },

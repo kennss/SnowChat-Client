@@ -10,7 +10,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-11-13
-/// @lastUpdated 2026-12-01 (Hangul test data written as escapes). Earlier 2026-11-20 (the Sender Key manager is v4 only — the case of a v3 manager is gone
+/// @lastUpdated 2026-12-08 (change notice v2: the vector carries an entry, its head signature and endorsements; layout, size and refusal cases). Earlier 2026-12-01 (Hangul test data written as escapes). Earlier 2026-11-20 (the Sender Key manager is v4 only — the case of a v3 manager is gone
 ///              with it)
 ///
 /// @functions
@@ -185,8 +185,16 @@ Map<String, dynamic> _buildVectors() {
 
   // Change notice.
   final changeNonce = _bytes('change nonce', 24);
+  final changeEntry = _bytes('change entry', 120);
+  final changeHeadSig = _bytes('change head signature', 64);
+  final changeEndorsements = _bytes('change endorsements', 90);
   final change = gv2SealChangeNoticeEnvelope(
-      keys: keys, stamp: stamp, nonce: changeNonce);
+      keys: keys,
+      stamp: stamp,
+      entry: changeEntry,
+      headSig: changeHeadSig,
+      endorsements: changeEndorsements,
+      nonce: changeNonce);
 
   // Member notice.
   final noticeNonce = _bytes('notice nonce', 24);
@@ -246,6 +254,9 @@ Map<String, dynamic> _buildVectors() {
     },
     'changeNotice': {
       'nonceHex': gv2Hex(changeNonce),
+      'entryHex': gv2Hex(changeEntry),
+      'headSigHex': gv2Hex(changeHeadSig),
+      'endorsementsHex': gv2Hex(changeEndorsements),
       'envelopeHex': gv2Hex(change),
     },
     'memberNotice': {
@@ -440,12 +451,17 @@ void main() {
           fixture['localMessageIdHex']);
     });
 
-    test('the change notice carries the revision', () {
+    test('the change notice carries the revision, the entry with the head '
+        'signature, and the endorsements', () {
       final opened = gv2OpenEnvelope(
           keys: keys, envelope: hex(section('changeNotice'), 'envelopeHex'))!;
       expect(opened.kind, gv2KindChangeNotice);
-      expect(opened.body, [0, 0, 0, 7]);
-      expect(gv2ChangeNoticeRevision(opened), 7);
+      final notice = gv2OpenChangeNotice(opened)!;
+      expect(notice.revision, 7);
+      expect(notice.entry, hex(section('changeNotice'), 'entryHex'));
+      expect(notice.headSig, hex(section('changeNotice'), 'headSigHex'));
+      expect(notice.endorsements, hex(section('changeNotice'), 'endorsementsHex'));
+      expect(opened.body.sublist(0, 8), [0, 0, 0, 7, 0, 0, 0, 120]);
     });
 
     test('the member notice is signed over the group, the header, the payload',
@@ -1011,7 +1027,11 @@ void main() {
               keys: alice.keys, stamp: alice.stamp(revision: 12)))!;
 
       expect(opened.kind, gv2KindChangeNotice);
-      expect(gv2ChangeNoticeRevision(opened), 12);
+      final notice = gv2OpenChangeNotice(opened)!;
+      expect(notice.revision, 12);
+      expect(notice.entry, isNull);
+      expect(notice.headSig, isNull);
+      expect(notice.endorsements, isNull);
       expect(opened.stamp.revision, 12);
 
       // Anyone with the group key writes the same notice in Alice's name.
@@ -1019,7 +1039,66 @@ void main() {
           keys: alice.keys,
           envelope: gv2SealChangeNoticeEnvelope(
               keys: alice.keys, stamp: alice.stamp(revision: 9999)))!;
-      expect(gv2ChangeNoticeRevision(forged), 9999);
+      expect(gv2OpenChangeNotice(forged)!.revision, 9999);
+    });
+
+    test('a part is left out when it does not fit, the endorsements first; '
+        'without the entry they go alone when they fit',
+        () {
+      final g = Gv2TestGroup('notice');
+      final alice = _Member(g, 'alice', _deviceA);
+      Gv2ChangeNotice seal({required int entry, required int endorsements}) =>
+          gv2OpenChangeNotice(gv2OpenEnvelope(
+            keys: alice.keys,
+            envelope: gv2SealChangeNoticeEnvelope(
+              keys: alice.keys,
+              stamp: alice.stamp(revision: 3),
+              entry: Uint8List(entry)..fillRange(0, entry, 1),
+              headSig: Uint8List(64),
+              endorsements: Uint8List(endorsements)..fillRange(0, endorsements, 2),
+            ),
+          )!)!;
+      final both = seal(entry: 1000, endorsements: 9000);
+      expect(both.entry, hasLength(1000));
+      expect(both.endorsements, hasLength(9000));
+      final noEndorsements = seal(entry: 1000, endorsements: gv2MaxEnvelopeBody);
+      expect(noEndorsements.entry, hasLength(1000));
+      expect(noEndorsements.endorsements, isNull);
+      final neither = seal(entry: gv2MaxEnvelopeBody, endorsements: 10);
+      expect(neither.entry, isNull);
+      expect(neither.headSig, isNull);
+      expect(neither.endorsements, hasLength(10));
+      // An entry never goes without its head signature.
+      expect(
+          () => gv2SealChangeNoticeEnvelope(
+              keys: alice.keys, stamp: alice.stamp(), entry: Uint8List(5)),
+          throwsArgumentError);
+    });
+
+    test('a body laid out otherwise, or naming another revision than its '
+        'header, is no change notice', () {
+      final g = Gv2TestGroup('notice');
+      final alice = _Member(g, 'alice', _deviceA);
+      final stamp = alice.stamp(revision: 4);
+      Gv2ChangeNotice? open(List<int> body) => gv2OpenChangeNotice(
+            gv2OpenEnvelope(
+              keys: alice.keys,
+              envelope: gv2SealEnvelope(
+                keys: alice.keys,
+                header: Gv2EnvelopeHeader(
+                    kind: gv2KindChangeNotice, stamp: stamp, bodyLength: body.length),
+                body: Uint8List.fromList(body),
+              ),
+            )!,
+          );
+      expect(open([0, 0, 0, 4, 0, 0, 0, 0, 0, 0, 0, 0]), isNotNull);
+      expect(open([0, 0, 0, 5, 0, 0, 0, 0, 0, 0, 0, 0]), isNull, reason: 'revision');
+      expect(open([0, 0, 0, 4]), isNull, reason: 'the old 4-byte body');
+      expect(open([0, 0, 0, 4, 0, 0, 0, 0, 0, 0, 0, 0, 9]), isNull, reason: 'trailing');
+      expect(open([0, 0, 0, 4, 0, 0, 0, 3, 1, 2, 3, 0, 0, 0, 0]), isNull,
+          reason: 'an entry without its head signature');
+      expect(open([0, 0, 0, 4, 0, 0, 0, 0, 0, 0, 0, 9, 1]), isNull,
+          reason: 'endorsements cut short');
     });
 
     test('other envelopes are not change notices', () {
@@ -1028,10 +1107,10 @@ void main() {
       Gv2OpenedEnvelope open(Uint8List e) =>
           gv2OpenEnvelope(keys: alice.keys, envelope: e)!;
 
-      expect(gv2ChangeNoticeRevision(open(alice.say('hello'))), isNull);
+      expect(gv2OpenChangeNotice(open(alice.say('hello'))), isNull);
       final stamp = alice.stamp();
       expect(
-          gv2ChangeNoticeRevision(open(gv2SealEnvelope(
+          gv2OpenChangeNotice(open(gv2SealEnvelope(
             keys: alice.keys,
             header: Gv2EnvelopeHeader(
                 kind: gv2KindChangeNotice, stamp: stamp, bodyLength: 5),

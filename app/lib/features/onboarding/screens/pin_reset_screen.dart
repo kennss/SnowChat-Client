@@ -8,7 +8,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-11-20
-/// @lastUpdated 2026-12-01 (SC-37: runs inside the app lock with callbacks — onDone once the new
+/// @lastUpdated 2026-12-08 (text fields ask the keyboard not to learn what is typed — enableIMEPersonalizedLearning: false, W-16). Earlier 2026-12-01 (SC-37: runs inside the app lock with callbacks — onDone once the new
 ///              passcode is stored (the lock opens), onCancel back to the lock screen; no GoRouter, no
 ///              isLockedProvider; the lock's cached "a passcode is set" is updated).
 ///              Earlier 2026-11-22 (the new passcode takes a kind (Passcode options) and is stored by
@@ -216,6 +216,7 @@ class _PinResetScreenState extends ConsumerState<PinResetScreen> {
         ),
         const SizedBox(height: SnowSizes.lg),
         TextField(
+          enableIMEPersonalizedLearning: false,
           controller: _phraseController,
           onChanged: _parseWords,
           maxLines: 6,
@@ -277,6 +278,7 @@ class _PinResetScreenState extends ConsumerState<PinResetScreen> {
 
   Widget _pinField(TextEditingController controller, String hint, {String? error}) {
     return TextField(
+      enableIMEPersonalizedLearning: false,
       controller: controller,
       onChanged: (_) => setState(() {}),
       obscureText: true,

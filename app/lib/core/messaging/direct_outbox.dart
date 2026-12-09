@@ -11,7 +11,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-11-21
-/// @lastUpdated 2026-12-01 (SC-39 §2.1: a text message may carry the link preview its sender built while writing —
+/// @lastUpdated 2026-12-08 (enqueueControl(): any sealed control, e.g. a community join request). Earlier 2026-12-01 (SC-39 §2.1: a text message may carry the link preview its sender built while writing —
 ///              enqueueText drops the preview (never the message) when the message would not fit with it, keeps it
 ///              in the row's metadata and the job, and every send of the job (retries, retry()) uses that stored
 ///              preview — nothing is fetched again). Earlier 2026-12-01 (SC-40 §2.2: a message too large to seal fails at once instead of being queued; a reply
@@ -396,6 +396,33 @@ class DirectOutbox {
         'control': notice.isControl,
         'nameCert': notice.carriesNameCert,
       }),
+      createdAtMs: _nowMs,
+      attempts: const Value(0),
+      nextAttemptAtMs: const Value(0),
+    ));
+    unawaited(drain());
+  }
+
+  /// Queue the sealed control [inner] for [peer] — e.g. a community join
+  /// request (roster_join_request, design 2026-12-08 §3.5): a control job
+  /// with no message row, sent in order with the peer's messages, silent (a
+  /// sealed_control row, no push), with this account's name certificate when
+  /// [nameCert] (the peer sees who asks).
+  Future<void> enqueueControl({
+    required String peer,
+    required Map<String, Object?> inner,
+    bool nameCert = false,
+  }) async {
+    if (!IdentityBindingV1.isValidSnowId(peer)) {
+      throw ArgumentError('outbox: not an account');
+    }
+    if (inner['type'] is! String) throw ArgumentError('outbox: a control names its type');
+    await _jobs.put(DirectOutboxJobsCompanion.insert(
+      messageId: const Uuid().v4(),
+      peer: peer,
+      kind: controlKind,
+      phase: DirectOutboxPhase.send,
+      payload: jsonEncode({'inner': inner, 'control': true, 'nameCert': nameCert}),
       createdAtMs: _nowMs,
       attempts: const Value(0),
       nextAttemptAtMs: const Value(0),

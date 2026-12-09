@@ -6,7 +6,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-11-30
-/// @lastUpdated 2026-12-01 (SC-49 §3.6: the button opens the release page set at build time; Android shows the
+/// @lastUpdated 2026-12-09 (the certificate comes from the server profile — not a const any more, stage 3-1). Earlier 2026-12-01 (SC-49 §3.6: the button opens the release page set at build time; Android shows the
 ///              signing certificate SHA-256 and a warning about pages that ask to uninstall first). Earlier 2026-11-30
 ///
 /// @functions
@@ -105,10 +105,10 @@ class UpdateRequiredScreen extends StatelessWidget {
                   style: TextStyle(color: SnowColors.textSecondary, fontSize: 13, height: 1.4),
                 ),
                 const SizedBox(height: 6),
-                const SelectableText(
+                SelectableText(
                   kApkCertSha256,
                   textAlign: TextAlign.center,
-                  style: TextStyle(color: SnowColors.textPrimary, fontSize: 12, fontFamily: 'monospace'),
+                  style: const TextStyle(color: SnowColors.textPrimary, fontSize: 12, fontFamily: 'monospace'),
                 ),
               ],
               const SizedBox(height: 32),

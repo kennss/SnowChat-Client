@@ -11,7 +11,8 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-12-01
-/// @lastUpdated 2026-12-01
+/// @lastUpdated 2026-12-09 (R-02 / F-05: a remote push's data names no room — only its messageId is read; every
+///              room id is checked by chatRoutePath before it becomes a path). Earlier 2026-12-01
 ///
 /// @functions
 ///  - pushTapRoutingProvider: wires the taps of this ProviderScope
@@ -23,6 +24,9 @@
 ///    pushes: the push carries only the opaque per-row messageId, resolved
 ///    on-device through drift (MessageDao.getMessageById, fetchPending on a
 ///    cold tap). Local notifications pass their resolved room id directly.
+///  - R-02 (F-05): the room of a remote push comes only from this device
+///    (drift, the group inbox); a conversationId in the push's data is never
+///    read. Every room id, local ones included, goes through chatRoutePath.
 ///  - getInitialMessage hands a launch push out once per process (the
 ///    plugin clears it), so a new scope does not open it again.
 library;
@@ -35,6 +39,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../core/diagnostics/log_ref.dart';
 import '../features/chat/providers/conversation_list_provider.dart';
+import 'chat_route.dart';
 import 'pending_navigation.dart';
 import 'providers.dart';
 
@@ -60,7 +65,7 @@ class _PushTapRouting {
         'msg=${messageId != null}');
     _ref.read(conversationListProvider.notifier).refresh();
     if (conversationId != null && conversationId.isNotEmpty) {
-      _go('/chat/$conversationId');
+      _go(chatRoutePath(conversationId) ?? '/chat');
       return;
     }
     if (messageId == null || messageId.isEmpty) return;
@@ -78,8 +83,9 @@ class _PushTapRouting {
     final room = msg?.conversationId ??
         await _ref.read(gv2RuntimeProvider)?.conversationOfPush(messageId);
     debugPrint('[DeepLink] resolved room=${room != null} for a push');
-    if (room != null && room.isNotEmpty) {
-      _go('/chat/$room');
+    final path = chatRoutePath(room);
+    if (path != null) {
+      _go(path);
       return;
     }
     // No message row: a contact notice (pushed like a message, never stored
@@ -88,10 +94,12 @@ class _PushTapRouting {
     _go(notice ? '/friends' : '/chat');
   }
 
+  /// A remote push names its message only (an opaque per-row id); the room
+  /// is resolved on this device. Nothing else in its data is read.
   void _openFromRemote(RemoteMessage message) {
+    final messageId = message.data['messageId'];
     unawaited(openChatFromPush(
-      conversationId: message.data['conversationId'] as String?,
-      messageId: message.data['messageId'] as String?,
+      messageId: messageId is String ? messageId : null,
     ));
   }
 }

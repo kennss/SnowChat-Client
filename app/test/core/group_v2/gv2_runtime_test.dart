@@ -38,6 +38,7 @@ import 'package:snowchat/core/group_v2/gv2_keys.dart';
 import 'package:snowchat/core/group_v2/gv2_messaging.dart';
 import 'package:snowchat/core/group_v2/gv2_pairwise_crypto.dart';
 import 'package:snowchat/core/group_v2/gv2_runtime.dart';
+import 'package:snowchat/core/config/server_profile.dart';
 import 'package:snowchat/core/group_v2/gv2_trusted_keys.dart';
 import 'package:snowchat/core/storage/database.dart';
 import 'package:snowchat/core/storage/tables/gv2_tables.dart';
@@ -172,6 +173,8 @@ void main() {
       myDeviceId: () async => '11111111-1111-4111-8111-111111111111',
       memberKey: (groupId) async =>
           Gv2SigningKey.fromSeed(gv2DeriveMemberSeed(seed, groupId)),
+      listingKey: (groupId) async =>
+          Gv2SigningKey.fromSeed(gv2DeriveListingSeed(seed, groupId)),
       memberCert: (_, _) async => Uint8List(64),
       accountPublicKey: () async => accountPub,
       ack: (ids) async => acked.addAll(ids),
@@ -179,7 +182,7 @@ void main() {
       sendInvite: (_, _) async => false,
       backupApi: api,
       backupKey: () async => key,
-      trustedKeys: gv2TrustedServerKeysFor('dev')!,
+      trustedKeys: gv2TrustedServerKeysOf(ServerProfile.dev)!,
       isBlocked: (_) async => false,
       backupWriteDelay: () => Duration.zero,
       // Nothing listens here: the group server is "not reachable".

@@ -14,7 +14,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-11-13
-/// @lastUpdated 2026-11-22 (SC-18: sends carry no noPush; SealedSenderService takes trustedServerKeys). Earlier 2026-11-21 (P5.6: the own key replaced after gv2OwnKeyMaxAge; P5.6: outcomes of a message written in the outbox's transaction; P5.6: endorsements for another revision — caught up in the same flush; a server that never agrees backs off). Earlier 2026-11-21 (P5.6: a member notice sealed again acts once; resets drop sessions at most once in ten minutes). Earlier 2026-11-21 (P5.6: a removed member's message after the change notice, on a device that had not synced, is judged after the sync). Earlier 2026-11-21 (a "busy" refusal fetches no endorsements). Earlier 2026-11-20 (P5.3: a point inside a batch is covered by the signed anchor; P5.2: a far-future place claimed on every envelope, a forged message far ahead on the sender's chain)
+/// @lastUpdated 2026-12-08 (the fake sync follows no change notice — applyNotice). Earlier 2026-11-22 (SC-18: sends carry no noPush; SealedSenderService takes trustedServerKeys). Earlier 2026-11-21 (P5.6: the own key replaced after gv2OwnKeyMaxAge; P5.6: outcomes of a message written in the outbox's transaction; P5.6: endorsements for another revision — caught up in the same flush; a server that never agrees backs off). Earlier 2026-11-21 (P5.6: a member notice sealed again acts once; resets drop sessions at most once in ten minutes). Earlier 2026-11-21 (P5.6: a removed member's message after the change notice, on a device that had not synced, is judged after the sync). Earlier 2026-11-21 (a "busy" refusal fetches no endorsements). Earlier 2026-11-20 (P5.3: a point inside a batch is covered by the signed anchor; P5.2: a far-future place claimed on every envelope, a forged message far ahead on the sender's chain)
 ///
 /// @functions
 ///  - main(): the test groups below.
@@ -179,6 +179,12 @@ class _Sync implements Gv2LogSync {
   /// another one).
   Gv2TestGroup? log;
   int runs = 0;
+
+  /// This suite's devices follow the log by sync; a notice's entry is never
+  /// followed here (gv2_groups_test covers that with the real Gv2Sync).
+  @override
+  Future<Gv2SyncResult?> applyNotice(String groupId, Gv2LogEntry served) async =>
+      null;
 
   /// Invites are not this suite's (Gv2GroupActions checks them).
   @override

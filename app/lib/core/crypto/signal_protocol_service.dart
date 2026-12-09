@@ -3,7 +3,11 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-03-29
-/// @lastUpdated 2026-12-01 (isVouched() for SC-43 §2.5; SC-38 §1.3-4: signed prekeys record when the server accepted them and when a later one
+/// @lastUpdated 2026-12-09 (F-14: each retained base key remembers the prekey messages seen under it — a copy of one is
+///              dropped silently, a message its state cannot open is reported (DuplicatePreKeyMessageException.alreadySeen)).
+///              Earlier 2026-12-09 (a prekey message replayed after the ratchet moved on is still refused, and the live
+///              session is left as it was — the active-session trial restored its state only in a throw-away list).
+///              Earlier 2026-12-01 (isVouched() for SC-43 §2.5; SC-38 §1.3-4: signed prekeys record when the server accepted them and when a later one
 ///              was; retireSignedPreKeys() deletes a superseded private key 30 days on; archiveAllSessions(). §1.3-5: a session made from an incoming prekey message records the sender's base
 ///              key; a later prekey message with that base key is opened only by that state — active, archived or
 ///              retained here for 48 h from its creation, whatever evicted it (LRU, archive cap, archive TTL); what
@@ -118,13 +122,24 @@ class SignalProtocolService {
   static String _baseKeyHash(Uint8List baseKey) =>
       crypto_hash.sha256.convert(baseKey).toString();
 
-  /// Record the base key of a session just made from an incoming prekey message.
-  void _recordBaseKey(String sessionKey, DoubleRatchetSession session) {
+  /// Record the base key of a session just made from an incoming prekey message,
+  /// with the message it [opened] (F-14: a later copy of it is a plain duplicate).
+  void _recordBaseKey(String sessionKey, DoubleRatchetSession session, {required EncryptedMessage opened}) {
     final baseKey = session.remoteBaseKey;
     if (baseKey == null) return;
     final list = _retainedBaseKeys.putIfAbsent(sessionKey, () => []);
-    list.add(_RetainedBaseKey(hash: _baseKeyHash(baseKey), createdAt: clock()));
+    list.add(_RetainedBaseKey(hash: _baseKeyHash(baseKey), createdAt: clock())..remember(_messageDigest(opened)));
     _purgeExpiredBaseKeys();
+  }
+
+  /// F-14 (R-09): what names one prekey message under its base key — its ratchet key, counters and ciphertext.
+  static String _messageDigest(EncryptedMessage m) {
+    final counters = ByteData(8)
+      ..setUint32(0, m.messageNumber)
+      ..setUint32(4, m.previousChainLength);
+    return crypto_hash.sha256
+        .convert([...m.ratchetPublicKey, ...counters.buffer.asUint8List(), ...m.ciphertext])
+        .toString();
   }
 
   /// A session is leaving the active list or the archive: inside its base key's
@@ -161,6 +176,12 @@ class SignalProtocolService {
   /// Returns the plaintext, or throws [DuplicatePreKeyMessageException] —
   /// never a new session, a reset or a receipt (design §1.3-5). Null when no
   /// state was ever made from this base key (the caller goes on as usual).
+  ///
+  /// F-14 (R-09): the exception says whether this exact message was seen under
+  /// the base key before (opened, or already reported lost) — a plain copy,
+  /// dropped silently — or not: a real message the state could not open (out
+  /// of order past the skipped-key window, a state kept only as its hash), which
+  /// the caller shows as lost. Either way it is remembered, so it is shown once.
   Uint8List? _decryptWithBaseKeyState(
     String sessionKey,
     Uint8List baseKey,
@@ -173,18 +194,29 @@ class SignalProtocolService {
         .firstOrNull;
     if (entry == null) return null;
     bool same(Uint8List? k) => k != null && _baseKeyHash(k) == hash;
+    final digest = _messageDigest(encrypted);
+    if (entry.seen.contains(digest)) throw const DuplicatePreKeyMessageException(alreadySeen: true);
+    // From here the message is remembered whatever happens to it.
+    entry.remember(digest);
+    _archiveDecryptDirty = true;
 
     // Active: the state itself, with snapshot / restore on failure.
     final active = _sessions[sessionKey];
     if (active != null) {
       final i = active.indexWhere((s) => same(s.remoteBaseKey));
       if (i >= 0) {
-        final result = _trialDecrypt([active[i]], encrypted, certifiedIdentityKey);
+        // _trialDecrypt restores a failed trial inside the list it is given:
+        // the restored state goes back in place — the live list, not only a
+        // throw-away one (the ratchet moves before the AEAD check, so a
+        // replayed prekey message left the live session broken).
+        final probe = [active[i]];
+        final result = _trialDecrypt(probe, encrypted, certifiedIdentityKey);
+        active[i] = probe.single;
         if (result != null) {
           _markMostRecentlyUsed(sessionKey, active[i]);
           return result.plaintext;
         }
-        throw DuplicatePreKeyMessageException();
+        throw const DuplicatePreKeyMessageException(alreadySeen: false);
       }
     }
     // Archived.
@@ -194,14 +226,14 @@ class SignalProtocolService {
         final hex = archived[i].sessionJson['remoteBaseKey'];
         if (hex is! String || _baseKeyHash(_hexToBytes(hex)) != hash) continue;
         final session = DoubleRatchetSession.fromJson(archived[i].sessionJson);
-        if (!_sessionIsCertified(session, certifiedIdentityKey)) throw DuplicatePreKeyMessageException();
+        if (!_sessionIsCertified(session, certifiedIdentityKey)) throw const DuplicatePreKeyMessageException(alreadySeen: false);
         try {
           final plaintext = session.decrypt(encrypted);
           archived[i] = _ArchivedSessionEntry(sessionJson: session.toJson(), archivedAt: archived[i].archivedAt);
           _archiveDecryptDirty = true;
           return plaintext;
         } catch (_) {
-          throw DuplicatePreKeyMessageException();
+          throw const DuplicatePreKeyMessageException(alreadySeen: false);
         }
       }
     }
@@ -209,17 +241,17 @@ class SignalProtocolService {
     final json = entry.sessionJson;
     if (json != null) {
       final session = DoubleRatchetSession.fromJson(json);
-      if (!_sessionIsCertified(session, certifiedIdentityKey)) throw DuplicatePreKeyMessageException();
+      if (!_sessionIsCertified(session, certifiedIdentityKey)) throw const DuplicatePreKeyMessageException(alreadySeen: false);
       try {
         final plaintext = session.decrypt(encrypted);
         entry.sessionJson = session.toJson();
         _archiveDecryptDirty = true;
         return plaintext;
       } catch (_) {
-        throw DuplicatePreKeyMessageException();
+        throw const DuplicatePreKeyMessageException(alreadySeen: false);
       }
     }
-    throw DuplicatePreKeyMessageException();
+    throw const DuplicatePreKeyMessageException(alreadySeen: false);
   }
 
   /// Archive all sessions for [recipientId]:[deviceId] instead of deleting.
@@ -1398,7 +1430,7 @@ class SignalProtocolService {
       try {
         final plaintext = newSession.decrypt(parsed.encryptedMessage);
         // newSession is already last (MRU). No need to mark.
-        _recordBaseKey(sessionKey, newSession);
+        _recordBaseKey(sessionKey, newSession, opened: parsed.encryptedMessage);
         return plaintext;
       } catch (e) {
         // The newly derived session can't decrypt either — it's broken.
@@ -1975,12 +2007,31 @@ class SignalProtocolService {
 /// archive; [hashOnly] when the per-peer cap dropped the state (its prekey
 /// messages are then all duplicates until [createdAt] + retention).
 class _RetainedBaseKey {
-  _RetainedBaseKey({required this.hash, required this.createdAt, this.sessionJson, this.hashOnly = false});
+  _RetainedBaseKey({
+    required this.hash,
+    required this.createdAt,
+    this.sessionJson,
+    this.hashOnly = false,
+    List<String>? seen,
+  }) : seen = seen ?? <String>[];
+
+  /// Messages remembered per base key (F-14): a prekey message is sent until the first reply, so a burst before
+  /// it fits. Past it the oldest is forgotten — a copy of it would then be shown as lost once more.
+  static const int maxSeen = 256;
 
   final String hash;
   final DateTime createdAt;
   Map<String, dynamic>? sessionJson;
   bool hashOnly;
+
+  /// F-14: digests of the prekey messages seen under this base key (opened or reported lost), oldest first.
+  final List<String> seen;
+
+  void remember(String digest) {
+    if (seen.contains(digest)) return;
+    seen.add(digest);
+    if (seen.length > maxSeen) seen.removeAt(0);
+  }
 
   bool expired(Duration retention, DateTime now) => now.difference(createdAt) > retention;
 
@@ -1989,6 +2040,7 @@ class _RetainedBaseKey {
         'createdAt': createdAt.millisecondsSinceEpoch,
         if (sessionJson != null) 'sessionJson': sessionJson,
         if (hashOnly) 'hashOnly': true,
+        if (seen.isNotEmpty) 'seen': seen,
       };
 
   factory _RetainedBaseKey.fromJson(Map<String, dynamic> json) => _RetainedBaseKey(
@@ -1996,6 +2048,7 @@ class _RetainedBaseKey {
         createdAt: DateTime.fromMillisecondsSinceEpoch(json['createdAt'] as int),
         sessionJson: json['sessionJson'] == null ? null : Map<String, dynamic>.from(json['sessionJson'] as Map),
         hashOnly: json['hashOnly'] as bool? ?? false,
+        seen: (json['seen'] as List?)?.whereType<String>().toList(),
       );
 }
 
@@ -2070,9 +2123,15 @@ class SignalProtocolException implements Exception {
 
 /// SC-38 §1.3-5: a prekey message whose base key already made a state, which
 /// could not open it — a replay, or a copy that arrived after the ratchet moved
-/// on. Callers drop it silently: no new session, no reset, no receipt, no
-/// placeholder.
+/// on. Never a new session, a reset or a receipt.
+///
+/// F-14 (R-09): [alreadySeen] — this exact message was opened (or reported
+/// lost) under its base key before: a plain copy, dropped silently. Otherwise
+/// it is a message nobody read: the caller leaves a placeholder (once — it is
+/// remembered now).
 class DuplicatePreKeyMessageException extends SignalProtocolException {
-  const DuplicatePreKeyMessageException()
+  const DuplicatePreKeyMessageException({required this.alreadySeen})
       : super('Duplicate prekey message', code: 'DUPLICATE_PREKEY');
+
+  final bool alreadySeen;
 }

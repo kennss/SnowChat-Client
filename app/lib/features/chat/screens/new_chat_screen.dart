@@ -3,7 +3,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-03-29
-/// @lastUpdated 2026-11-22 (the list under the id field is the friends on this device (tap → their
+/// @lastUpdated 2026-12-08 (text fields ask the keyboard not to learn what is typed — enableIMEPersonalizedLearning: false, W-16). Earlier 2026-11-22 (the list under the id field is the friends on this device (tap → their
 ///              chat); a typed id of the friend list is not looked up on the server, any other is
 ///              resolved once; the chat opens through openDirectChatWith (an account this user
 ///              blocked asks to unblock first) in place of this screen; a rate-limited lookup is
@@ -215,6 +215,7 @@ class _NewChatScreenState extends ConsumerState<NewChatScreen> {
 
             // ID Input
             TextField(
+              enableIMEPersonalizedLearning: false,
               controller: _controller,
               onChanged: (value) {
                 setState(() => _error = null);

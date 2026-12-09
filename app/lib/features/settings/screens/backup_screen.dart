@@ -3,7 +3,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-03-29
-/// @lastUpdated 2026-05-11 (Removed per-screen ScreenProtector wiring — now
+/// @lastUpdated 2026-12-08 (copies go through SecureClipboard — marked sensitive, a recovery phrase cleared after 2 minutes, W-18). Earlier 2026-05-11 (Removed per-screen ScreenProtector wiring — now
 ///              applied app-wide in main.dart. Earlier 2026-04-26 header +
 ///              inline English translation.)
 ///
@@ -11,10 +11,10 @@
 ///  - BackupScreen: ConsumerStatefulWidget that shows the recovery phrase from settings
 
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import '../../../app/providers.dart';
+import '../../../core/privacy/secure_clipboard.dart';
 import '../../../shared/constants/colors.dart';
 import '../../../shared/constants/sizes.dart';
 import '../../../features/onboarding/widgets/phrase_grid.dart';
@@ -179,15 +179,24 @@ class _BackupScreenState extends ConsumerState<BackupScreen> {
                                 SizedBox(
                                   width: double.infinity,
                                   child: OutlinedButton.icon(
-                                    onPressed: () {
+                                    onPressed: () async {
                                       final phrase = _mnemonic!.join(' ');
-                                      Clipboard.setData(
-                                          ClipboardData(text: phrase));
+                                      final copied = await SecureClipboard.copy(
+                                        phrase,
+                                        sensitive: true,
+                                        lifetime: SecureClipboard
+                                            .recoveryPhraseLifetime,
+                                      );
+                                      if (!context.mounted) return;
                                       ScaffoldMessenger.of(context).showSnackBar(
-                                        const SnackBar(
-                                          content: Text(
-                                              'Recovery phrase copied to clipboard'),
-                                          duration: Duration(seconds: 2),
+                                        SnackBar(
+                                          content: Text(copied
+                                              ? 'Recovery phrase copied — it is '
+                                                  'cleared from the clipboard in '
+                                                  '2 minutes'
+                                              : 'Could not copy the recovery '
+                                                  'phrase'),
+                                          duration: const Duration(seconds: 3),
                                         ),
                                       );
                                     },

@@ -20,7 +20,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-11-13
-/// @lastUpdated 2026-12-01 (privacy switches on — SC-44 §3.1 gates receipts). Earlier 2026-11-29 (A-14: decrypt takes the sealed certificate's identity key — certifiedIdentityKey). Earlier 2026-11-22 (the answer mark, wasContactNotice, the read receipt's room). Earlier
+/// @lastUpdated 2026-12-08 (a community join request is kept before its ack — onJoinRequest; one whose link is no link is consumed). Earlier 2026-12-01 (privacy switches on — SC-44 §3.1 gates receipts). Earlier 2026-11-29 (A-14: decrypt takes the sealed certificate's identity key — certifiedIdentityKey). Earlier 2026-11-22 (the answer mark, wasContactNotice, the read receipt's room). Earlier
 ///              2026-11-22 (sealed only; contact notices, unknown types and name certificates). Earlier
 ///              2026-11-21 (X1: what a blocked account sent is acknowledged and dropped, never retried). Earlier 2026-11-21 (a fetch asked for during one is not skipped). Earlier 2026-11-21 (a v2 invite is kept, with its message id, before it is acknowledged). Earlier 2026-11-20 (v1 groups removed: no Sender Key / name key cases; the room of a 1:1
 ///              message and the retry response are checked on a real in-memory database)
@@ -39,6 +39,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:snowchat/core/blocking/block_list.dart' show BlockedSenderException;
 import 'package:snowchat/core/crypto/encrypted_message_handler.dart';
 import 'package:snowchat/core/crypto/signal_session_manager.dart';
+import 'package:snowchat/core/group_v2/gv2_keys.dart';
+import 'package:snowchat/core/group_v2/gv2_roster_link.dart';
 import 'package:snowchat/core/messaging/message_queue.dart';
 import 'package:snowchat/core/network/api_client.dart';
 import 'package:snowchat/core/network/api_endpoints.dart';
@@ -425,6 +427,63 @@ void main() {
       await queue.waitForIdle();
       queue.flushAcks();
       expect(socket.acked.toSet(), {'c2'});
+    });
+  });
+
+  group('community join requests (design 2026-12-08 §3.5)', () {
+    final link = gv2CreateRosterLink(
+      header: Gv2RosterLinkHeader(
+        linkId: Uint8List(12)..[0] = 3,
+        expiresAtMs: 1800000000000,
+        mode: Gv2LinkMode.approval,
+        adminAccountIds: [Uint8List(16)..[0] = 1],
+      ),
+      groupId: Uint8List(32),
+      linkKey: Uint8List(32),
+      linkEpoch: 1,
+      signer: Gv2SigningKey.fromSeed(Uint8List(32)..[0] = 2),
+    );
+    Message request(Object? text) => Message(
+          id: 'j1',
+          conversationId: _peer,
+          senderSnowchatId: _peer,
+          plaintext: '',
+          timestamp: DateTime.fromMillisecondsSinceEpoch(0),
+          type: MessageType.system,
+          status: MessageStatus.delivered,
+          metadata: {'_isRosterJoinRequest': true, 'link': ?text},
+        );
+
+    test('kept before the ack, with the authenticated sender as the '
+        'requester', () async {
+      handler.sealed = request(gv2RosterLinkText(link));
+      final kept = <(String, Uint8List, String)>[];
+      var ackedWhenKept = <String>{};
+      queue.onJoinRequest = (sender, bytes, id) async {
+        ackedWhenKept = socket.acked.toSet();
+        kept.add((sender, bytes, id));
+      };
+      queue.enqueue({'id': 'j1', 'type': 'sealed_control', 'sealedContent': 'AAAA'});
+      await queue.waitForIdle();
+      queue.flushAcks();
+      expect(kept.single.$1, _peer);
+      expect(kept.single.$2, link);
+      expect(kept.single.$3, 'j1');
+      expect(ackedWhenKept, isEmpty);
+      expect(socket.acked.toSet(), {'j1'});
+    });
+
+    test('a link that is not one is consumed and not kept', () async {
+      for (final text in ['not-a-link', null]) {
+        handler.sealed = request(text);
+        final kept = <String>[];
+        queue.onJoinRequest = (sender, _, _) async => kept.add(sender);
+        queue.enqueue({'id': 'j2', 'type': 'sealed_control', 'sealedContent': 'AAAA'});
+        await queue.waitForIdle();
+        queue.flushAcks();
+        expect(kept, isEmpty, reason: '$text');
+        expect(socket.acked, contains('j2'));
+      }
     });
   });
 

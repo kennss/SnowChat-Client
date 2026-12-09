@@ -9,7 +9,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-11-13
-/// @lastUpdated 2026-11-21 (forgetGone(); P5.6: pruneOld() — log points and key records that only grew; a group no longer this account's sheds its keys, key records, endorsements and old points; setMyKeyRevision records when the own key was made; saveBackupState: writeDueAtMs — the delayed backup write). Earlier 2026-11-20 (liftFreeze(); markChangeSent() / clearChangeSent(); markSynced() settles a change sent before the sync started)
+/// @lastUpdated 2026-12-09 (Gv2MemberCheckResult.orgProof — §6.4). Earlier 2026-12-09 (markMoved() / setMovingTo() / startingOver(): "start over", §6.6; watchInviterChecks(): for each waiting invite whose inviter this device has checked, the name it joined the group with when confirmed — the invite list waits for the check and shows the name instead of a short snowId). Earlier 2026-12-08 (advance() records the accounts a REMOVE took out — removedByRemove, gv2_removed_accounts; gv2KindOfRow(): a row's group kind; change notice v2: advance() keeps the entry of the new head — headEntry — and replaceEndorsements() the response the endorsements came from; title format v2: the row keeps the last VALID title — title and validTitlePayload change only when a new title opens, decodes and names the group kind of the master key, and stay through dropState and a new invite; member checks record the join name). Earlier 2026-11-21 (forgetGone(); P5.6: pruneOld() — log points and key records that only grew; a group no longer this account's sheds its keys, key records, endorsements and old points; setMyKeyRevision records when the own key was made; saveBackupState: writeDueAtMs — the delayed backup write). Earlier 2026-11-20 (liftFreeze(); markChangeSent() / clearChangeSent(); markSynced() settles a change sent before the sync started)
 ///
 /// @functions
 ///  - Gv2Store.group() / groups() / watchGroups() / watchGroup(): group rows
@@ -26,6 +26,10 @@
 ///  - Gv2Store.memberRows() / pendingInvites() / membersToCheck() /
 ///    confirmedMembers() / member() / memberBySnowId() / myRole() /
 ///    watchMemberRows() / watchPendingInvites(): member and invite rows
+///  - Gv2Store.markMoved(): a group was started over (its moved notice)
+///  - Gv2Store.setMovingTo() / startingOver(): the groups this account is starting over
+///  - Gv2Store.watchInviterChecks(): groupId → the confirmed join name (or
+///    null) of the inviter, for invites whose inviter has been checked
 ///  - Gv2Store.saveMemberChecks(): record who stands behind which member
 ///  - Gv2Store.savePendingAccounts(): record whom the pending invites are for
 ///  - Gv2Store.forgetGone(): erase a group that is no longer this account's
@@ -83,7 +87,7 @@ import '../storage/database.dart';
 import '../storage/tables/gv2_tables.dart';
 import 'gv2_codec.dart';
 import 'gv2_keys.dart';
-import 'gv2_payloads.dart';
+import 'gv2_payloads_v2.dart';
 
 part 'gv2_store.g.dart';
 
@@ -114,6 +118,18 @@ class Gv2LogPoint {
 }
 
 /// What this device worked out about one member (see gv2_member_check.dart).
+/// The member ciphertexts (lowercase hex) a REMOVE in [entries] takes out
+/// (for Gv2Store.advance's removedByRemove).
+Set<String> gv2RemovedBy(Iterable<Gv2Entry> entries) => {
+      for (final e in entries)
+        for (final a in e.actions)
+          if (a is Gv2Remove) gv2Hex(a.target),
+    };
+
+/// The kind of the group [row] holds, fixed by its master key (gv2GroupKindOf).
+Gv2GroupKind gv2KindOfRow(Gv2GroupRow row) =>
+    gv2GroupKindOf(row.masterKey, gv2Unhex(row.groupId));
+
 class Gv2MemberCheckResult {
   /// Member ciphertext, lowercase hex.
   final String ciphertext;
@@ -131,6 +147,12 @@ class Gv2MemberCheckResult {
   final Uint8List? accountPublicKey;
   final int? certIssuedAtMs;
 
+  /// The member's name when it joined (gv2JoinNameOf); only with [Gv2MemberCheckState.confirmed].
+  final String? joinName;
+
+  /// The organisation proof in the member's payload (§6.4); only with [Gv2MemberCheckState.confirmed].
+  final Uint8List? orgProof;
+
   const Gv2MemberCheckResult({
     required this.ciphertext,
     required this.joinedRevision,
@@ -138,6 +160,8 @@ class Gv2MemberCheckResult {
     this.snowId,
     this.accountPublicKey,
     this.certIssuedAtMs,
+    this.joinName,
+    this.orgProof,
   });
 }
 
@@ -168,6 +192,7 @@ Uint8List _exact(Uint8List bytes, int length, String what) {
   Gv2KeyDeliveries,
   Gv2OutboxRows,
   Gv2BackupStates,
+  Gv2RemovedAccounts,
 ])
 class Gv2Store extends DatabaseAccessor<SnowDatabase> with _$Gv2StoreMixin {
   Gv2Store(super.db);
@@ -226,7 +251,8 @@ class Gv2Store extends DatabaseAccessor<SnowDatabase> with _$Gv2StoreMixin {
         stateLoaded: true,
         deleted: Value(state.deleted),
         titlePayload: state.titlePayload,
-        title: Value(_titleOf(masterKey, state)),
+        title: _validTitle(masterKey, state).name,
+        validTitlePayload: _validTitle(masterKey, state).payload,
         lastSyncAtMs: Value(nowMs),
       ));
       await _writeAllRows(groupId, state);
@@ -267,7 +293,8 @@ class Gv2Store extends DatabaseAccessor<SnowDatabase> with _$Gv2StoreMixin {
         stateLoaded: true,
         deleted: Value(state.deleted),
         titlePayload: state.titlePayload,
-        title: Value(_titleOf(masterKey, state)),
+        title: _validTitle(masterKey, state).name,
+        validTitlePayload: _validTitle(masterKey, state).payload,
       ));
       await _writeAllRows(groupId, state);
     });
@@ -413,7 +440,7 @@ class Gv2Store extends DatabaseAccessor<SnowDatabase> with _$Gv2StoreMixin {
           headSig: const Value(null),
           stateLoaded: const Value(false),
           titlePayload: Value(Uint8List(0)),
-          title: const Value(null),
+          // title / validTitlePayload: the last valid title stays (same master key).
           inviteSeed: Value(inviteSeed),
           invitedBySnowId: Value(invitedBySnowId),
           myKeyRevision: const Value(null),
@@ -459,7 +486,8 @@ class Gv2Store extends DatabaseAccessor<SnowDatabase> with _$Gv2StoreMixin {
           stateLoaded: const Value(true),
           deleted: Value(state.deleted),
           titlePayload: Value(state.titlePayload),
-          title: Value(_titleOf(row.masterKey, state)),
+          title: _validTitle(row.masterKey, state).name,
+          validTitlePayload: _validTitle(row.masterKey, state).payload,
           headSig: headSig == null ? const Value.absent() : Value(headSig),
         ),
       );
@@ -484,6 +512,8 @@ class Gv2Store extends DatabaseAccessor<SnowDatabase> with _$Gv2StoreMixin {
     int? removalRevision,
     int? syncedAtMs,
     List<Gv2LogPoint> points = const [],
+    Uint8List? headEntry,
+    Set<String> removedByRemove = const {},
   }) {
     final groupId = gv2Hex(from.groupId);
     _exact(headSig, gv2SignatureLen, 'headSig');
@@ -506,6 +536,20 @@ class Gv2Store extends DatabaseAccessor<SnowDatabase> with _$Gv2StoreMixin {
     }
     return transaction(() async {
       final row = await _require(groupId);
+      // The accounts a REMOVE in this advance took out, as this device knew
+      // them: a request link of the group does not invite them at once again
+      // (design 2026-12-08 §3.5). Read before their member rows go.
+      for (final ciphertext in removedByRemove) {
+        final gone = await (select(gv2Members)
+              ..where((m) => m.groupId.equals(groupId) & m.ciphertext.equals(ciphertext)))
+            .getSingleOrNull();
+        final snowId = gone?.snowId;
+        if (snowId == null) continue;
+        await into(gv2RemovedAccounts).insert(
+          Gv2RemovedAccountsCompanion.insert(groupId: groupId, snowId: snowId),
+          mode: InsertMode.insertOrIgnore,
+        );
+      }
       if (!row.stateLoaded) {
         throw const Gv2StoreConflict('state not loaded');
       }
@@ -573,11 +617,15 @@ class Gv2Store extends DatabaseAccessor<SnowDatabase> with _$Gv2StoreMixin {
           chain: Value(to.chain),
           stateHash: Value(gv2StateHash(to)),
           headSig: Value(headSig),
+          headEntry: Value(headEntry),
           deleted: Value(to.deleted),
           titlePayload:
               titleChanged ? Value(to.titlePayload) : const Value.absent(),
           title: titleChanged
-              ? Value(_titleOf(row.masterKey, to))
+              ? _validTitle(row.masterKey, to).name
+              : const Value.absent(),
+          validTitlePayload: titleChanged
+              ? _validTitle(row.masterKey, to).payload
               : const Value.absent(),
           membership: Value(standing),
           inviteSeed: standing == Gv2Membership.invited
@@ -688,7 +736,7 @@ class Gv2Store extends DatabaseAccessor<SnowDatabase> with _$Gv2StoreMixin {
         Gv2GroupsCompanion(
           stateLoaded: const Value(false),
           titlePayload: Value(Uint8List(0)),
-          title: const Value(null),
+          // title / validTitlePayload: the last valid title stays until the state is back.
         ),
       );
     });
@@ -718,6 +766,51 @@ class Gv2Store extends DatabaseAccessor<SnowDatabase> with _$Gv2StoreMixin {
             ..where((m) => m.groupId.equals(groupId))
             ..orderBy([(m) => OrderingTerm.asc(m.ciphertext)]))
           .watch();
+
+  /// For each group this account is invited to (waiting for its answer)
+  /// whose inviter's member row this device has checked (gv2CheckMember —
+  /// any outcome): the name the inviter joined the group with when it was
+  /// confirmed (its name certificate), else null. A group whose inviter is
+  /// not checked yet is left out. As the rows change.
+  Stream<Map<String, String?>> watchInviterChecks() {
+    final query = select(gv2Groups).join([
+      innerJoin(
+        gv2Members,
+        gv2Members.groupId.equalsExp(gv2Groups.groupId) &
+            gv2Members.snowId.equalsExp(gv2Groups.invitedBySnowId),
+      ),
+    ])
+      ..where(gv2Groups.membership.equalsValue(Gv2Membership.invited) &
+          gv2Members.checkState
+              .equalsValue(Gv2MemberCheckState.unchecked)
+              .not());
+    return query.watch().map((rows) => {
+          for (final r in rows)
+            r.readTable(gv2Groups).groupId:
+                r.readTable(gv2Members).checkState == Gv2MemberCheckState.confirmed
+                    ? r.readTable(gv2Members).joinName
+                    : null,
+        });
+  }
+
+  /// Record that [snowId] — a confirmed member, or this account — started
+  /// [groupId] over (its moved notice, design 2026-12-08 §6.6): nothing is
+  /// written there any more. A later notice names its own sender.
+  Future<void> markMoved(String groupId, String snowId) async {
+    await (update(gv2Groups)..where((g) => g.groupId.equals(groupId)))
+        .write(Gv2GroupsCompanion(movedBySnowId: Value(snowId)));
+  }
+
+  /// Record that this account is starting [groupId] over into [to] (null:
+  /// done or given up) — design 2026-12-08 §6.6.
+  Future<void> setMovingTo(String groupId, String? to) async {
+    await (update(gv2Groups)..where((g) => g.groupId.equals(groupId)))
+        .write(Gv2GroupsCompanion(movingTo: Value(to)));
+  }
+
+  /// The groups this account is starting over (moving_to set).
+  Future<List<Gv2GroupRow>> startingOver() =>
+      (select(gv2Groups)..where((g) => g.movingTo.isNotNull())).get();
 
   /// [pendingInvites] as they change.
   Stream<List<Gv2PendingRow>> watchPendingInvites(String groupId) =>
@@ -799,6 +892,7 @@ class Gv2Store extends DatabaseAccessor<SnowDatabase> with _$Gv2StoreMixin {
           snowId: Value(r.snowId),
           accountPublicKey: Value(confirmed ? r.accountPublicKey : null),
           certIssuedAtMs: Value(confirmed ? r.certIssuedAtMs : null),
+          joinName: Value(confirmed ? r.joinName : null),
         ));
       }
       return applied;
@@ -1143,11 +1237,14 @@ class Gv2Store extends DatabaseAccessor<SnowDatabase> with _$Gv2StoreMixin {
   /// (ciphertext hex → 33 bytes), which were verified against the members at
   /// [revision]. Throws [Gv2StoreConflict] when the group has moved to
   /// another revision meanwhile, or when the set is not exactly its members.
+  /// [response] is the server's response they came from, kept for this
+  /// device's change notices (design 2026-12-08 §3.11).
   Future<void> replaceEndorsements({
     required String groupId,
     required int revision,
     required int expiration,
     required Map<String, Uint8List> byCiphertext,
+    Uint8List? response,
   }) {
     return transaction(() async {
       final row = await _require(groupId);
@@ -1171,6 +1268,13 @@ class Gv2Store extends DatabaseAccessor<SnowDatabase> with _$Gv2StoreMixin {
             ),
         ]);
       });
+      await _updateGroup(
+        groupId,
+        Gv2GroupsCompanion(
+          endorsementsResponse: Value(response),
+          endorsementsRevision: Value(response == null ? null : revision),
+        ),
+      );
     });
   }
 
@@ -1265,13 +1369,18 @@ class Gv2Store extends DatabaseAccessor<SnowDatabase> with _$Gv2StoreMixin {
         revision: invite.revision,
       );
 
-  /// The group name inside the state's title payload, or null when it does
-  /// not open with the key derived from [masterKey].
-  String? _titleOf(Uint8List masterKey, Gv2GroupState state) =>
-      gv2OpenTitlePayload(
-        gv2DeriveStateKey(masterKey, state.groupId),
-        state.titlePayload,
-      )?.name;
+  /// The title columns for [state]: its name and sealed payload when the title is valid for the
+  /// group (gv2OpenValidTitle — opens, decodes, names the kind the master key fixes); absent
+  /// otherwise, so the last valid title this device accepted stays (design
+  /// 2026-12-08-enterprise-admin-hidden-communities §3.2).
+  ({Value<String?> name, Value<Uint8List?> payload}) _validTitle(
+    Uint8List masterKey,
+    Gv2GroupState state,
+  ) {
+    final title = gv2OpenValidTitle(masterKey, state.groupId, state.titlePayload);
+    if (title == null) return (name: const Value.absent(), payload: const Value.absent());
+    return (name: Value(title.name), payload: Value(state.titlePayload));
+  }
 
   /// Throws StateError unless [membership] agrees with where [myCiphertext]
   /// stands in [state].

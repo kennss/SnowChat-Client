@@ -3,7 +3,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-03-29
-/// @lastUpdated 2026-12-01 (SC-44 §3.1: read receipts, typing indicators and link previews are persisted and read with
+/// @lastUpdated 2026-12-08 (a notification nobody chose a level for shows the name only — with or without an app passcode, W-18). Earlier 2026-12-01 (SC-44 §3.1: read receipts, typing indicators and link previews are persisted and read with
 ///              *ForUse() — off while unreadable; the "Push Notifications" switch is gone (D2: the OS setting)).
 ///              Earlier 2026-12-01 (callRequirePinForCall(): the stored "Require PIN for calls", waited for —
 ///              a call can cold-start the app before the startup load; unreadable = PIN required,
@@ -42,7 +42,6 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../app/providers.dart';
 import '../../core/notifications/notification_content.dart';
-import '../../core/security/passcode.dart';
 import '../../core/storage/secure_storage.dart';
 import '../ai/service/supported_languages.dart';
 
@@ -333,15 +332,12 @@ class SettingsNotifier extends StateNotifier<SettingsState> {
   }
 
   /// The level a notification is worded at now: the stored choice, else the
-  /// default for this device (name only with an app passcode). Read from
+  /// default (name only). Read from
   /// storage each time — the choice may have changed, and a notification can
   /// be shown before this notifier loaded. Throws when storage cannot be read;
   /// NotificationService then shows nothing that names anyone.
   Future<NotificationContent> notificationContentForDisplay() async =>
-      await _storage.getNotificationContent() ??
-      defaultNotificationContent(
-        hasPasscode: await PasscodeStore(_storage).has(),
-      );
+      await _storage.getNotificationContent() ?? defaultNotificationContent;
 
   Future<void> _loadNotificationContent() async {
     final NotificationContent level;

@@ -5380,6 +5380,17 @@ class $Gv2GroupsTable extends Gv2Groups
     type: DriftSqlType.blob,
     requiredDuringInsert: false,
   );
+  static const VerificationMeta _headEntryMeta = const VerificationMeta(
+    'headEntry',
+  );
+  @override
+  late final GeneratedColumn<Uint8List> headEntry = GeneratedColumn<Uint8List>(
+    'head_entry',
+    aliasedName,
+    true,
+    type: DriftSqlType.blob,
+    requiredDuringInsert: false,
+  );
   static const VerificationMeta _stateLoadedMeta = const VerificationMeta(
     'stateLoaded',
   );
@@ -5421,6 +5432,27 @@ class $Gv2GroupsTable extends Gv2Groups
         type: DriftSqlType.blob,
         requiredDuringInsert: true,
       );
+  static const VerificationMeta _endorsementsResponseMeta =
+      const VerificationMeta('endorsementsResponse');
+  @override
+  late final GeneratedColumn<Uint8List> endorsementsResponse =
+      GeneratedColumn<Uint8List>(
+        'endorsements_response',
+        aliasedName,
+        true,
+        type: DriftSqlType.blob,
+        requiredDuringInsert: false,
+      );
+  static const VerificationMeta _endorsementsRevisionMeta =
+      const VerificationMeta('endorsementsRevision');
+  @override
+  late final GeneratedColumn<int> endorsementsRevision = GeneratedColumn<int>(
+    'endorsements_revision',
+    aliasedName,
+    true,
+    type: DriftSqlType.int,
+    requiredDuringInsert: false,
+  );
   static const VerificationMeta _titleMeta = const VerificationMeta('title');
   @override
   late final GeneratedColumn<String> title = GeneratedColumn<String>(
@@ -5430,6 +5462,18 @@ class $Gv2GroupsTable extends Gv2Groups
     type: DriftSqlType.string,
     requiredDuringInsert: false,
   );
+  static const VerificationMeta _validTitlePayloadMeta = const VerificationMeta(
+    'validTitlePayload',
+  );
+  @override
+  late final GeneratedColumn<Uint8List> validTitlePayload =
+      GeneratedColumn<Uint8List>(
+        'valid_title_payload',
+        aliasedName,
+        true,
+        type: DriftSqlType.blob,
+        requiredDuringInsert: false,
+      );
   static const VerificationMeta _inviteSeedMeta = const VerificationMeta(
     'inviteSeed',
   );
@@ -5447,6 +5491,28 @@ class $Gv2GroupsTable extends Gv2Groups
   @override
   late final GeneratedColumn<String> invitedBySnowId = GeneratedColumn<String>(
     'invited_by_snow_id',
+    aliasedName,
+    true,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _movedBySnowIdMeta = const VerificationMeta(
+    'movedBySnowId',
+  );
+  @override
+  late final GeneratedColumn<String> movedBySnowId = GeneratedColumn<String>(
+    'moved_by_snow_id',
+    aliasedName,
+    true,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _movingToMeta = const VerificationMeta(
+    'movingTo',
+  );
+  @override
+  late final GeneratedColumn<String> movingTo = GeneratedColumn<String>(
+    'moving_to',
     aliasedName,
     true,
     type: DriftSqlType.string,
@@ -5535,12 +5601,18 @@ class $Gv2GroupsTable extends Gv2Groups
     chain,
     stateHash,
     headSig,
+    headEntry,
     stateLoaded,
     deleted,
     titlePayload,
+    endorsementsResponse,
+    endorsementsRevision,
     title,
+    validTitlePayload,
     inviteSeed,
     invitedBySnowId,
+    movedBySnowId,
+    movingTo,
     myKeyRevision,
     myKeyAtMs,
     lastRemovalRevision,
@@ -5637,6 +5709,12 @@ class $Gv2GroupsTable extends Gv2Groups
         headSig.isAcceptableOrUnknown(data['head_sig']!, _headSigMeta),
       );
     }
+    if (data.containsKey('head_entry')) {
+      context.handle(
+        _headEntryMeta,
+        headEntry.isAcceptableOrUnknown(data['head_entry']!, _headEntryMeta),
+      );
+    }
     if (data.containsKey('state_loaded')) {
       context.handle(
         _stateLoadedMeta,
@@ -5665,10 +5743,37 @@ class $Gv2GroupsTable extends Gv2Groups
     } else if (isInserting) {
       context.missing(_titlePayloadMeta);
     }
+    if (data.containsKey('endorsements_response')) {
+      context.handle(
+        _endorsementsResponseMeta,
+        endorsementsResponse.isAcceptableOrUnknown(
+          data['endorsements_response']!,
+          _endorsementsResponseMeta,
+        ),
+      );
+    }
+    if (data.containsKey('endorsements_revision')) {
+      context.handle(
+        _endorsementsRevisionMeta,
+        endorsementsRevision.isAcceptableOrUnknown(
+          data['endorsements_revision']!,
+          _endorsementsRevisionMeta,
+        ),
+      );
+    }
     if (data.containsKey('title')) {
       context.handle(
         _titleMeta,
         title.isAcceptableOrUnknown(data['title']!, _titleMeta),
+      );
+    }
+    if (data.containsKey('valid_title_payload')) {
+      context.handle(
+        _validTitlePayloadMeta,
+        validTitlePayload.isAcceptableOrUnknown(
+          data['valid_title_payload']!,
+          _validTitlePayloadMeta,
+        ),
       );
     }
     if (data.containsKey('invite_seed')) {
@@ -5684,6 +5789,21 @@ class $Gv2GroupsTable extends Gv2Groups
           data['invited_by_snow_id']!,
           _invitedBySnowIdMeta,
         ),
+      );
+    }
+    if (data.containsKey('moved_by_snow_id')) {
+      context.handle(
+        _movedBySnowIdMeta,
+        movedBySnowId.isAcceptableOrUnknown(
+          data['moved_by_snow_id']!,
+          _movedBySnowIdMeta,
+        ),
+      );
+    }
+    if (data.containsKey('moving_to')) {
+      context.handle(
+        _movingToMeta,
+        movingTo.isAcceptableOrUnknown(data['moving_to']!, _movingToMeta),
       );
     }
     if (data.containsKey('my_key_revision')) {
@@ -5794,6 +5914,10 @@ class $Gv2GroupsTable extends Gv2Groups
         DriftSqlType.blob,
         data['${effectivePrefix}head_sig'],
       ),
+      headEntry: attachedDatabase.typeMapping.read(
+        DriftSqlType.blob,
+        data['${effectivePrefix}head_entry'],
+      ),
       stateLoaded: attachedDatabase.typeMapping.read(
         DriftSqlType.bool,
         data['${effectivePrefix}state_loaded'],
@@ -5806,9 +5930,21 @@ class $Gv2GroupsTable extends Gv2Groups
         DriftSqlType.blob,
         data['${effectivePrefix}title_payload'],
       )!,
+      endorsementsResponse: attachedDatabase.typeMapping.read(
+        DriftSqlType.blob,
+        data['${effectivePrefix}endorsements_response'],
+      ),
+      endorsementsRevision: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}endorsements_revision'],
+      ),
       title: attachedDatabase.typeMapping.read(
         DriftSqlType.string,
         data['${effectivePrefix}title'],
+      ),
+      validTitlePayload: attachedDatabase.typeMapping.read(
+        DriftSqlType.blob,
+        data['${effectivePrefix}valid_title_payload'],
       ),
       inviteSeed: attachedDatabase.typeMapping.read(
         DriftSqlType.blob,
@@ -5817,6 +5953,14 @@ class $Gv2GroupsTable extends Gv2Groups
       invitedBySnowId: attachedDatabase.typeMapping.read(
         DriftSqlType.string,
         data['${effectivePrefix}invited_by_snow_id'],
+      ),
+      movedBySnowId: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}moved_by_snow_id'],
+      ),
+      movingTo: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}moving_to'],
       ),
       myKeyRevision: attachedDatabase.typeMapping.read(
         DriftSqlType.int,
@@ -5889,6 +6033,13 @@ class Gv2GroupRow extends DataClass implements Insertable<Gv2GroupRow> {
   /// fetched yet.
   final Uint8List? headSig;
 
+  /// The encoded entry that made [revision], when this device has it (its own
+  /// change, or a log page / change notice it followed); null after a jump
+  /// by snapshot. A change notice of this device carries it with [headSig]
+  /// (design 2026-12-08-enterprise-admin-hidden-communities §3.11; schema
+  /// v21). Read only when it decodes to [revision].
+  final Uint8List? headEntry;
+
   /// False while the member and pending rows do not yet hold the state that
   /// [stateHash] commits to (a fresh invite, a restore, or a repair).
   final bool stateLoaded;
@@ -5900,14 +6051,40 @@ class Gv2GroupRow extends DataClass implements Insertable<Gv2GroupRow> {
   /// until the state is loaded.
   final Uint8List titlePayload;
 
-  /// Group name decoded from [titlePayload]; null when it does not open.
+  /// The server's endorsement response as received for the members at
+  /// [endorsementsRevision] — carried in this device's change notices so the
+  /// other members need not ask the server (schema v21). The endorsements
+  /// themselves are in Gv2Endorsements.
+  final Uint8List? endorsementsResponse;
+  final int? endorsementsRevision;
+
+  /// Group name of the last VALID title this device accepted (design 2026-12-08-enterprise-admin-hidden-
+  /// communities §3.2): kept when a later title does not open or names another group kind. Null until a
+  /// valid title was seen.
   final String? title;
+
+  /// The sealed title payload [title] was read from — the "valid title" a rename merges into (schema v21).
+  /// Null until a valid title was seen.
+  final Uint8List? validTitlePayload;
 
   /// One-time invite private seed (32 bytes) while [membership] is invited.
   final Uint8List? inviteSeed;
 
   /// snowId of whoever sent the 1:1 invite.
   final String? invitedBySnowId;
+
+  /// The confirmed member whose "moved" notice this device took last (design
+  /// 2026-12-08 §6.6, appendix A.9): that member started the group over —
+  /// nothing is written here any more, and a waiting invite of the same
+  /// sender and kind is the group it moved to. Null otherwise. Never cleared:
+  /// the way out is leaving.
+  final String? movedBySnowId;
+
+  /// This account started the group over into the group with this id
+  /// (design 2026-12-08 §6.6): once the server has that group, its picture
+  /// is copied and the moved notice goes into this group
+  /// (Gv2GroupActions.finishStartOvers); then this is cleared. Null otherwise.
+  final String? movingTo;
 
   /// Revision at which this device's current Sender Key was made; null when
   /// it has none. A removal after this revision forces a new key before the
@@ -5957,12 +6134,18 @@ class Gv2GroupRow extends DataClass implements Insertable<Gv2GroupRow> {
     required this.chain,
     required this.stateHash,
     this.headSig,
+    this.headEntry,
     required this.stateLoaded,
     required this.deleted,
     required this.titlePayload,
+    this.endorsementsResponse,
+    this.endorsementsRevision,
     this.title,
+    this.validTitlePayload,
     this.inviteSeed,
     this.invitedBySnowId,
+    this.movedBySnowId,
+    this.movingTo,
     this.myKeyRevision,
     this.myKeyAtMs,
     this.lastRemovalRevision,
@@ -5996,17 +6179,35 @@ class Gv2GroupRow extends DataClass implements Insertable<Gv2GroupRow> {
     if (!nullToAbsent || headSig != null) {
       map['head_sig'] = Variable<Uint8List>(headSig);
     }
+    if (!nullToAbsent || headEntry != null) {
+      map['head_entry'] = Variable<Uint8List>(headEntry);
+    }
     map['state_loaded'] = Variable<bool>(stateLoaded);
     map['deleted'] = Variable<bool>(deleted);
     map['title_payload'] = Variable<Uint8List>(titlePayload);
+    if (!nullToAbsent || endorsementsResponse != null) {
+      map['endorsements_response'] = Variable<Uint8List>(endorsementsResponse);
+    }
+    if (!nullToAbsent || endorsementsRevision != null) {
+      map['endorsements_revision'] = Variable<int>(endorsementsRevision);
+    }
     if (!nullToAbsent || title != null) {
       map['title'] = Variable<String>(title);
+    }
+    if (!nullToAbsent || validTitlePayload != null) {
+      map['valid_title_payload'] = Variable<Uint8List>(validTitlePayload);
     }
     if (!nullToAbsent || inviteSeed != null) {
       map['invite_seed'] = Variable<Uint8List>(inviteSeed);
     }
     if (!nullToAbsent || invitedBySnowId != null) {
       map['invited_by_snow_id'] = Variable<String>(invitedBySnowId);
+    }
+    if (!nullToAbsent || movedBySnowId != null) {
+      map['moved_by_snow_id'] = Variable<String>(movedBySnowId);
+    }
+    if (!nullToAbsent || movingTo != null) {
+      map['moving_to'] = Variable<String>(movingTo);
     }
     if (!nullToAbsent || myKeyRevision != null) {
       map['my_key_revision'] = Variable<int>(myKeyRevision);
@@ -6042,18 +6243,36 @@ class Gv2GroupRow extends DataClass implements Insertable<Gv2GroupRow> {
       headSig: headSig == null && nullToAbsent
           ? const Value.absent()
           : Value(headSig),
+      headEntry: headEntry == null && nullToAbsent
+          ? const Value.absent()
+          : Value(headEntry),
       stateLoaded: Value(stateLoaded),
       deleted: Value(deleted),
       titlePayload: Value(titlePayload),
+      endorsementsResponse: endorsementsResponse == null && nullToAbsent
+          ? const Value.absent()
+          : Value(endorsementsResponse),
+      endorsementsRevision: endorsementsRevision == null && nullToAbsent
+          ? const Value.absent()
+          : Value(endorsementsRevision),
       title: title == null && nullToAbsent
           ? const Value.absent()
           : Value(title),
+      validTitlePayload: validTitlePayload == null && nullToAbsent
+          ? const Value.absent()
+          : Value(validTitlePayload),
       inviteSeed: inviteSeed == null && nullToAbsent
           ? const Value.absent()
           : Value(inviteSeed),
       invitedBySnowId: invitedBySnowId == null && nullToAbsent
           ? const Value.absent()
           : Value(invitedBySnowId),
+      movedBySnowId: movedBySnowId == null && nullToAbsent
+          ? const Value.absent()
+          : Value(movedBySnowId),
+      movingTo: movingTo == null && nullToAbsent
+          ? const Value.absent()
+          : Value(movingTo),
       myKeyRevision: myKeyRevision == null && nullToAbsent
           ? const Value.absent()
           : Value(myKeyRevision),
@@ -6092,12 +6311,24 @@ class Gv2GroupRow extends DataClass implements Insertable<Gv2GroupRow> {
       chain: serializer.fromJson<Uint8List>(json['chain']),
       stateHash: serializer.fromJson<Uint8List>(json['stateHash']),
       headSig: serializer.fromJson<Uint8List?>(json['headSig']),
+      headEntry: serializer.fromJson<Uint8List?>(json['headEntry']),
       stateLoaded: serializer.fromJson<bool>(json['stateLoaded']),
       deleted: serializer.fromJson<bool>(json['deleted']),
       titlePayload: serializer.fromJson<Uint8List>(json['titlePayload']),
+      endorsementsResponse: serializer.fromJson<Uint8List?>(
+        json['endorsementsResponse'],
+      ),
+      endorsementsRevision: serializer.fromJson<int?>(
+        json['endorsementsRevision'],
+      ),
       title: serializer.fromJson<String?>(json['title']),
+      validTitlePayload: serializer.fromJson<Uint8List?>(
+        json['validTitlePayload'],
+      ),
       inviteSeed: serializer.fromJson<Uint8List?>(json['inviteSeed']),
       invitedBySnowId: serializer.fromJson<String?>(json['invitedBySnowId']),
+      movedBySnowId: serializer.fromJson<String?>(json['movedBySnowId']),
+      movingTo: serializer.fromJson<String?>(json['movingTo']),
       myKeyRevision: serializer.fromJson<int?>(json['myKeyRevision']),
       myKeyAtMs: serializer.fromJson<int?>(json['myKeyAtMs']),
       lastRemovalRevision: serializer.fromJson<int?>(
@@ -6127,12 +6358,20 @@ class Gv2GroupRow extends DataClass implements Insertable<Gv2GroupRow> {
       'chain': serializer.toJson<Uint8List>(chain),
       'stateHash': serializer.toJson<Uint8List>(stateHash),
       'headSig': serializer.toJson<Uint8List?>(headSig),
+      'headEntry': serializer.toJson<Uint8List?>(headEntry),
       'stateLoaded': serializer.toJson<bool>(stateLoaded),
       'deleted': serializer.toJson<bool>(deleted),
       'titlePayload': serializer.toJson<Uint8List>(titlePayload),
+      'endorsementsResponse': serializer.toJson<Uint8List?>(
+        endorsementsResponse,
+      ),
+      'endorsementsRevision': serializer.toJson<int?>(endorsementsRevision),
       'title': serializer.toJson<String?>(title),
+      'validTitlePayload': serializer.toJson<Uint8List?>(validTitlePayload),
       'inviteSeed': serializer.toJson<Uint8List?>(inviteSeed),
       'invitedBySnowId': serializer.toJson<String?>(invitedBySnowId),
+      'movedBySnowId': serializer.toJson<String?>(movedBySnowId),
+      'movingTo': serializer.toJson<String?>(movingTo),
       'myKeyRevision': serializer.toJson<int?>(myKeyRevision),
       'myKeyAtMs': serializer.toJson<int?>(myKeyAtMs),
       'lastRemovalRevision': serializer.toJson<int?>(lastRemovalRevision),
@@ -6154,12 +6393,18 @@ class Gv2GroupRow extends DataClass implements Insertable<Gv2GroupRow> {
     Uint8List? chain,
     Uint8List? stateHash,
     Value<Uint8List?> headSig = const Value.absent(),
+    Value<Uint8List?> headEntry = const Value.absent(),
     bool? stateLoaded,
     bool? deleted,
     Uint8List? titlePayload,
+    Value<Uint8List?> endorsementsResponse = const Value.absent(),
+    Value<int?> endorsementsRevision = const Value.absent(),
     Value<String?> title = const Value.absent(),
+    Value<Uint8List?> validTitlePayload = const Value.absent(),
     Value<Uint8List?> inviteSeed = const Value.absent(),
     Value<String?> invitedBySnowId = const Value.absent(),
+    Value<String?> movedBySnowId = const Value.absent(),
+    Value<String?> movingTo = const Value.absent(),
     Value<int?> myKeyRevision = const Value.absent(),
     Value<int?> myKeyAtMs = const Value.absent(),
     Value<int?> lastRemovalRevision = const Value.absent(),
@@ -6178,14 +6423,28 @@ class Gv2GroupRow extends DataClass implements Insertable<Gv2GroupRow> {
     chain: chain ?? this.chain,
     stateHash: stateHash ?? this.stateHash,
     headSig: headSig.present ? headSig.value : this.headSig,
+    headEntry: headEntry.present ? headEntry.value : this.headEntry,
     stateLoaded: stateLoaded ?? this.stateLoaded,
     deleted: deleted ?? this.deleted,
     titlePayload: titlePayload ?? this.titlePayload,
+    endorsementsResponse: endorsementsResponse.present
+        ? endorsementsResponse.value
+        : this.endorsementsResponse,
+    endorsementsRevision: endorsementsRevision.present
+        ? endorsementsRevision.value
+        : this.endorsementsRevision,
     title: title.present ? title.value : this.title,
+    validTitlePayload: validTitlePayload.present
+        ? validTitlePayload.value
+        : this.validTitlePayload,
     inviteSeed: inviteSeed.present ? inviteSeed.value : this.inviteSeed,
     invitedBySnowId: invitedBySnowId.present
         ? invitedBySnowId.value
         : this.invitedBySnowId,
+    movedBySnowId: movedBySnowId.present
+        ? movedBySnowId.value
+        : this.movedBySnowId,
+    movingTo: movingTo.present ? movingTo.value : this.movingTo,
     myKeyRevision: myKeyRevision.present
         ? myKeyRevision.value
         : this.myKeyRevision,
@@ -6220,6 +6479,7 @@ class Gv2GroupRow extends DataClass implements Insertable<Gv2GroupRow> {
       chain: data.chain.present ? data.chain.value : this.chain,
       stateHash: data.stateHash.present ? data.stateHash.value : this.stateHash,
       headSig: data.headSig.present ? data.headSig.value : this.headSig,
+      headEntry: data.headEntry.present ? data.headEntry.value : this.headEntry,
       stateLoaded: data.stateLoaded.present
           ? data.stateLoaded.value
           : this.stateLoaded,
@@ -6227,13 +6487,26 @@ class Gv2GroupRow extends DataClass implements Insertable<Gv2GroupRow> {
       titlePayload: data.titlePayload.present
           ? data.titlePayload.value
           : this.titlePayload,
+      endorsementsResponse: data.endorsementsResponse.present
+          ? data.endorsementsResponse.value
+          : this.endorsementsResponse,
+      endorsementsRevision: data.endorsementsRevision.present
+          ? data.endorsementsRevision.value
+          : this.endorsementsRevision,
       title: data.title.present ? data.title.value : this.title,
+      validTitlePayload: data.validTitlePayload.present
+          ? data.validTitlePayload.value
+          : this.validTitlePayload,
       inviteSeed: data.inviteSeed.present
           ? data.inviteSeed.value
           : this.inviteSeed,
       invitedBySnowId: data.invitedBySnowId.present
           ? data.invitedBySnowId.value
           : this.invitedBySnowId,
+      movedBySnowId: data.movedBySnowId.present
+          ? data.movedBySnowId.value
+          : this.movedBySnowId,
+      movingTo: data.movingTo.present ? data.movingTo.value : this.movingTo,
       myKeyRevision: data.myKeyRevision.present
           ? data.myKeyRevision.value
           : this.myKeyRevision,
@@ -6267,12 +6540,18 @@ class Gv2GroupRow extends DataClass implements Insertable<Gv2GroupRow> {
           ..write('chain: $chain, ')
           ..write('stateHash: $stateHash, ')
           ..write('headSig: $headSig, ')
+          ..write('headEntry: $headEntry, ')
           ..write('stateLoaded: $stateLoaded, ')
           ..write('deleted: $deleted, ')
           ..write('titlePayload: $titlePayload, ')
+          ..write('endorsementsResponse: $endorsementsResponse, ')
+          ..write('endorsementsRevision: $endorsementsRevision, ')
           ..write('title: $title, ')
+          ..write('validTitlePayload: $validTitlePayload, ')
           ..write('inviteSeed: $inviteSeed, ')
           ..write('invitedBySnowId: $invitedBySnowId, ')
+          ..write('movedBySnowId: $movedBySnowId, ')
+          ..write('movingTo: $movingTo, ')
           ..write('myKeyRevision: $myKeyRevision, ')
           ..write('myKeyAtMs: $myKeyAtMs, ')
           ..write('lastRemovalRevision: $lastRemovalRevision, ')
@@ -6296,12 +6575,18 @@ class Gv2GroupRow extends DataClass implements Insertable<Gv2GroupRow> {
     $driftBlobEquality.hash(chain),
     $driftBlobEquality.hash(stateHash),
     $driftBlobEquality.hash(headSig),
+    $driftBlobEquality.hash(headEntry),
     stateLoaded,
     deleted,
     $driftBlobEquality.hash(titlePayload),
+    $driftBlobEquality.hash(endorsementsResponse),
+    endorsementsRevision,
     title,
+    $driftBlobEquality.hash(validTitlePayload),
     $driftBlobEquality.hash(inviteSeed),
     invitedBySnowId,
+    movedBySnowId,
+    movingTo,
     myKeyRevision,
     myKeyAtMs,
     lastRemovalRevision,
@@ -6324,12 +6609,24 @@ class Gv2GroupRow extends DataClass implements Insertable<Gv2GroupRow> {
           $driftBlobEquality.equals(other.chain, this.chain) &&
           $driftBlobEquality.equals(other.stateHash, this.stateHash) &&
           $driftBlobEquality.equals(other.headSig, this.headSig) &&
+          $driftBlobEquality.equals(other.headEntry, this.headEntry) &&
           other.stateLoaded == this.stateLoaded &&
           other.deleted == this.deleted &&
           $driftBlobEquality.equals(other.titlePayload, this.titlePayload) &&
+          $driftBlobEquality.equals(
+            other.endorsementsResponse,
+            this.endorsementsResponse,
+          ) &&
+          other.endorsementsRevision == this.endorsementsRevision &&
           other.title == this.title &&
+          $driftBlobEquality.equals(
+            other.validTitlePayload,
+            this.validTitlePayload,
+          ) &&
           $driftBlobEquality.equals(other.inviteSeed, this.inviteSeed) &&
           other.invitedBySnowId == this.invitedBySnowId &&
+          other.movedBySnowId == this.movedBySnowId &&
+          other.movingTo == this.movingTo &&
           other.myKeyRevision == this.myKeyRevision &&
           other.myKeyAtMs == this.myKeyAtMs &&
           other.lastRemovalRevision == this.lastRemovalRevision &&
@@ -6350,12 +6647,18 @@ class Gv2GroupsCompanion extends UpdateCompanion<Gv2GroupRow> {
   final Value<Uint8List> chain;
   final Value<Uint8List> stateHash;
   final Value<Uint8List?> headSig;
+  final Value<Uint8List?> headEntry;
   final Value<bool> stateLoaded;
   final Value<bool> deleted;
   final Value<Uint8List> titlePayload;
+  final Value<Uint8List?> endorsementsResponse;
+  final Value<int?> endorsementsRevision;
   final Value<String?> title;
+  final Value<Uint8List?> validTitlePayload;
   final Value<Uint8List?> inviteSeed;
   final Value<String?> invitedBySnowId;
+  final Value<String?> movedBySnowId;
+  final Value<String?> movingTo;
   final Value<int?> myKeyRevision;
   final Value<int?> myKeyAtMs;
   final Value<int?> lastRemovalRevision;
@@ -6375,12 +6678,18 @@ class Gv2GroupsCompanion extends UpdateCompanion<Gv2GroupRow> {
     this.chain = const Value.absent(),
     this.stateHash = const Value.absent(),
     this.headSig = const Value.absent(),
+    this.headEntry = const Value.absent(),
     this.stateLoaded = const Value.absent(),
     this.deleted = const Value.absent(),
     this.titlePayload = const Value.absent(),
+    this.endorsementsResponse = const Value.absent(),
+    this.endorsementsRevision = const Value.absent(),
     this.title = const Value.absent(),
+    this.validTitlePayload = const Value.absent(),
     this.inviteSeed = const Value.absent(),
     this.invitedBySnowId = const Value.absent(),
+    this.movedBySnowId = const Value.absent(),
+    this.movingTo = const Value.absent(),
     this.myKeyRevision = const Value.absent(),
     this.myKeyAtMs = const Value.absent(),
     this.lastRemovalRevision = const Value.absent(),
@@ -6401,12 +6710,18 @@ class Gv2GroupsCompanion extends UpdateCompanion<Gv2GroupRow> {
     required Uint8List chain,
     required Uint8List stateHash,
     this.headSig = const Value.absent(),
+    this.headEntry = const Value.absent(),
     required bool stateLoaded,
     this.deleted = const Value.absent(),
     required Uint8List titlePayload,
+    this.endorsementsResponse = const Value.absent(),
+    this.endorsementsRevision = const Value.absent(),
     this.title = const Value.absent(),
+    this.validTitlePayload = const Value.absent(),
     this.inviteSeed = const Value.absent(),
     this.invitedBySnowId = const Value.absent(),
+    this.movedBySnowId = const Value.absent(),
+    this.movingTo = const Value.absent(),
     this.myKeyRevision = const Value.absent(),
     this.myKeyAtMs = const Value.absent(),
     this.lastRemovalRevision = const Value.absent(),
@@ -6436,12 +6751,18 @@ class Gv2GroupsCompanion extends UpdateCompanion<Gv2GroupRow> {
     Expression<Uint8List>? chain,
     Expression<Uint8List>? stateHash,
     Expression<Uint8List>? headSig,
+    Expression<Uint8List>? headEntry,
     Expression<bool>? stateLoaded,
     Expression<bool>? deleted,
     Expression<Uint8List>? titlePayload,
+    Expression<Uint8List>? endorsementsResponse,
+    Expression<int>? endorsementsRevision,
     Expression<String>? title,
+    Expression<Uint8List>? validTitlePayload,
     Expression<Uint8List>? inviteSeed,
     Expression<String>? invitedBySnowId,
+    Expression<String>? movedBySnowId,
+    Expression<String>? movingTo,
     Expression<int>? myKeyRevision,
     Expression<int>? myKeyAtMs,
     Expression<int>? lastRemovalRevision,
@@ -6462,12 +6783,20 @@ class Gv2GroupsCompanion extends UpdateCompanion<Gv2GroupRow> {
       if (chain != null) 'chain': chain,
       if (stateHash != null) 'state_hash': stateHash,
       if (headSig != null) 'head_sig': headSig,
+      if (headEntry != null) 'head_entry': headEntry,
       if (stateLoaded != null) 'state_loaded': stateLoaded,
       if (deleted != null) 'deleted': deleted,
       if (titlePayload != null) 'title_payload': titlePayload,
+      if (endorsementsResponse != null)
+        'endorsements_response': endorsementsResponse,
+      if (endorsementsRevision != null)
+        'endorsements_revision': endorsementsRevision,
       if (title != null) 'title': title,
+      if (validTitlePayload != null) 'valid_title_payload': validTitlePayload,
       if (inviteSeed != null) 'invite_seed': inviteSeed,
       if (invitedBySnowId != null) 'invited_by_snow_id': invitedBySnowId,
+      if (movedBySnowId != null) 'moved_by_snow_id': movedBySnowId,
+      if (movingTo != null) 'moving_to': movingTo,
       if (myKeyRevision != null) 'my_key_revision': myKeyRevision,
       if (myKeyAtMs != null) 'my_key_at_ms': myKeyAtMs,
       if (lastRemovalRevision != null)
@@ -6491,12 +6820,18 @@ class Gv2GroupsCompanion extends UpdateCompanion<Gv2GroupRow> {
     Value<Uint8List>? chain,
     Value<Uint8List>? stateHash,
     Value<Uint8List?>? headSig,
+    Value<Uint8List?>? headEntry,
     Value<bool>? stateLoaded,
     Value<bool>? deleted,
     Value<Uint8List>? titlePayload,
+    Value<Uint8List?>? endorsementsResponse,
+    Value<int?>? endorsementsRevision,
     Value<String?>? title,
+    Value<Uint8List?>? validTitlePayload,
     Value<Uint8List?>? inviteSeed,
     Value<String?>? invitedBySnowId,
+    Value<String?>? movedBySnowId,
+    Value<String?>? movingTo,
     Value<int?>? myKeyRevision,
     Value<int?>? myKeyAtMs,
     Value<int?>? lastRemovalRevision,
@@ -6517,12 +6852,18 @@ class Gv2GroupsCompanion extends UpdateCompanion<Gv2GroupRow> {
       chain: chain ?? this.chain,
       stateHash: stateHash ?? this.stateHash,
       headSig: headSig ?? this.headSig,
+      headEntry: headEntry ?? this.headEntry,
       stateLoaded: stateLoaded ?? this.stateLoaded,
       deleted: deleted ?? this.deleted,
       titlePayload: titlePayload ?? this.titlePayload,
+      endorsementsResponse: endorsementsResponse ?? this.endorsementsResponse,
+      endorsementsRevision: endorsementsRevision ?? this.endorsementsRevision,
       title: title ?? this.title,
+      validTitlePayload: validTitlePayload ?? this.validTitlePayload,
       inviteSeed: inviteSeed ?? this.inviteSeed,
       invitedBySnowId: invitedBySnowId ?? this.invitedBySnowId,
+      movedBySnowId: movedBySnowId ?? this.movedBySnowId,
+      movingTo: movingTo ?? this.movingTo,
       myKeyRevision: myKeyRevision ?? this.myKeyRevision,
       myKeyAtMs: myKeyAtMs ?? this.myKeyAtMs,
       lastRemovalRevision: lastRemovalRevision ?? this.lastRemovalRevision,
@@ -6573,6 +6914,9 @@ class Gv2GroupsCompanion extends UpdateCompanion<Gv2GroupRow> {
     if (headSig.present) {
       map['head_sig'] = Variable<Uint8List>(headSig.value);
     }
+    if (headEntry.present) {
+      map['head_entry'] = Variable<Uint8List>(headEntry.value);
+    }
     if (stateLoaded.present) {
       map['state_loaded'] = Variable<bool>(stateLoaded.value);
     }
@@ -6582,14 +6926,31 @@ class Gv2GroupsCompanion extends UpdateCompanion<Gv2GroupRow> {
     if (titlePayload.present) {
       map['title_payload'] = Variable<Uint8List>(titlePayload.value);
     }
+    if (endorsementsResponse.present) {
+      map['endorsements_response'] = Variable<Uint8List>(
+        endorsementsResponse.value,
+      );
+    }
+    if (endorsementsRevision.present) {
+      map['endorsements_revision'] = Variable<int>(endorsementsRevision.value);
+    }
     if (title.present) {
       map['title'] = Variable<String>(title.value);
+    }
+    if (validTitlePayload.present) {
+      map['valid_title_payload'] = Variable<Uint8List>(validTitlePayload.value);
     }
     if (inviteSeed.present) {
       map['invite_seed'] = Variable<Uint8List>(inviteSeed.value);
     }
     if (invitedBySnowId.present) {
       map['invited_by_snow_id'] = Variable<String>(invitedBySnowId.value);
+    }
+    if (movedBySnowId.present) {
+      map['moved_by_snow_id'] = Variable<String>(movedBySnowId.value);
+    }
+    if (movingTo.present) {
+      map['moving_to'] = Variable<String>(movingTo.value);
     }
     if (myKeyRevision.present) {
       map['my_key_revision'] = Variable<int>(myKeyRevision.value);
@@ -6629,12 +6990,18 @@ class Gv2GroupsCompanion extends UpdateCompanion<Gv2GroupRow> {
           ..write('chain: $chain, ')
           ..write('stateHash: $stateHash, ')
           ..write('headSig: $headSig, ')
+          ..write('headEntry: $headEntry, ')
           ..write('stateLoaded: $stateLoaded, ')
           ..write('deleted: $deleted, ')
           ..write('titlePayload: $titlePayload, ')
+          ..write('endorsementsResponse: $endorsementsResponse, ')
+          ..write('endorsementsRevision: $endorsementsRevision, ')
           ..write('title: $title, ')
+          ..write('validTitlePayload: $validTitlePayload, ')
           ..write('inviteSeed: $inviteSeed, ')
           ..write('invitedBySnowId: $invitedBySnowId, ')
+          ..write('movedBySnowId: $movedBySnowId, ')
+          ..write('movingTo: $movingTo, ')
           ..write('myKeyRevision: $myKeyRevision, ')
           ..write('myKeyAtMs: $myKeyAtMs, ')
           ..write('lastRemovalRevision: $lastRemovalRevision, ')
@@ -6778,6 +7145,17 @@ class $Gv2MembersTable extends Gv2Members
         requiredDuringInsert: false,
         defaultValue: Constant(Gv2Reach.ok.name),
       ).withConverter<Gv2Reach>($Gv2MembersTable.$converterreach);
+  static const VerificationMeta _joinNameMeta = const VerificationMeta(
+    'joinName',
+  );
+  @override
+  late final GeneratedColumn<String> joinName = GeneratedColumn<String>(
+    'join_name',
+    aliasedName,
+    true,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+  );
   static const VerificationMeta _nicknameMeta = const VerificationMeta(
     'nickname',
   );
@@ -6812,6 +7190,7 @@ class $Gv2MembersTable extends Gv2Members
     accountPublicKey,
     certIssuedAtMs,
     reach,
+    joinName,
     nickname,
     nicknameFetchedDay,
   ];
@@ -6905,6 +7284,12 @@ class $Gv2MembersTable extends Gv2Members
         ),
       );
     }
+    if (data.containsKey('join_name')) {
+      context.handle(
+        _joinNameMeta,
+        joinName.isAcceptableOrUnknown(data['join_name']!, _joinNameMeta),
+      );
+    }
     if (data.containsKey('nickname')) {
       context.handle(
         _nicknameMeta,
@@ -6977,6 +7362,10 @@ class $Gv2MembersTable extends Gv2Members
           data['${effectivePrefix}reach'],
         )!,
       ),
+      joinName: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}join_name'],
+      ),
       nickname: attachedDatabase.typeMapping.read(
         DriftSqlType.string,
         data['${effectivePrefix}nickname'],
@@ -7030,6 +7419,10 @@ class Gv2MemberRow extends DataClass implements Insertable<Gv2MemberRow> {
   final int? certIssuedAtMs;
   final Gv2Reach reach;
 
+  /// The member's name when it joined, from the name certificate in its member payload
+  /// (gv2JoinNameOf — server-signed for that account); set only when confirmed (schema v21).
+  final String? joinName;
+
   /// Nickname looked up from the server (display only, never identity).
   final String? nickname;
 
@@ -7047,6 +7440,7 @@ class Gv2MemberRow extends DataClass implements Insertable<Gv2MemberRow> {
     this.accountPublicKey,
     this.certIssuedAtMs,
     required this.reach,
+    this.joinName,
     this.nickname,
     this.nicknameFetchedDay,
   });
@@ -7078,6 +7472,9 @@ class Gv2MemberRow extends DataClass implements Insertable<Gv2MemberRow> {
         $Gv2MembersTable.$converterreach.toSql(reach),
       );
     }
+    if (!nullToAbsent || joinName != null) {
+      map['join_name'] = Variable<String>(joinName);
+    }
     if (!nullToAbsent || nickname != null) {
       map['nickname'] = Variable<String>(nickname);
     }
@@ -7106,6 +7503,9 @@ class Gv2MemberRow extends DataClass implements Insertable<Gv2MemberRow> {
           ? const Value.absent()
           : Value(certIssuedAtMs),
       reach: Value(reach),
+      joinName: joinName == null && nullToAbsent
+          ? const Value.absent()
+          : Value(joinName),
       nickname: nickname == null && nullToAbsent
           ? const Value.absent()
           : Value(nickname),
@@ -7138,6 +7538,7 @@ class Gv2MemberRow extends DataClass implements Insertable<Gv2MemberRow> {
       reach: $Gv2MembersTable.$converterreach.fromJson(
         serializer.fromJson<String>(json['reach']),
       ),
+      joinName: serializer.fromJson<String?>(json['joinName']),
       nickname: serializer.fromJson<String?>(json['nickname']),
       nicknameFetchedDay: serializer.fromJson<int?>(json['nicknameFetchedDay']),
     );
@@ -7161,6 +7562,7 @@ class Gv2MemberRow extends DataClass implements Insertable<Gv2MemberRow> {
       'reach': serializer.toJson<String>(
         $Gv2MembersTable.$converterreach.toJson(reach),
       ),
+      'joinName': serializer.toJson<String?>(joinName),
       'nickname': serializer.toJson<String?>(nickname),
       'nicknameFetchedDay': serializer.toJson<int?>(nicknameFetchedDay),
     };
@@ -7178,6 +7580,7 @@ class Gv2MemberRow extends DataClass implements Insertable<Gv2MemberRow> {
     Value<Uint8List?> accountPublicKey = const Value.absent(),
     Value<int?> certIssuedAtMs = const Value.absent(),
     Gv2Reach? reach,
+    Value<String?> joinName = const Value.absent(),
     Value<String?> nickname = const Value.absent(),
     Value<int?> nicknameFetchedDay = const Value.absent(),
   }) => Gv2MemberRow(
@@ -7196,6 +7599,7 @@ class Gv2MemberRow extends DataClass implements Insertable<Gv2MemberRow> {
         ? certIssuedAtMs.value
         : this.certIssuedAtMs,
     reach: reach ?? this.reach,
+    joinName: joinName.present ? joinName.value : this.joinName,
     nickname: nickname.present ? nickname.value : this.nickname,
     nicknameFetchedDay: nicknameFetchedDay.present
         ? nicknameFetchedDay.value
@@ -7226,6 +7630,7 @@ class Gv2MemberRow extends DataClass implements Insertable<Gv2MemberRow> {
           ? data.certIssuedAtMs.value
           : this.certIssuedAtMs,
       reach: data.reach.present ? data.reach.value : this.reach,
+      joinName: data.joinName.present ? data.joinName.value : this.joinName,
       nickname: data.nickname.present ? data.nickname.value : this.nickname,
       nicknameFetchedDay: data.nicknameFetchedDay.present
           ? data.nicknameFetchedDay.value
@@ -7247,6 +7652,7 @@ class Gv2MemberRow extends DataClass implements Insertable<Gv2MemberRow> {
           ..write('accountPublicKey: $accountPublicKey, ')
           ..write('certIssuedAtMs: $certIssuedAtMs, ')
           ..write('reach: $reach, ')
+          ..write('joinName: $joinName, ')
           ..write('nickname: $nickname, ')
           ..write('nicknameFetchedDay: $nicknameFetchedDay')
           ..write(')'))
@@ -7266,6 +7672,7 @@ class Gv2MemberRow extends DataClass implements Insertable<Gv2MemberRow> {
     $driftBlobEquality.hash(accountPublicKey),
     certIssuedAtMs,
     reach,
+    joinName,
     nickname,
     nicknameFetchedDay,
   );
@@ -7287,6 +7694,7 @@ class Gv2MemberRow extends DataClass implements Insertable<Gv2MemberRow> {
           ) &&
           other.certIssuedAtMs == this.certIssuedAtMs &&
           other.reach == this.reach &&
+          other.joinName == this.joinName &&
           other.nickname == this.nickname &&
           other.nicknameFetchedDay == this.nicknameFetchedDay);
 }
@@ -7303,6 +7711,7 @@ class Gv2MembersCompanion extends UpdateCompanion<Gv2MemberRow> {
   final Value<Uint8List?> accountPublicKey;
   final Value<int?> certIssuedAtMs;
   final Value<Gv2Reach> reach;
+  final Value<String?> joinName;
   final Value<String?> nickname;
   final Value<int?> nicknameFetchedDay;
   final Value<int> rowid;
@@ -7318,6 +7727,7 @@ class Gv2MembersCompanion extends UpdateCompanion<Gv2MemberRow> {
     this.accountPublicKey = const Value.absent(),
     this.certIssuedAtMs = const Value.absent(),
     this.reach = const Value.absent(),
+    this.joinName = const Value.absent(),
     this.nickname = const Value.absent(),
     this.nicknameFetchedDay = const Value.absent(),
     this.rowid = const Value.absent(),
@@ -7334,6 +7744,7 @@ class Gv2MembersCompanion extends UpdateCompanion<Gv2MemberRow> {
     this.accountPublicKey = const Value.absent(),
     this.certIssuedAtMs = const Value.absent(),
     this.reach = const Value.absent(),
+    this.joinName = const Value.absent(),
     this.nickname = const Value.absent(),
     this.nicknameFetchedDay = const Value.absent(),
     this.rowid = const Value.absent(),
@@ -7355,6 +7766,7 @@ class Gv2MembersCompanion extends UpdateCompanion<Gv2MemberRow> {
     Expression<Uint8List>? accountPublicKey,
     Expression<int>? certIssuedAtMs,
     Expression<String>? reach,
+    Expression<String>? joinName,
     Expression<String>? nickname,
     Expression<int>? nicknameFetchedDay,
     Expression<int>? rowid,
@@ -7371,6 +7783,7 @@ class Gv2MembersCompanion extends UpdateCompanion<Gv2MemberRow> {
       if (accountPublicKey != null) 'account_public_key': accountPublicKey,
       if (certIssuedAtMs != null) 'cert_issued_at_ms': certIssuedAtMs,
       if (reach != null) 'reach': reach,
+      if (joinName != null) 'join_name': joinName,
       if (nickname != null) 'nickname': nickname,
       if (nicknameFetchedDay != null)
         'nickname_fetched_day': nicknameFetchedDay,
@@ -7390,6 +7803,7 @@ class Gv2MembersCompanion extends UpdateCompanion<Gv2MemberRow> {
     Value<Uint8List?>? accountPublicKey,
     Value<int?>? certIssuedAtMs,
     Value<Gv2Reach>? reach,
+    Value<String?>? joinName,
     Value<String?>? nickname,
     Value<int?>? nicknameFetchedDay,
     Value<int>? rowid,
@@ -7406,6 +7820,7 @@ class Gv2MembersCompanion extends UpdateCompanion<Gv2MemberRow> {
       accountPublicKey: accountPublicKey ?? this.accountPublicKey,
       certIssuedAtMs: certIssuedAtMs ?? this.certIssuedAtMs,
       reach: reach ?? this.reach,
+      joinName: joinName ?? this.joinName,
       nickname: nickname ?? this.nickname,
       nicknameFetchedDay: nicknameFetchedDay ?? this.nicknameFetchedDay,
       rowid: rowid ?? this.rowid,
@@ -7452,6 +7867,9 @@ class Gv2MembersCompanion extends UpdateCompanion<Gv2MemberRow> {
         $Gv2MembersTable.$converterreach.toSql(reach.value),
       );
     }
+    if (joinName.present) {
+      map['join_name'] = Variable<String>(joinName.value);
+    }
     if (nickname.present) {
       map['nickname'] = Variable<String>(nickname.value);
     }
@@ -7478,6 +7896,7 @@ class Gv2MembersCompanion extends UpdateCompanion<Gv2MemberRow> {
           ..write('accountPublicKey: $accountPublicKey, ')
           ..write('certIssuedAtMs: $certIssuedAtMs, ')
           ..write('reach: $reach, ')
+          ..write('joinName: $joinName, ')
           ..write('nickname: $nickname, ')
           ..write('nicknameFetchedDay: $nicknameFetchedDay, ')
           ..write('rowid: $rowid')
@@ -12093,6 +12512,2387 @@ class Gv2BackupStatesCompanion extends UpdateCompanion<Gv2BackupStateRow> {
   }
 }
 
+class $Gv2LinksTable extends Gv2Links
+    with TableInfo<$Gv2LinksTable, Gv2LinkRow> {
+  @override
+  final GeneratedDatabase attachedDatabase;
+  final String? _alias;
+  $Gv2LinksTable(this.attachedDatabase, [this._alias]);
+  static const VerificationMeta _groupIdMeta = const VerificationMeta(
+    'groupId',
+  );
+  @override
+  late final GeneratedColumn<String> groupId = GeneratedColumn<String>(
+    'group_id',
+    aliasedName,
+    false,
+    additionalChecks: GeneratedColumn.checkTextLength(
+      minTextLength: 64,
+      maxTextLength: 64,
+    ),
+    type: DriftSqlType.string,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _linkIdMeta = const VerificationMeta('linkId');
+  @override
+  late final GeneratedColumn<Uint8List> linkId = GeneratedColumn<Uint8List>(
+    'link_id',
+    aliasedName,
+    false,
+    type: DriftSqlType.blob,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _linkMeta = const VerificationMeta('link');
+  @override
+  late final GeneratedColumn<Uint8List> link = GeneratedColumn<Uint8List>(
+    'link',
+    aliasedName,
+    true,
+    type: DriftSqlType.blob,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _automaticMeta = const VerificationMeta(
+    'automatic',
+  );
+  @override
+  late final GeneratedColumn<bool> automatic = GeneratedColumn<bool>(
+    'automatic',
+    aliasedName,
+    false,
+    type: DriftSqlType.bool,
+    requiredDuringInsert: false,
+    defaultConstraints: GeneratedColumn.constraintIsAlways(
+      'CHECK ("automatic" IN (0, 1))',
+    ),
+    defaultValue: const Constant(false),
+  );
+  static const VerificationMeta _expiresAtMsMeta = const VerificationMeta(
+    'expiresAtMs',
+  );
+  @override
+  late final GeneratedColumn<int> expiresAtMs = GeneratedColumn<int>(
+    'expires_at_ms',
+    aliasedName,
+    false,
+    type: DriftSqlType.int,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _createdAtMsMeta = const VerificationMeta(
+    'createdAtMs',
+  );
+  @override
+  late final GeneratedColumn<int> createdAtMs = GeneratedColumn<int>(
+    'created_at_ms',
+    aliasedName,
+    true,
+    type: DriftSqlType.int,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _autoInvitesMeta = const VerificationMeta(
+    'autoInvites',
+  );
+  @override
+  late final GeneratedColumn<int> autoInvites = GeneratedColumn<int>(
+    'auto_invites',
+    aliasedName,
+    false,
+    type: DriftSqlType.int,
+    requiredDuringInsert: false,
+    defaultValue: const Constant(0),
+  );
+  static const VerificationMeta _revokedMeta = const VerificationMeta(
+    'revoked',
+  );
+  @override
+  late final GeneratedColumn<bool> revoked = GeneratedColumn<bool>(
+    'revoked',
+    aliasedName,
+    false,
+    type: DriftSqlType.bool,
+    requiredDuringInsert: false,
+    defaultConstraints: GeneratedColumn.constraintIsAlways(
+      'CHECK ("revoked" IN (0, 1))',
+    ),
+    defaultValue: const Constant(false),
+  );
+  static const VerificationMeta _listingMeta = const VerificationMeta(
+    'listing',
+  );
+  @override
+  late final GeneratedColumn<bool> listing = GeneratedColumn<bool>(
+    'listing',
+    aliasedName,
+    false,
+    type: DriftSqlType.bool,
+    requiredDuringInsert: false,
+    defaultConstraints: GeneratedColumn.constraintIsAlways(
+      'CHECK ("listing" IN (0, 1))',
+    ),
+    defaultValue: const Constant(false),
+  );
+  @override
+  List<GeneratedColumn> get $columns => [
+    groupId,
+    linkId,
+    link,
+    automatic,
+    expiresAtMs,
+    createdAtMs,
+    autoInvites,
+    revoked,
+    listing,
+  ];
+  @override
+  String get aliasedName => _alias ?? actualTableName;
+  @override
+  String get actualTableName => $name;
+  static const String $name = 'gv2_links';
+  @override
+  VerificationContext validateIntegrity(
+    Insertable<Gv2LinkRow> instance, {
+    bool isInserting = false,
+  }) {
+    final context = VerificationContext();
+    final data = instance.toColumns(true);
+    if (data.containsKey('group_id')) {
+      context.handle(
+        _groupIdMeta,
+        groupId.isAcceptableOrUnknown(data['group_id']!, _groupIdMeta),
+      );
+    } else if (isInserting) {
+      context.missing(_groupIdMeta);
+    }
+    if (data.containsKey('link_id')) {
+      context.handle(
+        _linkIdMeta,
+        linkId.isAcceptableOrUnknown(data['link_id']!, _linkIdMeta),
+      );
+    } else if (isInserting) {
+      context.missing(_linkIdMeta);
+    }
+    if (data.containsKey('link')) {
+      context.handle(
+        _linkMeta,
+        link.isAcceptableOrUnknown(data['link']!, _linkMeta),
+      );
+    }
+    if (data.containsKey('automatic')) {
+      context.handle(
+        _automaticMeta,
+        automatic.isAcceptableOrUnknown(data['automatic']!, _automaticMeta),
+      );
+    }
+    if (data.containsKey('expires_at_ms')) {
+      context.handle(
+        _expiresAtMsMeta,
+        expiresAtMs.isAcceptableOrUnknown(
+          data['expires_at_ms']!,
+          _expiresAtMsMeta,
+        ),
+      );
+    } else if (isInserting) {
+      context.missing(_expiresAtMsMeta);
+    }
+    if (data.containsKey('created_at_ms')) {
+      context.handle(
+        _createdAtMsMeta,
+        createdAtMs.isAcceptableOrUnknown(
+          data['created_at_ms']!,
+          _createdAtMsMeta,
+        ),
+      );
+    }
+    if (data.containsKey('auto_invites')) {
+      context.handle(
+        _autoInvitesMeta,
+        autoInvites.isAcceptableOrUnknown(
+          data['auto_invites']!,
+          _autoInvitesMeta,
+        ),
+      );
+    }
+    if (data.containsKey('revoked')) {
+      context.handle(
+        _revokedMeta,
+        revoked.isAcceptableOrUnknown(data['revoked']!, _revokedMeta),
+      );
+    }
+    if (data.containsKey('listing')) {
+      context.handle(
+        _listingMeta,
+        listing.isAcceptableOrUnknown(data['listing']!, _listingMeta),
+      );
+    }
+    return context;
+  }
+
+  @override
+  Set<GeneratedColumn> get $primaryKey => {groupId, linkId};
+  @override
+  Gv2LinkRow map(Map<String, dynamic> data, {String? tablePrefix}) {
+    final effectivePrefix = tablePrefix != null ? '$tablePrefix.' : '';
+    return Gv2LinkRow(
+      groupId: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}group_id'],
+      )!,
+      linkId: attachedDatabase.typeMapping.read(
+        DriftSqlType.blob,
+        data['${effectivePrefix}link_id'],
+      )!,
+      link: attachedDatabase.typeMapping.read(
+        DriftSqlType.blob,
+        data['${effectivePrefix}link'],
+      ),
+      automatic: attachedDatabase.typeMapping.read(
+        DriftSqlType.bool,
+        data['${effectivePrefix}automatic'],
+      )!,
+      expiresAtMs: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}expires_at_ms'],
+      )!,
+      createdAtMs: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}created_at_ms'],
+      ),
+      autoInvites: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}auto_invites'],
+      )!,
+      revoked: attachedDatabase.typeMapping.read(
+        DriftSqlType.bool,
+        data['${effectivePrefix}revoked'],
+      )!,
+      listing: attachedDatabase.typeMapping.read(
+        DriftSqlType.bool,
+        data['${effectivePrefix}listing'],
+      )!,
+    );
+  }
+
+  @override
+  $Gv2LinksTable createAlias(String alias) {
+    return $Gv2LinksTable(attachedDatabase, alias);
+  }
+}
+
+class Gv2LinkRow extends DataClass implements Insertable<Gv2LinkRow> {
+  final String groupId;
+
+  /// 12-byte link id.
+  final Uint8List linkId;
+
+  /// The whole link (appendix A.4) when this device made it; null otherwise.
+  final Uint8List? link;
+
+  /// Whether a request through it is invited at once (else approved first).
+  final bool automatic;
+  final int expiresAtMs;
+
+  /// When this device made it; null for another admin's link.
+  final int? createdAtMs;
+
+  /// Invites this device made at once through it (gv2LinkAutoInviteCap).
+  final int autoInvites;
+
+  /// Revoked: remembered until [expiresAtMs], also once the title's list of
+  /// revoked links has no room for it any more.
+  final bool revoked;
+
+  /// Made for this device's public listing of the community (§3.10, schema v23): withdrawing the listing turns it
+  /// off.
+  final bool listing;
+  const Gv2LinkRow({
+    required this.groupId,
+    required this.linkId,
+    this.link,
+    required this.automatic,
+    required this.expiresAtMs,
+    this.createdAtMs,
+    required this.autoInvites,
+    required this.revoked,
+    required this.listing,
+  });
+  @override
+  Map<String, Expression> toColumns(bool nullToAbsent) {
+    final map = <String, Expression>{};
+    map['group_id'] = Variable<String>(groupId);
+    map['link_id'] = Variable<Uint8List>(linkId);
+    if (!nullToAbsent || link != null) {
+      map['link'] = Variable<Uint8List>(link);
+    }
+    map['automatic'] = Variable<bool>(automatic);
+    map['expires_at_ms'] = Variable<int>(expiresAtMs);
+    if (!nullToAbsent || createdAtMs != null) {
+      map['created_at_ms'] = Variable<int>(createdAtMs);
+    }
+    map['auto_invites'] = Variable<int>(autoInvites);
+    map['revoked'] = Variable<bool>(revoked);
+    map['listing'] = Variable<bool>(listing);
+    return map;
+  }
+
+  Gv2LinksCompanion toCompanion(bool nullToAbsent) {
+    return Gv2LinksCompanion(
+      groupId: Value(groupId),
+      linkId: Value(linkId),
+      link: link == null && nullToAbsent ? const Value.absent() : Value(link),
+      automatic: Value(automatic),
+      expiresAtMs: Value(expiresAtMs),
+      createdAtMs: createdAtMs == null && nullToAbsent
+          ? const Value.absent()
+          : Value(createdAtMs),
+      autoInvites: Value(autoInvites),
+      revoked: Value(revoked),
+      listing: Value(listing),
+    );
+  }
+
+  factory Gv2LinkRow.fromJson(
+    Map<String, dynamic> json, {
+    ValueSerializer? serializer,
+  }) {
+    serializer ??= driftRuntimeOptions.defaultSerializer;
+    return Gv2LinkRow(
+      groupId: serializer.fromJson<String>(json['groupId']),
+      linkId: serializer.fromJson<Uint8List>(json['linkId']),
+      link: serializer.fromJson<Uint8List?>(json['link']),
+      automatic: serializer.fromJson<bool>(json['automatic']),
+      expiresAtMs: serializer.fromJson<int>(json['expiresAtMs']),
+      createdAtMs: serializer.fromJson<int?>(json['createdAtMs']),
+      autoInvites: serializer.fromJson<int>(json['autoInvites']),
+      revoked: serializer.fromJson<bool>(json['revoked']),
+      listing: serializer.fromJson<bool>(json['listing']),
+    );
+  }
+  @override
+  Map<String, dynamic> toJson({ValueSerializer? serializer}) {
+    serializer ??= driftRuntimeOptions.defaultSerializer;
+    return <String, dynamic>{
+      'groupId': serializer.toJson<String>(groupId),
+      'linkId': serializer.toJson<Uint8List>(linkId),
+      'link': serializer.toJson<Uint8List?>(link),
+      'automatic': serializer.toJson<bool>(automatic),
+      'expiresAtMs': serializer.toJson<int>(expiresAtMs),
+      'createdAtMs': serializer.toJson<int?>(createdAtMs),
+      'autoInvites': serializer.toJson<int>(autoInvites),
+      'revoked': serializer.toJson<bool>(revoked),
+      'listing': serializer.toJson<bool>(listing),
+    };
+  }
+
+  Gv2LinkRow copyWith({
+    String? groupId,
+    Uint8List? linkId,
+    Value<Uint8List?> link = const Value.absent(),
+    bool? automatic,
+    int? expiresAtMs,
+    Value<int?> createdAtMs = const Value.absent(),
+    int? autoInvites,
+    bool? revoked,
+    bool? listing,
+  }) => Gv2LinkRow(
+    groupId: groupId ?? this.groupId,
+    linkId: linkId ?? this.linkId,
+    link: link.present ? link.value : this.link,
+    automatic: automatic ?? this.automatic,
+    expiresAtMs: expiresAtMs ?? this.expiresAtMs,
+    createdAtMs: createdAtMs.present ? createdAtMs.value : this.createdAtMs,
+    autoInvites: autoInvites ?? this.autoInvites,
+    revoked: revoked ?? this.revoked,
+    listing: listing ?? this.listing,
+  );
+  Gv2LinkRow copyWithCompanion(Gv2LinksCompanion data) {
+    return Gv2LinkRow(
+      groupId: data.groupId.present ? data.groupId.value : this.groupId,
+      linkId: data.linkId.present ? data.linkId.value : this.linkId,
+      link: data.link.present ? data.link.value : this.link,
+      automatic: data.automatic.present ? data.automatic.value : this.automatic,
+      expiresAtMs: data.expiresAtMs.present
+          ? data.expiresAtMs.value
+          : this.expiresAtMs,
+      createdAtMs: data.createdAtMs.present
+          ? data.createdAtMs.value
+          : this.createdAtMs,
+      autoInvites: data.autoInvites.present
+          ? data.autoInvites.value
+          : this.autoInvites,
+      revoked: data.revoked.present ? data.revoked.value : this.revoked,
+      listing: data.listing.present ? data.listing.value : this.listing,
+    );
+  }
+
+  @override
+  String toString() {
+    return (StringBuffer('Gv2LinkRow(')
+          ..write('groupId: $groupId, ')
+          ..write('linkId: $linkId, ')
+          ..write('link: $link, ')
+          ..write('automatic: $automatic, ')
+          ..write('expiresAtMs: $expiresAtMs, ')
+          ..write('createdAtMs: $createdAtMs, ')
+          ..write('autoInvites: $autoInvites, ')
+          ..write('revoked: $revoked, ')
+          ..write('listing: $listing')
+          ..write(')'))
+        .toString();
+  }
+
+  @override
+  int get hashCode => Object.hash(
+    groupId,
+    $driftBlobEquality.hash(linkId),
+    $driftBlobEquality.hash(link),
+    automatic,
+    expiresAtMs,
+    createdAtMs,
+    autoInvites,
+    revoked,
+    listing,
+  );
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      (other is Gv2LinkRow &&
+          other.groupId == this.groupId &&
+          $driftBlobEquality.equals(other.linkId, this.linkId) &&
+          $driftBlobEquality.equals(other.link, this.link) &&
+          other.automatic == this.automatic &&
+          other.expiresAtMs == this.expiresAtMs &&
+          other.createdAtMs == this.createdAtMs &&
+          other.autoInvites == this.autoInvites &&
+          other.revoked == this.revoked &&
+          other.listing == this.listing);
+}
+
+class Gv2LinksCompanion extends UpdateCompanion<Gv2LinkRow> {
+  final Value<String> groupId;
+  final Value<Uint8List> linkId;
+  final Value<Uint8List?> link;
+  final Value<bool> automatic;
+  final Value<int> expiresAtMs;
+  final Value<int?> createdAtMs;
+  final Value<int> autoInvites;
+  final Value<bool> revoked;
+  final Value<bool> listing;
+  final Value<int> rowid;
+  const Gv2LinksCompanion({
+    this.groupId = const Value.absent(),
+    this.linkId = const Value.absent(),
+    this.link = const Value.absent(),
+    this.automatic = const Value.absent(),
+    this.expiresAtMs = const Value.absent(),
+    this.createdAtMs = const Value.absent(),
+    this.autoInvites = const Value.absent(),
+    this.revoked = const Value.absent(),
+    this.listing = const Value.absent(),
+    this.rowid = const Value.absent(),
+  });
+  Gv2LinksCompanion.insert({
+    required String groupId,
+    required Uint8List linkId,
+    this.link = const Value.absent(),
+    this.automatic = const Value.absent(),
+    required int expiresAtMs,
+    this.createdAtMs = const Value.absent(),
+    this.autoInvites = const Value.absent(),
+    this.revoked = const Value.absent(),
+    this.listing = const Value.absent(),
+    this.rowid = const Value.absent(),
+  }) : groupId = Value(groupId),
+       linkId = Value(linkId),
+       expiresAtMs = Value(expiresAtMs);
+  static Insertable<Gv2LinkRow> custom({
+    Expression<String>? groupId,
+    Expression<Uint8List>? linkId,
+    Expression<Uint8List>? link,
+    Expression<bool>? automatic,
+    Expression<int>? expiresAtMs,
+    Expression<int>? createdAtMs,
+    Expression<int>? autoInvites,
+    Expression<bool>? revoked,
+    Expression<bool>? listing,
+    Expression<int>? rowid,
+  }) {
+    return RawValuesInsertable({
+      if (groupId != null) 'group_id': groupId,
+      if (linkId != null) 'link_id': linkId,
+      if (link != null) 'link': link,
+      if (automatic != null) 'automatic': automatic,
+      if (expiresAtMs != null) 'expires_at_ms': expiresAtMs,
+      if (createdAtMs != null) 'created_at_ms': createdAtMs,
+      if (autoInvites != null) 'auto_invites': autoInvites,
+      if (revoked != null) 'revoked': revoked,
+      if (listing != null) 'listing': listing,
+      if (rowid != null) 'rowid': rowid,
+    });
+  }
+
+  Gv2LinksCompanion copyWith({
+    Value<String>? groupId,
+    Value<Uint8List>? linkId,
+    Value<Uint8List?>? link,
+    Value<bool>? automatic,
+    Value<int>? expiresAtMs,
+    Value<int?>? createdAtMs,
+    Value<int>? autoInvites,
+    Value<bool>? revoked,
+    Value<bool>? listing,
+    Value<int>? rowid,
+  }) {
+    return Gv2LinksCompanion(
+      groupId: groupId ?? this.groupId,
+      linkId: linkId ?? this.linkId,
+      link: link ?? this.link,
+      automatic: automatic ?? this.automatic,
+      expiresAtMs: expiresAtMs ?? this.expiresAtMs,
+      createdAtMs: createdAtMs ?? this.createdAtMs,
+      autoInvites: autoInvites ?? this.autoInvites,
+      revoked: revoked ?? this.revoked,
+      listing: listing ?? this.listing,
+      rowid: rowid ?? this.rowid,
+    );
+  }
+
+  @override
+  Map<String, Expression> toColumns(bool nullToAbsent) {
+    final map = <String, Expression>{};
+    if (groupId.present) {
+      map['group_id'] = Variable<String>(groupId.value);
+    }
+    if (linkId.present) {
+      map['link_id'] = Variable<Uint8List>(linkId.value);
+    }
+    if (link.present) {
+      map['link'] = Variable<Uint8List>(link.value);
+    }
+    if (automatic.present) {
+      map['automatic'] = Variable<bool>(automatic.value);
+    }
+    if (expiresAtMs.present) {
+      map['expires_at_ms'] = Variable<int>(expiresAtMs.value);
+    }
+    if (createdAtMs.present) {
+      map['created_at_ms'] = Variable<int>(createdAtMs.value);
+    }
+    if (autoInvites.present) {
+      map['auto_invites'] = Variable<int>(autoInvites.value);
+    }
+    if (revoked.present) {
+      map['revoked'] = Variable<bool>(revoked.value);
+    }
+    if (listing.present) {
+      map['listing'] = Variable<bool>(listing.value);
+    }
+    if (rowid.present) {
+      map['rowid'] = Variable<int>(rowid.value);
+    }
+    return map;
+  }
+
+  @override
+  String toString() {
+    return (StringBuffer('Gv2LinksCompanion(')
+          ..write('groupId: $groupId, ')
+          ..write('linkId: $linkId, ')
+          ..write('link: $link, ')
+          ..write('automatic: $automatic, ')
+          ..write('expiresAtMs: $expiresAtMs, ')
+          ..write('createdAtMs: $createdAtMs, ')
+          ..write('autoInvites: $autoInvites, ')
+          ..write('revoked: $revoked, ')
+          ..write('listing: $listing, ')
+          ..write('rowid: $rowid')
+          ..write(')'))
+        .toString();
+  }
+}
+
+class $Gv2JoinRequestsTable extends Gv2JoinRequests
+    with TableInfo<$Gv2JoinRequestsTable, Gv2JoinRequestRow> {
+  @override
+  final GeneratedDatabase attachedDatabase;
+  final String? _alias;
+  $Gv2JoinRequestsTable(this.attachedDatabase, [this._alias]);
+  static const VerificationMeta _idMeta = const VerificationMeta('id');
+  @override
+  late final GeneratedColumn<int> id = GeneratedColumn<int>(
+    'id',
+    aliasedName,
+    false,
+    hasAutoIncrement: true,
+    type: DriftSqlType.int,
+    requiredDuringInsert: false,
+    defaultConstraints: GeneratedColumn.constraintIsAlways(
+      'PRIMARY KEY AUTOINCREMENT',
+    ),
+  );
+  static const VerificationMeta _serverRowIdMeta = const VerificationMeta(
+    'serverRowId',
+  );
+  @override
+  late final GeneratedColumn<String> serverRowId = GeneratedColumn<String>(
+    'server_row_id',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: true,
+    defaultConstraints: GeneratedColumn.constraintIsAlways('UNIQUE'),
+  );
+  static const VerificationMeta _requesterMeta = const VerificationMeta(
+    'requester',
+  );
+  @override
+  late final GeneratedColumn<String> requester = GeneratedColumn<String>(
+    'requester',
+    aliasedName,
+    false,
+    additionalChecks: GeneratedColumn.checkTextLength(
+      minTextLength: 36,
+      maxTextLength: 36,
+    ),
+    type: DriftSqlType.string,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _linkMeta = const VerificationMeta('link');
+  @override
+  late final GeneratedColumn<Uint8List> link = GeneratedColumn<Uint8List>(
+    'link',
+    aliasedName,
+    false,
+    type: DriftSqlType.blob,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _receivedAtMsMeta = const VerificationMeta(
+    'receivedAtMs',
+  );
+  @override
+  late final GeneratedColumn<int> receivedAtMs = GeneratedColumn<int>(
+    'received_at_ms',
+    aliasedName,
+    false,
+    type: DriftSqlType.int,
+    requiredDuringInsert: true,
+  );
+  @override
+  late final GeneratedColumnWithTypeConverter<Gv2JoinRequestState, String>
+  state = GeneratedColumn<String>(
+    'state',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: true,
+  ).withConverter<Gv2JoinRequestState>($Gv2JoinRequestsTable.$converterstate);
+  static const VerificationMeta _groupIdMeta = const VerificationMeta(
+    'groupId',
+  );
+  @override
+  late final GeneratedColumn<String> groupId = GeneratedColumn<String>(
+    'group_id',
+    aliasedName,
+    true,
+    additionalChecks: GeneratedColumn.checkTextLength(
+      minTextLength: 64,
+      maxTextLength: 64,
+    ),
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _linkIdMeta = const VerificationMeta('linkId');
+  @override
+  late final GeneratedColumn<Uint8List> linkId = GeneratedColumn<Uint8List>(
+    'link_id',
+    aliasedName,
+    true,
+    type: DriftSqlType.blob,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _invitedAtMsMeta = const VerificationMeta(
+    'invitedAtMs',
+  );
+  @override
+  late final GeneratedColumn<int> invitedAtMs = GeneratedColumn<int>(
+    'invited_at_ms',
+    aliasedName,
+    true,
+    type: DriftSqlType.int,
+    requiredDuringInsert: false,
+  );
+  @override
+  List<GeneratedColumn> get $columns => [
+    id,
+    serverRowId,
+    requester,
+    link,
+    receivedAtMs,
+    state,
+    groupId,
+    linkId,
+    invitedAtMs,
+  ];
+  @override
+  String get aliasedName => _alias ?? actualTableName;
+  @override
+  String get actualTableName => $name;
+  static const String $name = 'gv2_join_requests';
+  @override
+  VerificationContext validateIntegrity(
+    Insertable<Gv2JoinRequestRow> instance, {
+    bool isInserting = false,
+  }) {
+    final context = VerificationContext();
+    final data = instance.toColumns(true);
+    if (data.containsKey('id')) {
+      context.handle(_idMeta, id.isAcceptableOrUnknown(data['id']!, _idMeta));
+    }
+    if (data.containsKey('server_row_id')) {
+      context.handle(
+        _serverRowIdMeta,
+        serverRowId.isAcceptableOrUnknown(
+          data['server_row_id']!,
+          _serverRowIdMeta,
+        ),
+      );
+    } else if (isInserting) {
+      context.missing(_serverRowIdMeta);
+    }
+    if (data.containsKey('requester')) {
+      context.handle(
+        _requesterMeta,
+        requester.isAcceptableOrUnknown(data['requester']!, _requesterMeta),
+      );
+    } else if (isInserting) {
+      context.missing(_requesterMeta);
+    }
+    if (data.containsKey('link')) {
+      context.handle(
+        _linkMeta,
+        link.isAcceptableOrUnknown(data['link']!, _linkMeta),
+      );
+    } else if (isInserting) {
+      context.missing(_linkMeta);
+    }
+    if (data.containsKey('received_at_ms')) {
+      context.handle(
+        _receivedAtMsMeta,
+        receivedAtMs.isAcceptableOrUnknown(
+          data['received_at_ms']!,
+          _receivedAtMsMeta,
+        ),
+      );
+    } else if (isInserting) {
+      context.missing(_receivedAtMsMeta);
+    }
+    if (data.containsKey('group_id')) {
+      context.handle(
+        _groupIdMeta,
+        groupId.isAcceptableOrUnknown(data['group_id']!, _groupIdMeta),
+      );
+    }
+    if (data.containsKey('link_id')) {
+      context.handle(
+        _linkIdMeta,
+        linkId.isAcceptableOrUnknown(data['link_id']!, _linkIdMeta),
+      );
+    }
+    if (data.containsKey('invited_at_ms')) {
+      context.handle(
+        _invitedAtMsMeta,
+        invitedAtMs.isAcceptableOrUnknown(
+          data['invited_at_ms']!,
+          _invitedAtMsMeta,
+        ),
+      );
+    }
+    return context;
+  }
+
+  @override
+  Set<GeneratedColumn> get $primaryKey => {id};
+  @override
+  Gv2JoinRequestRow map(Map<String, dynamic> data, {String? tablePrefix}) {
+    final effectivePrefix = tablePrefix != null ? '$tablePrefix.' : '';
+    return Gv2JoinRequestRow(
+      id: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}id'],
+      )!,
+      serverRowId: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}server_row_id'],
+      )!,
+      requester: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}requester'],
+      )!,
+      link: attachedDatabase.typeMapping.read(
+        DriftSqlType.blob,
+        data['${effectivePrefix}link'],
+      )!,
+      receivedAtMs: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}received_at_ms'],
+      )!,
+      state: $Gv2JoinRequestsTable.$converterstate.fromSql(
+        attachedDatabase.typeMapping.read(
+          DriftSqlType.string,
+          data['${effectivePrefix}state'],
+        )!,
+      ),
+      groupId: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}group_id'],
+      ),
+      linkId: attachedDatabase.typeMapping.read(
+        DriftSqlType.blob,
+        data['${effectivePrefix}link_id'],
+      ),
+      invitedAtMs: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}invited_at_ms'],
+      ),
+    );
+  }
+
+  @override
+  $Gv2JoinRequestsTable createAlias(String alias) {
+    return $Gv2JoinRequestsTable(attachedDatabase, alias);
+  }
+
+  static JsonTypeConverter2<Gv2JoinRequestState, String, String>
+  $converterstate = const EnumNameConverter<Gv2JoinRequestState>(
+    Gv2JoinRequestState.values,
+  );
+}
+
+class Gv2JoinRequestRow extends DataClass
+    implements Insertable<Gv2JoinRequestRow> {
+  final int id;
+
+  /// The 1:1 message it came in: a request delivered twice is kept once.
+  final String serverRowId;
+
+  /// The requester — the authenticated sender of the sealed message.
+  final String requester;
+
+  /// The link it named, as sent.
+  final Uint8List link;
+  final int receivedAtMs;
+  final Gv2JoinRequestState state;
+
+  /// The community the link opened for, once checked.
+  final String? groupId;
+  final Uint8List? linkId;
+
+  /// When the requester was invited from this device.
+  final int? invitedAtMs;
+  const Gv2JoinRequestRow({
+    required this.id,
+    required this.serverRowId,
+    required this.requester,
+    required this.link,
+    required this.receivedAtMs,
+    required this.state,
+    this.groupId,
+    this.linkId,
+    this.invitedAtMs,
+  });
+  @override
+  Map<String, Expression> toColumns(bool nullToAbsent) {
+    final map = <String, Expression>{};
+    map['id'] = Variable<int>(id);
+    map['server_row_id'] = Variable<String>(serverRowId);
+    map['requester'] = Variable<String>(requester);
+    map['link'] = Variable<Uint8List>(link);
+    map['received_at_ms'] = Variable<int>(receivedAtMs);
+    {
+      map['state'] = Variable<String>(
+        $Gv2JoinRequestsTable.$converterstate.toSql(state),
+      );
+    }
+    if (!nullToAbsent || groupId != null) {
+      map['group_id'] = Variable<String>(groupId);
+    }
+    if (!nullToAbsent || linkId != null) {
+      map['link_id'] = Variable<Uint8List>(linkId);
+    }
+    if (!nullToAbsent || invitedAtMs != null) {
+      map['invited_at_ms'] = Variable<int>(invitedAtMs);
+    }
+    return map;
+  }
+
+  Gv2JoinRequestsCompanion toCompanion(bool nullToAbsent) {
+    return Gv2JoinRequestsCompanion(
+      id: Value(id),
+      serverRowId: Value(serverRowId),
+      requester: Value(requester),
+      link: Value(link),
+      receivedAtMs: Value(receivedAtMs),
+      state: Value(state),
+      groupId: groupId == null && nullToAbsent
+          ? const Value.absent()
+          : Value(groupId),
+      linkId: linkId == null && nullToAbsent
+          ? const Value.absent()
+          : Value(linkId),
+      invitedAtMs: invitedAtMs == null && nullToAbsent
+          ? const Value.absent()
+          : Value(invitedAtMs),
+    );
+  }
+
+  factory Gv2JoinRequestRow.fromJson(
+    Map<String, dynamic> json, {
+    ValueSerializer? serializer,
+  }) {
+    serializer ??= driftRuntimeOptions.defaultSerializer;
+    return Gv2JoinRequestRow(
+      id: serializer.fromJson<int>(json['id']),
+      serverRowId: serializer.fromJson<String>(json['serverRowId']),
+      requester: serializer.fromJson<String>(json['requester']),
+      link: serializer.fromJson<Uint8List>(json['link']),
+      receivedAtMs: serializer.fromJson<int>(json['receivedAtMs']),
+      state: $Gv2JoinRequestsTable.$converterstate.fromJson(
+        serializer.fromJson<String>(json['state']),
+      ),
+      groupId: serializer.fromJson<String?>(json['groupId']),
+      linkId: serializer.fromJson<Uint8List?>(json['linkId']),
+      invitedAtMs: serializer.fromJson<int?>(json['invitedAtMs']),
+    );
+  }
+  @override
+  Map<String, dynamic> toJson({ValueSerializer? serializer}) {
+    serializer ??= driftRuntimeOptions.defaultSerializer;
+    return <String, dynamic>{
+      'id': serializer.toJson<int>(id),
+      'serverRowId': serializer.toJson<String>(serverRowId),
+      'requester': serializer.toJson<String>(requester),
+      'link': serializer.toJson<Uint8List>(link),
+      'receivedAtMs': serializer.toJson<int>(receivedAtMs),
+      'state': serializer.toJson<String>(
+        $Gv2JoinRequestsTable.$converterstate.toJson(state),
+      ),
+      'groupId': serializer.toJson<String?>(groupId),
+      'linkId': serializer.toJson<Uint8List?>(linkId),
+      'invitedAtMs': serializer.toJson<int?>(invitedAtMs),
+    };
+  }
+
+  Gv2JoinRequestRow copyWith({
+    int? id,
+    String? serverRowId,
+    String? requester,
+    Uint8List? link,
+    int? receivedAtMs,
+    Gv2JoinRequestState? state,
+    Value<String?> groupId = const Value.absent(),
+    Value<Uint8List?> linkId = const Value.absent(),
+    Value<int?> invitedAtMs = const Value.absent(),
+  }) => Gv2JoinRequestRow(
+    id: id ?? this.id,
+    serverRowId: serverRowId ?? this.serverRowId,
+    requester: requester ?? this.requester,
+    link: link ?? this.link,
+    receivedAtMs: receivedAtMs ?? this.receivedAtMs,
+    state: state ?? this.state,
+    groupId: groupId.present ? groupId.value : this.groupId,
+    linkId: linkId.present ? linkId.value : this.linkId,
+    invitedAtMs: invitedAtMs.present ? invitedAtMs.value : this.invitedAtMs,
+  );
+  Gv2JoinRequestRow copyWithCompanion(Gv2JoinRequestsCompanion data) {
+    return Gv2JoinRequestRow(
+      id: data.id.present ? data.id.value : this.id,
+      serverRowId: data.serverRowId.present
+          ? data.serverRowId.value
+          : this.serverRowId,
+      requester: data.requester.present ? data.requester.value : this.requester,
+      link: data.link.present ? data.link.value : this.link,
+      receivedAtMs: data.receivedAtMs.present
+          ? data.receivedAtMs.value
+          : this.receivedAtMs,
+      state: data.state.present ? data.state.value : this.state,
+      groupId: data.groupId.present ? data.groupId.value : this.groupId,
+      linkId: data.linkId.present ? data.linkId.value : this.linkId,
+      invitedAtMs: data.invitedAtMs.present
+          ? data.invitedAtMs.value
+          : this.invitedAtMs,
+    );
+  }
+
+  @override
+  String toString() {
+    return (StringBuffer('Gv2JoinRequestRow(')
+          ..write('id: $id, ')
+          ..write('serverRowId: $serverRowId, ')
+          ..write('requester: $requester, ')
+          ..write('link: $link, ')
+          ..write('receivedAtMs: $receivedAtMs, ')
+          ..write('state: $state, ')
+          ..write('groupId: $groupId, ')
+          ..write('linkId: $linkId, ')
+          ..write('invitedAtMs: $invitedAtMs')
+          ..write(')'))
+        .toString();
+  }
+
+  @override
+  int get hashCode => Object.hash(
+    id,
+    serverRowId,
+    requester,
+    $driftBlobEquality.hash(link),
+    receivedAtMs,
+    state,
+    groupId,
+    $driftBlobEquality.hash(linkId),
+    invitedAtMs,
+  );
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      (other is Gv2JoinRequestRow &&
+          other.id == this.id &&
+          other.serverRowId == this.serverRowId &&
+          other.requester == this.requester &&
+          $driftBlobEquality.equals(other.link, this.link) &&
+          other.receivedAtMs == this.receivedAtMs &&
+          other.state == this.state &&
+          other.groupId == this.groupId &&
+          $driftBlobEquality.equals(other.linkId, this.linkId) &&
+          other.invitedAtMs == this.invitedAtMs);
+}
+
+class Gv2JoinRequestsCompanion extends UpdateCompanion<Gv2JoinRequestRow> {
+  final Value<int> id;
+  final Value<String> serverRowId;
+  final Value<String> requester;
+  final Value<Uint8List> link;
+  final Value<int> receivedAtMs;
+  final Value<Gv2JoinRequestState> state;
+  final Value<String?> groupId;
+  final Value<Uint8List?> linkId;
+  final Value<int?> invitedAtMs;
+  const Gv2JoinRequestsCompanion({
+    this.id = const Value.absent(),
+    this.serverRowId = const Value.absent(),
+    this.requester = const Value.absent(),
+    this.link = const Value.absent(),
+    this.receivedAtMs = const Value.absent(),
+    this.state = const Value.absent(),
+    this.groupId = const Value.absent(),
+    this.linkId = const Value.absent(),
+    this.invitedAtMs = const Value.absent(),
+  });
+  Gv2JoinRequestsCompanion.insert({
+    this.id = const Value.absent(),
+    required String serverRowId,
+    required String requester,
+    required Uint8List link,
+    required int receivedAtMs,
+    required Gv2JoinRequestState state,
+    this.groupId = const Value.absent(),
+    this.linkId = const Value.absent(),
+    this.invitedAtMs = const Value.absent(),
+  }) : serverRowId = Value(serverRowId),
+       requester = Value(requester),
+       link = Value(link),
+       receivedAtMs = Value(receivedAtMs),
+       state = Value(state);
+  static Insertable<Gv2JoinRequestRow> custom({
+    Expression<int>? id,
+    Expression<String>? serverRowId,
+    Expression<String>? requester,
+    Expression<Uint8List>? link,
+    Expression<int>? receivedAtMs,
+    Expression<String>? state,
+    Expression<String>? groupId,
+    Expression<Uint8List>? linkId,
+    Expression<int>? invitedAtMs,
+  }) {
+    return RawValuesInsertable({
+      if (id != null) 'id': id,
+      if (serverRowId != null) 'server_row_id': serverRowId,
+      if (requester != null) 'requester': requester,
+      if (link != null) 'link': link,
+      if (receivedAtMs != null) 'received_at_ms': receivedAtMs,
+      if (state != null) 'state': state,
+      if (groupId != null) 'group_id': groupId,
+      if (linkId != null) 'link_id': linkId,
+      if (invitedAtMs != null) 'invited_at_ms': invitedAtMs,
+    });
+  }
+
+  Gv2JoinRequestsCompanion copyWith({
+    Value<int>? id,
+    Value<String>? serverRowId,
+    Value<String>? requester,
+    Value<Uint8List>? link,
+    Value<int>? receivedAtMs,
+    Value<Gv2JoinRequestState>? state,
+    Value<String?>? groupId,
+    Value<Uint8List?>? linkId,
+    Value<int?>? invitedAtMs,
+  }) {
+    return Gv2JoinRequestsCompanion(
+      id: id ?? this.id,
+      serverRowId: serverRowId ?? this.serverRowId,
+      requester: requester ?? this.requester,
+      link: link ?? this.link,
+      receivedAtMs: receivedAtMs ?? this.receivedAtMs,
+      state: state ?? this.state,
+      groupId: groupId ?? this.groupId,
+      linkId: linkId ?? this.linkId,
+      invitedAtMs: invitedAtMs ?? this.invitedAtMs,
+    );
+  }
+
+  @override
+  Map<String, Expression> toColumns(bool nullToAbsent) {
+    final map = <String, Expression>{};
+    if (id.present) {
+      map['id'] = Variable<int>(id.value);
+    }
+    if (serverRowId.present) {
+      map['server_row_id'] = Variable<String>(serverRowId.value);
+    }
+    if (requester.present) {
+      map['requester'] = Variable<String>(requester.value);
+    }
+    if (link.present) {
+      map['link'] = Variable<Uint8List>(link.value);
+    }
+    if (receivedAtMs.present) {
+      map['received_at_ms'] = Variable<int>(receivedAtMs.value);
+    }
+    if (state.present) {
+      map['state'] = Variable<String>(
+        $Gv2JoinRequestsTable.$converterstate.toSql(state.value),
+      );
+    }
+    if (groupId.present) {
+      map['group_id'] = Variable<String>(groupId.value);
+    }
+    if (linkId.present) {
+      map['link_id'] = Variable<Uint8List>(linkId.value);
+    }
+    if (invitedAtMs.present) {
+      map['invited_at_ms'] = Variable<int>(invitedAtMs.value);
+    }
+    return map;
+  }
+
+  @override
+  String toString() {
+    return (StringBuffer('Gv2JoinRequestsCompanion(')
+          ..write('id: $id, ')
+          ..write('serverRowId: $serverRowId, ')
+          ..write('requester: $requester, ')
+          ..write('link: $link, ')
+          ..write('receivedAtMs: $receivedAtMs, ')
+          ..write('state: $state, ')
+          ..write('groupId: $groupId, ')
+          ..write('linkId: $linkId, ')
+          ..write('invitedAtMs: $invitedAtMs')
+          ..write(')'))
+        .toString();
+  }
+}
+
+class $Gv2RemovedAccountsTable extends Gv2RemovedAccounts
+    with TableInfo<$Gv2RemovedAccountsTable, Gv2RemovedAccountRow> {
+  @override
+  final GeneratedDatabase attachedDatabase;
+  final String? _alias;
+  $Gv2RemovedAccountsTable(this.attachedDatabase, [this._alias]);
+  static const VerificationMeta _groupIdMeta = const VerificationMeta(
+    'groupId',
+  );
+  @override
+  late final GeneratedColumn<String> groupId = GeneratedColumn<String>(
+    'group_id',
+    aliasedName,
+    false,
+    additionalChecks: GeneratedColumn.checkTextLength(
+      minTextLength: 64,
+      maxTextLength: 64,
+    ),
+    type: DriftSqlType.string,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _snowIdMeta = const VerificationMeta('snowId');
+  @override
+  late final GeneratedColumn<String> snowId = GeneratedColumn<String>(
+    'snow_id',
+    aliasedName,
+    false,
+    additionalChecks: GeneratedColumn.checkTextLength(
+      minTextLength: 36,
+      maxTextLength: 36,
+    ),
+    type: DriftSqlType.string,
+    requiredDuringInsert: true,
+  );
+  @override
+  List<GeneratedColumn> get $columns => [groupId, snowId];
+  @override
+  String get aliasedName => _alias ?? actualTableName;
+  @override
+  String get actualTableName => $name;
+  static const String $name = 'gv2_removed_accounts';
+  @override
+  VerificationContext validateIntegrity(
+    Insertable<Gv2RemovedAccountRow> instance, {
+    bool isInserting = false,
+  }) {
+    final context = VerificationContext();
+    final data = instance.toColumns(true);
+    if (data.containsKey('group_id')) {
+      context.handle(
+        _groupIdMeta,
+        groupId.isAcceptableOrUnknown(data['group_id']!, _groupIdMeta),
+      );
+    } else if (isInserting) {
+      context.missing(_groupIdMeta);
+    }
+    if (data.containsKey('snow_id')) {
+      context.handle(
+        _snowIdMeta,
+        snowId.isAcceptableOrUnknown(data['snow_id']!, _snowIdMeta),
+      );
+    } else if (isInserting) {
+      context.missing(_snowIdMeta);
+    }
+    return context;
+  }
+
+  @override
+  Set<GeneratedColumn> get $primaryKey => {groupId, snowId};
+  @override
+  Gv2RemovedAccountRow map(Map<String, dynamic> data, {String? tablePrefix}) {
+    final effectivePrefix = tablePrefix != null ? '$tablePrefix.' : '';
+    return Gv2RemovedAccountRow(
+      groupId: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}group_id'],
+      )!,
+      snowId: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}snow_id'],
+      )!,
+    );
+  }
+
+  @override
+  $Gv2RemovedAccountsTable createAlias(String alias) {
+    return $Gv2RemovedAccountsTable(attachedDatabase, alias);
+  }
+}
+
+class Gv2RemovedAccountRow extends DataClass
+    implements Insertable<Gv2RemovedAccountRow> {
+  final String groupId;
+  final String snowId;
+  const Gv2RemovedAccountRow({required this.groupId, required this.snowId});
+  @override
+  Map<String, Expression> toColumns(bool nullToAbsent) {
+    final map = <String, Expression>{};
+    map['group_id'] = Variable<String>(groupId);
+    map['snow_id'] = Variable<String>(snowId);
+    return map;
+  }
+
+  Gv2RemovedAccountsCompanion toCompanion(bool nullToAbsent) {
+    return Gv2RemovedAccountsCompanion(
+      groupId: Value(groupId),
+      snowId: Value(snowId),
+    );
+  }
+
+  factory Gv2RemovedAccountRow.fromJson(
+    Map<String, dynamic> json, {
+    ValueSerializer? serializer,
+  }) {
+    serializer ??= driftRuntimeOptions.defaultSerializer;
+    return Gv2RemovedAccountRow(
+      groupId: serializer.fromJson<String>(json['groupId']),
+      snowId: serializer.fromJson<String>(json['snowId']),
+    );
+  }
+  @override
+  Map<String, dynamic> toJson({ValueSerializer? serializer}) {
+    serializer ??= driftRuntimeOptions.defaultSerializer;
+    return <String, dynamic>{
+      'groupId': serializer.toJson<String>(groupId),
+      'snowId': serializer.toJson<String>(snowId),
+    };
+  }
+
+  Gv2RemovedAccountRow copyWith({String? groupId, String? snowId}) =>
+      Gv2RemovedAccountRow(
+        groupId: groupId ?? this.groupId,
+        snowId: snowId ?? this.snowId,
+      );
+  Gv2RemovedAccountRow copyWithCompanion(Gv2RemovedAccountsCompanion data) {
+    return Gv2RemovedAccountRow(
+      groupId: data.groupId.present ? data.groupId.value : this.groupId,
+      snowId: data.snowId.present ? data.snowId.value : this.snowId,
+    );
+  }
+
+  @override
+  String toString() {
+    return (StringBuffer('Gv2RemovedAccountRow(')
+          ..write('groupId: $groupId, ')
+          ..write('snowId: $snowId')
+          ..write(')'))
+        .toString();
+  }
+
+  @override
+  int get hashCode => Object.hash(groupId, snowId);
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      (other is Gv2RemovedAccountRow &&
+          other.groupId == this.groupId &&
+          other.snowId == this.snowId);
+}
+
+class Gv2RemovedAccountsCompanion
+    extends UpdateCompanion<Gv2RemovedAccountRow> {
+  final Value<String> groupId;
+  final Value<String> snowId;
+  final Value<int> rowid;
+  const Gv2RemovedAccountsCompanion({
+    this.groupId = const Value.absent(),
+    this.snowId = const Value.absent(),
+    this.rowid = const Value.absent(),
+  });
+  Gv2RemovedAccountsCompanion.insert({
+    required String groupId,
+    required String snowId,
+    this.rowid = const Value.absent(),
+  }) : groupId = Value(groupId),
+       snowId = Value(snowId);
+  static Insertable<Gv2RemovedAccountRow> custom({
+    Expression<String>? groupId,
+    Expression<String>? snowId,
+    Expression<int>? rowid,
+  }) {
+    return RawValuesInsertable({
+      if (groupId != null) 'group_id': groupId,
+      if (snowId != null) 'snow_id': snowId,
+      if (rowid != null) 'rowid': rowid,
+    });
+  }
+
+  Gv2RemovedAccountsCompanion copyWith({
+    Value<String>? groupId,
+    Value<String>? snowId,
+    Value<int>? rowid,
+  }) {
+    return Gv2RemovedAccountsCompanion(
+      groupId: groupId ?? this.groupId,
+      snowId: snowId ?? this.snowId,
+      rowid: rowid ?? this.rowid,
+    );
+  }
+
+  @override
+  Map<String, Expression> toColumns(bool nullToAbsent) {
+    final map = <String, Expression>{};
+    if (groupId.present) {
+      map['group_id'] = Variable<String>(groupId.value);
+    }
+    if (snowId.present) {
+      map['snow_id'] = Variable<String>(snowId.value);
+    }
+    if (rowid.present) {
+      map['rowid'] = Variable<int>(rowid.value);
+    }
+    return map;
+  }
+
+  @override
+  String toString() {
+    return (StringBuffer('Gv2RemovedAccountsCompanion(')
+          ..write('groupId: $groupId, ')
+          ..write('snowId: $snowId, ')
+          ..write('rowid: $rowid')
+          ..write(')'))
+        .toString();
+  }
+}
+
+class $Gv2ListingsTable extends Gv2Listings
+    with TableInfo<$Gv2ListingsTable, Gv2ListingRow> {
+  @override
+  final GeneratedDatabase attachedDatabase;
+  final String? _alias;
+  $Gv2ListingsTable(this.attachedDatabase, [this._alias]);
+  static const VerificationMeta _groupIdMeta = const VerificationMeta(
+    'groupId',
+  );
+  @override
+  late final GeneratedColumn<String> groupId = GeneratedColumn<String>(
+    'group_id',
+    aliasedName,
+    false,
+    additionalChecks: GeneratedColumn.checkTextLength(
+      minTextLength: 64,
+      maxTextLength: 64,
+    ),
+    type: DriftSqlType.string,
+    requiredDuringInsert: true,
+  );
+  @override
+  late final GeneratedColumnWithTypeConverter<Gv2ListingState, String> state =
+      GeneratedColumn<String>(
+        'state',
+        aliasedName,
+        false,
+        type: DriftSqlType.string,
+        requiredDuringInsert: true,
+      ).withConverter<Gv2ListingState>($Gv2ListingsTable.$converterstate);
+  static const VerificationMeta _versionMeta = const VerificationMeta(
+    'version',
+  );
+  @override
+  late final GeneratedColumn<int> version = GeneratedColumn<int>(
+    'version',
+    aliasedName,
+    false,
+    type: DriftSqlType.int,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _automaticMeta = const VerificationMeta(
+    'automatic',
+  );
+  @override
+  late final GeneratedColumn<bool> automatic = GeneratedColumn<bool>(
+    'automatic',
+    aliasedName,
+    false,
+    type: DriftSqlType.bool,
+    requiredDuringInsert: true,
+    defaultConstraints: GeneratedColumn.constraintIsAlways(
+      'CHECK ("automatic" IN (0, 1))',
+    ),
+  );
+  static const VerificationMeta _linkIdMeta = const VerificationMeta('linkId');
+  @override
+  late final GeneratedColumn<Uint8List> linkId = GeneratedColumn<Uint8List>(
+    'link_id',
+    aliasedName,
+    true,
+    type: DriftSqlType.blob,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _linkExpiresAtMsMeta = const VerificationMeta(
+    'linkExpiresAtMs',
+  );
+  @override
+  late final GeneratedColumn<int> linkExpiresAtMs = GeneratedColumn<int>(
+    'link_expires_at_ms',
+    aliasedName,
+    false,
+    type: DriftSqlType.int,
+    requiredDuringInsert: false,
+    defaultValue: const Constant(0),
+  );
+  static const VerificationMeta _linkEpochMeta = const VerificationMeta(
+    'linkEpoch',
+  );
+  @override
+  late final GeneratedColumn<int> linkEpoch = GeneratedColumn<int>(
+    'link_epoch',
+    aliasedName,
+    false,
+    type: DriftSqlType.int,
+    requiredDuringInsert: false,
+    defaultValue: const Constant(0),
+  );
+  static const VerificationMeta _nameMeta = const VerificationMeta('name');
+  @override
+  late final GeneratedColumn<String> name = GeneratedColumn<String>(
+    'name',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+    defaultValue: const Constant(''),
+  );
+  static const VerificationMeta _descriptionMeta = const VerificationMeta(
+    'description',
+  );
+  @override
+  late final GeneratedColumn<String> description = GeneratedColumn<String>(
+    'description',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+    defaultValue: const Constant(''),
+  );
+  static const VerificationMeta _categoryMeta = const VerificationMeta(
+    'category',
+  );
+  @override
+  late final GeneratedColumn<int> category = GeneratedColumn<int>(
+    'category',
+    aliasedName,
+    false,
+    type: DriftSqlType.int,
+    requiredDuringInsert: false,
+    defaultValue: const Constant(0),
+  );
+  static const VerificationMeta _recordMeta = const VerificationMeta('record');
+  @override
+  late final GeneratedColumn<Uint8List> record = GeneratedColumn<Uint8List>(
+    'record',
+    aliasedName,
+    false,
+    type: DriftSqlType.blob,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _confirmedAtMsMeta = const VerificationMeta(
+    'confirmedAtMs',
+  );
+  @override
+  late final GeneratedColumn<int> confirmedAtMs = GeneratedColumn<int>(
+    'confirmed_at_ms',
+    aliasedName,
+    true,
+    type: DriftSqlType.int,
+    requiredDuringInsert: false,
+  );
+  @override
+  List<GeneratedColumn> get $columns => [
+    groupId,
+    state,
+    version,
+    automatic,
+    linkId,
+    linkExpiresAtMs,
+    linkEpoch,
+    name,
+    description,
+    category,
+    record,
+    confirmedAtMs,
+  ];
+  @override
+  String get aliasedName => _alias ?? actualTableName;
+  @override
+  String get actualTableName => $name;
+  static const String $name = 'gv2_listings';
+  @override
+  VerificationContext validateIntegrity(
+    Insertable<Gv2ListingRow> instance, {
+    bool isInserting = false,
+  }) {
+    final context = VerificationContext();
+    final data = instance.toColumns(true);
+    if (data.containsKey('group_id')) {
+      context.handle(
+        _groupIdMeta,
+        groupId.isAcceptableOrUnknown(data['group_id']!, _groupIdMeta),
+      );
+    } else if (isInserting) {
+      context.missing(_groupIdMeta);
+    }
+    if (data.containsKey('version')) {
+      context.handle(
+        _versionMeta,
+        version.isAcceptableOrUnknown(data['version']!, _versionMeta),
+      );
+    } else if (isInserting) {
+      context.missing(_versionMeta);
+    }
+    if (data.containsKey('automatic')) {
+      context.handle(
+        _automaticMeta,
+        automatic.isAcceptableOrUnknown(data['automatic']!, _automaticMeta),
+      );
+    } else if (isInserting) {
+      context.missing(_automaticMeta);
+    }
+    if (data.containsKey('link_id')) {
+      context.handle(
+        _linkIdMeta,
+        linkId.isAcceptableOrUnknown(data['link_id']!, _linkIdMeta),
+      );
+    }
+    if (data.containsKey('link_expires_at_ms')) {
+      context.handle(
+        _linkExpiresAtMsMeta,
+        linkExpiresAtMs.isAcceptableOrUnknown(
+          data['link_expires_at_ms']!,
+          _linkExpiresAtMsMeta,
+        ),
+      );
+    }
+    if (data.containsKey('link_epoch')) {
+      context.handle(
+        _linkEpochMeta,
+        linkEpoch.isAcceptableOrUnknown(data['link_epoch']!, _linkEpochMeta),
+      );
+    }
+    if (data.containsKey('name')) {
+      context.handle(
+        _nameMeta,
+        name.isAcceptableOrUnknown(data['name']!, _nameMeta),
+      );
+    }
+    if (data.containsKey('description')) {
+      context.handle(
+        _descriptionMeta,
+        description.isAcceptableOrUnknown(
+          data['description']!,
+          _descriptionMeta,
+        ),
+      );
+    }
+    if (data.containsKey('category')) {
+      context.handle(
+        _categoryMeta,
+        category.isAcceptableOrUnknown(data['category']!, _categoryMeta),
+      );
+    }
+    if (data.containsKey('record')) {
+      context.handle(
+        _recordMeta,
+        record.isAcceptableOrUnknown(data['record']!, _recordMeta),
+      );
+    } else if (isInserting) {
+      context.missing(_recordMeta);
+    }
+    if (data.containsKey('confirmed_at_ms')) {
+      context.handle(
+        _confirmedAtMsMeta,
+        confirmedAtMs.isAcceptableOrUnknown(
+          data['confirmed_at_ms']!,
+          _confirmedAtMsMeta,
+        ),
+      );
+    }
+    return context;
+  }
+
+  @override
+  Set<GeneratedColumn> get $primaryKey => {groupId};
+  @override
+  Gv2ListingRow map(Map<String, dynamic> data, {String? tablePrefix}) {
+    final effectivePrefix = tablePrefix != null ? '$tablePrefix.' : '';
+    return Gv2ListingRow(
+      groupId: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}group_id'],
+      )!,
+      state: $Gv2ListingsTable.$converterstate.fromSql(
+        attachedDatabase.typeMapping.read(
+          DriftSqlType.string,
+          data['${effectivePrefix}state'],
+        )!,
+      ),
+      version: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}version'],
+      )!,
+      automatic: attachedDatabase.typeMapping.read(
+        DriftSqlType.bool,
+        data['${effectivePrefix}automatic'],
+      )!,
+      linkId: attachedDatabase.typeMapping.read(
+        DriftSqlType.blob,
+        data['${effectivePrefix}link_id'],
+      ),
+      linkExpiresAtMs: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}link_expires_at_ms'],
+      )!,
+      linkEpoch: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}link_epoch'],
+      )!,
+      name: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}name'],
+      )!,
+      description: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}description'],
+      )!,
+      category: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}category'],
+      )!,
+      record: attachedDatabase.typeMapping.read(
+        DriftSqlType.blob,
+        data['${effectivePrefix}record'],
+      )!,
+      confirmedAtMs: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}confirmed_at_ms'],
+      ),
+    );
+  }
+
+  @override
+  $Gv2ListingsTable createAlias(String alias) {
+    return $Gv2ListingsTable(attachedDatabase, alias);
+  }
+
+  static JsonTypeConverter2<Gv2ListingState, String, String> $converterstate =
+      const EnumNameConverter<Gv2ListingState>(Gv2ListingState.values);
+}
+
+class Gv2ListingRow extends DataClass implements Insertable<Gv2ListingRow> {
+  final String groupId;
+  final Gv2ListingState state;
+
+  /// The version of [record] (u64 below 2^63): every new record is greater.
+  final int version;
+
+  /// Whether the listing's links invite at once (else an admin approves).
+  final bool automatic;
+
+  /// The link the listing carries: its id, expiry and link epoch (a link of another epoch admits no one).
+  final Uint8List? linkId;
+  final int linkExpiresAtMs;
+  final int linkEpoch;
+
+  /// What the listing says, as published (the valid title's name, description and category at the time).
+  final String name;
+  final String description;
+  final int category;
+
+  /// The signed record last made (appendix A.12) — sent again until [confirmedAtMs] is set.
+  final Uint8List record;
+
+  /// When the server took [record]; null while it has not.
+  final int? confirmedAtMs;
+  const Gv2ListingRow({
+    required this.groupId,
+    required this.state,
+    required this.version,
+    required this.automatic,
+    this.linkId,
+    required this.linkExpiresAtMs,
+    required this.linkEpoch,
+    required this.name,
+    required this.description,
+    required this.category,
+    required this.record,
+    this.confirmedAtMs,
+  });
+  @override
+  Map<String, Expression> toColumns(bool nullToAbsent) {
+    final map = <String, Expression>{};
+    map['group_id'] = Variable<String>(groupId);
+    {
+      map['state'] = Variable<String>(
+        $Gv2ListingsTable.$converterstate.toSql(state),
+      );
+    }
+    map['version'] = Variable<int>(version);
+    map['automatic'] = Variable<bool>(automatic);
+    if (!nullToAbsent || linkId != null) {
+      map['link_id'] = Variable<Uint8List>(linkId);
+    }
+    map['link_expires_at_ms'] = Variable<int>(linkExpiresAtMs);
+    map['link_epoch'] = Variable<int>(linkEpoch);
+    map['name'] = Variable<String>(name);
+    map['description'] = Variable<String>(description);
+    map['category'] = Variable<int>(category);
+    map['record'] = Variable<Uint8List>(record);
+    if (!nullToAbsent || confirmedAtMs != null) {
+      map['confirmed_at_ms'] = Variable<int>(confirmedAtMs);
+    }
+    return map;
+  }
+
+  Gv2ListingsCompanion toCompanion(bool nullToAbsent) {
+    return Gv2ListingsCompanion(
+      groupId: Value(groupId),
+      state: Value(state),
+      version: Value(version),
+      automatic: Value(automatic),
+      linkId: linkId == null && nullToAbsent
+          ? const Value.absent()
+          : Value(linkId),
+      linkExpiresAtMs: Value(linkExpiresAtMs),
+      linkEpoch: Value(linkEpoch),
+      name: Value(name),
+      description: Value(description),
+      category: Value(category),
+      record: Value(record),
+      confirmedAtMs: confirmedAtMs == null && nullToAbsent
+          ? const Value.absent()
+          : Value(confirmedAtMs),
+    );
+  }
+
+  factory Gv2ListingRow.fromJson(
+    Map<String, dynamic> json, {
+    ValueSerializer? serializer,
+  }) {
+    serializer ??= driftRuntimeOptions.defaultSerializer;
+    return Gv2ListingRow(
+      groupId: serializer.fromJson<String>(json['groupId']),
+      state: $Gv2ListingsTable.$converterstate.fromJson(
+        serializer.fromJson<String>(json['state']),
+      ),
+      version: serializer.fromJson<int>(json['version']),
+      automatic: serializer.fromJson<bool>(json['automatic']),
+      linkId: serializer.fromJson<Uint8List?>(json['linkId']),
+      linkExpiresAtMs: serializer.fromJson<int>(json['linkExpiresAtMs']),
+      linkEpoch: serializer.fromJson<int>(json['linkEpoch']),
+      name: serializer.fromJson<String>(json['name']),
+      description: serializer.fromJson<String>(json['description']),
+      category: serializer.fromJson<int>(json['category']),
+      record: serializer.fromJson<Uint8List>(json['record']),
+      confirmedAtMs: serializer.fromJson<int?>(json['confirmedAtMs']),
+    );
+  }
+  @override
+  Map<String, dynamic> toJson({ValueSerializer? serializer}) {
+    serializer ??= driftRuntimeOptions.defaultSerializer;
+    return <String, dynamic>{
+      'groupId': serializer.toJson<String>(groupId),
+      'state': serializer.toJson<String>(
+        $Gv2ListingsTable.$converterstate.toJson(state),
+      ),
+      'version': serializer.toJson<int>(version),
+      'automatic': serializer.toJson<bool>(automatic),
+      'linkId': serializer.toJson<Uint8List?>(linkId),
+      'linkExpiresAtMs': serializer.toJson<int>(linkExpiresAtMs),
+      'linkEpoch': serializer.toJson<int>(linkEpoch),
+      'name': serializer.toJson<String>(name),
+      'description': serializer.toJson<String>(description),
+      'category': serializer.toJson<int>(category),
+      'record': serializer.toJson<Uint8List>(record),
+      'confirmedAtMs': serializer.toJson<int?>(confirmedAtMs),
+    };
+  }
+
+  Gv2ListingRow copyWith({
+    String? groupId,
+    Gv2ListingState? state,
+    int? version,
+    bool? automatic,
+    Value<Uint8List?> linkId = const Value.absent(),
+    int? linkExpiresAtMs,
+    int? linkEpoch,
+    String? name,
+    String? description,
+    int? category,
+    Uint8List? record,
+    Value<int?> confirmedAtMs = const Value.absent(),
+  }) => Gv2ListingRow(
+    groupId: groupId ?? this.groupId,
+    state: state ?? this.state,
+    version: version ?? this.version,
+    automatic: automatic ?? this.automatic,
+    linkId: linkId.present ? linkId.value : this.linkId,
+    linkExpiresAtMs: linkExpiresAtMs ?? this.linkExpiresAtMs,
+    linkEpoch: linkEpoch ?? this.linkEpoch,
+    name: name ?? this.name,
+    description: description ?? this.description,
+    category: category ?? this.category,
+    record: record ?? this.record,
+    confirmedAtMs: confirmedAtMs.present
+        ? confirmedAtMs.value
+        : this.confirmedAtMs,
+  );
+  Gv2ListingRow copyWithCompanion(Gv2ListingsCompanion data) {
+    return Gv2ListingRow(
+      groupId: data.groupId.present ? data.groupId.value : this.groupId,
+      state: data.state.present ? data.state.value : this.state,
+      version: data.version.present ? data.version.value : this.version,
+      automatic: data.automatic.present ? data.automatic.value : this.automatic,
+      linkId: data.linkId.present ? data.linkId.value : this.linkId,
+      linkExpiresAtMs: data.linkExpiresAtMs.present
+          ? data.linkExpiresAtMs.value
+          : this.linkExpiresAtMs,
+      linkEpoch: data.linkEpoch.present ? data.linkEpoch.value : this.linkEpoch,
+      name: data.name.present ? data.name.value : this.name,
+      description: data.description.present
+          ? data.description.value
+          : this.description,
+      category: data.category.present ? data.category.value : this.category,
+      record: data.record.present ? data.record.value : this.record,
+      confirmedAtMs: data.confirmedAtMs.present
+          ? data.confirmedAtMs.value
+          : this.confirmedAtMs,
+    );
+  }
+
+  @override
+  String toString() {
+    return (StringBuffer('Gv2ListingRow(')
+          ..write('groupId: $groupId, ')
+          ..write('state: $state, ')
+          ..write('version: $version, ')
+          ..write('automatic: $automatic, ')
+          ..write('linkId: $linkId, ')
+          ..write('linkExpiresAtMs: $linkExpiresAtMs, ')
+          ..write('linkEpoch: $linkEpoch, ')
+          ..write('name: $name, ')
+          ..write('description: $description, ')
+          ..write('category: $category, ')
+          ..write('record: $record, ')
+          ..write('confirmedAtMs: $confirmedAtMs')
+          ..write(')'))
+        .toString();
+  }
+
+  @override
+  int get hashCode => Object.hash(
+    groupId,
+    state,
+    version,
+    automatic,
+    $driftBlobEquality.hash(linkId),
+    linkExpiresAtMs,
+    linkEpoch,
+    name,
+    description,
+    category,
+    $driftBlobEquality.hash(record),
+    confirmedAtMs,
+  );
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      (other is Gv2ListingRow &&
+          other.groupId == this.groupId &&
+          other.state == this.state &&
+          other.version == this.version &&
+          other.automatic == this.automatic &&
+          $driftBlobEquality.equals(other.linkId, this.linkId) &&
+          other.linkExpiresAtMs == this.linkExpiresAtMs &&
+          other.linkEpoch == this.linkEpoch &&
+          other.name == this.name &&
+          other.description == this.description &&
+          other.category == this.category &&
+          $driftBlobEquality.equals(other.record, this.record) &&
+          other.confirmedAtMs == this.confirmedAtMs);
+}
+
+class Gv2ListingsCompanion extends UpdateCompanion<Gv2ListingRow> {
+  final Value<String> groupId;
+  final Value<Gv2ListingState> state;
+  final Value<int> version;
+  final Value<bool> automatic;
+  final Value<Uint8List?> linkId;
+  final Value<int> linkExpiresAtMs;
+  final Value<int> linkEpoch;
+  final Value<String> name;
+  final Value<String> description;
+  final Value<int> category;
+  final Value<Uint8List> record;
+  final Value<int?> confirmedAtMs;
+  final Value<int> rowid;
+  const Gv2ListingsCompanion({
+    this.groupId = const Value.absent(),
+    this.state = const Value.absent(),
+    this.version = const Value.absent(),
+    this.automatic = const Value.absent(),
+    this.linkId = const Value.absent(),
+    this.linkExpiresAtMs = const Value.absent(),
+    this.linkEpoch = const Value.absent(),
+    this.name = const Value.absent(),
+    this.description = const Value.absent(),
+    this.category = const Value.absent(),
+    this.record = const Value.absent(),
+    this.confirmedAtMs = const Value.absent(),
+    this.rowid = const Value.absent(),
+  });
+  Gv2ListingsCompanion.insert({
+    required String groupId,
+    required Gv2ListingState state,
+    required int version,
+    required bool automatic,
+    this.linkId = const Value.absent(),
+    this.linkExpiresAtMs = const Value.absent(),
+    this.linkEpoch = const Value.absent(),
+    this.name = const Value.absent(),
+    this.description = const Value.absent(),
+    this.category = const Value.absent(),
+    required Uint8List record,
+    this.confirmedAtMs = const Value.absent(),
+    this.rowid = const Value.absent(),
+  }) : groupId = Value(groupId),
+       state = Value(state),
+       version = Value(version),
+       automatic = Value(automatic),
+       record = Value(record);
+  static Insertable<Gv2ListingRow> custom({
+    Expression<String>? groupId,
+    Expression<String>? state,
+    Expression<int>? version,
+    Expression<bool>? automatic,
+    Expression<Uint8List>? linkId,
+    Expression<int>? linkExpiresAtMs,
+    Expression<int>? linkEpoch,
+    Expression<String>? name,
+    Expression<String>? description,
+    Expression<int>? category,
+    Expression<Uint8List>? record,
+    Expression<int>? confirmedAtMs,
+    Expression<int>? rowid,
+  }) {
+    return RawValuesInsertable({
+      if (groupId != null) 'group_id': groupId,
+      if (state != null) 'state': state,
+      if (version != null) 'version': version,
+      if (automatic != null) 'automatic': automatic,
+      if (linkId != null) 'link_id': linkId,
+      if (linkExpiresAtMs != null) 'link_expires_at_ms': linkExpiresAtMs,
+      if (linkEpoch != null) 'link_epoch': linkEpoch,
+      if (name != null) 'name': name,
+      if (description != null) 'description': description,
+      if (category != null) 'category': category,
+      if (record != null) 'record': record,
+      if (confirmedAtMs != null) 'confirmed_at_ms': confirmedAtMs,
+      if (rowid != null) 'rowid': rowid,
+    });
+  }
+
+  Gv2ListingsCompanion copyWith({
+    Value<String>? groupId,
+    Value<Gv2ListingState>? state,
+    Value<int>? version,
+    Value<bool>? automatic,
+    Value<Uint8List?>? linkId,
+    Value<int>? linkExpiresAtMs,
+    Value<int>? linkEpoch,
+    Value<String>? name,
+    Value<String>? description,
+    Value<int>? category,
+    Value<Uint8List>? record,
+    Value<int?>? confirmedAtMs,
+    Value<int>? rowid,
+  }) {
+    return Gv2ListingsCompanion(
+      groupId: groupId ?? this.groupId,
+      state: state ?? this.state,
+      version: version ?? this.version,
+      automatic: automatic ?? this.automatic,
+      linkId: linkId ?? this.linkId,
+      linkExpiresAtMs: linkExpiresAtMs ?? this.linkExpiresAtMs,
+      linkEpoch: linkEpoch ?? this.linkEpoch,
+      name: name ?? this.name,
+      description: description ?? this.description,
+      category: category ?? this.category,
+      record: record ?? this.record,
+      confirmedAtMs: confirmedAtMs ?? this.confirmedAtMs,
+      rowid: rowid ?? this.rowid,
+    );
+  }
+
+  @override
+  Map<String, Expression> toColumns(bool nullToAbsent) {
+    final map = <String, Expression>{};
+    if (groupId.present) {
+      map['group_id'] = Variable<String>(groupId.value);
+    }
+    if (state.present) {
+      map['state'] = Variable<String>(
+        $Gv2ListingsTable.$converterstate.toSql(state.value),
+      );
+    }
+    if (version.present) {
+      map['version'] = Variable<int>(version.value);
+    }
+    if (automatic.present) {
+      map['automatic'] = Variable<bool>(automatic.value);
+    }
+    if (linkId.present) {
+      map['link_id'] = Variable<Uint8List>(linkId.value);
+    }
+    if (linkExpiresAtMs.present) {
+      map['link_expires_at_ms'] = Variable<int>(linkExpiresAtMs.value);
+    }
+    if (linkEpoch.present) {
+      map['link_epoch'] = Variable<int>(linkEpoch.value);
+    }
+    if (name.present) {
+      map['name'] = Variable<String>(name.value);
+    }
+    if (description.present) {
+      map['description'] = Variable<String>(description.value);
+    }
+    if (category.present) {
+      map['category'] = Variable<int>(category.value);
+    }
+    if (record.present) {
+      map['record'] = Variable<Uint8List>(record.value);
+    }
+    if (confirmedAtMs.present) {
+      map['confirmed_at_ms'] = Variable<int>(confirmedAtMs.value);
+    }
+    if (rowid.present) {
+      map['rowid'] = Variable<int>(rowid.value);
+    }
+    return map;
+  }
+
+  @override
+  String toString() {
+    return (StringBuffer('Gv2ListingsCompanion(')
+          ..write('groupId: $groupId, ')
+          ..write('state: $state, ')
+          ..write('version: $version, ')
+          ..write('automatic: $automatic, ')
+          ..write('linkId: $linkId, ')
+          ..write('linkExpiresAtMs: $linkExpiresAtMs, ')
+          ..write('linkEpoch: $linkEpoch, ')
+          ..write('name: $name, ')
+          ..write('description: $description, ')
+          ..write('category: $category, ')
+          ..write('record: $record, ')
+          ..write('confirmedAtMs: $confirmedAtMs, ')
+          ..write('rowid: $rowid')
+          ..write(')'))
+        .toString();
+  }
+}
+
+class $Gv2HiddenListingsTable extends Gv2HiddenListings
+    with TableInfo<$Gv2HiddenListingsTable, Gv2HiddenListingRow> {
+  @override
+  final GeneratedDatabase attachedDatabase;
+  final String? _alias;
+  $Gv2HiddenListingsTable(this.attachedDatabase, [this._alias]);
+  static const VerificationMeta _listingPubMeta = const VerificationMeta(
+    'listingPub',
+  );
+  @override
+  late final GeneratedColumn<Uint8List> listingPub = GeneratedColumn<Uint8List>(
+    'listing_pub',
+    aliasedName,
+    false,
+    type: DriftSqlType.blob,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _hiddenAtMsMeta = const VerificationMeta(
+    'hiddenAtMs',
+  );
+  @override
+  late final GeneratedColumn<int> hiddenAtMs = GeneratedColumn<int>(
+    'hidden_at_ms',
+    aliasedName,
+    false,
+    type: DriftSqlType.int,
+    requiredDuringInsert: true,
+  );
+  @override
+  List<GeneratedColumn> get $columns => [listingPub, hiddenAtMs];
+  @override
+  String get aliasedName => _alias ?? actualTableName;
+  @override
+  String get actualTableName => $name;
+  static const String $name = 'gv2_hidden_listings';
+  @override
+  VerificationContext validateIntegrity(
+    Insertable<Gv2HiddenListingRow> instance, {
+    bool isInserting = false,
+  }) {
+    final context = VerificationContext();
+    final data = instance.toColumns(true);
+    if (data.containsKey('listing_pub')) {
+      context.handle(
+        _listingPubMeta,
+        listingPub.isAcceptableOrUnknown(data['listing_pub']!, _listingPubMeta),
+      );
+    } else if (isInserting) {
+      context.missing(_listingPubMeta);
+    }
+    if (data.containsKey('hidden_at_ms')) {
+      context.handle(
+        _hiddenAtMsMeta,
+        hiddenAtMs.isAcceptableOrUnknown(
+          data['hidden_at_ms']!,
+          _hiddenAtMsMeta,
+        ),
+      );
+    } else if (isInserting) {
+      context.missing(_hiddenAtMsMeta);
+    }
+    return context;
+  }
+
+  @override
+  Set<GeneratedColumn> get $primaryKey => {listingPub};
+  @override
+  Gv2HiddenListingRow map(Map<String, dynamic> data, {String? tablePrefix}) {
+    final effectivePrefix = tablePrefix != null ? '$tablePrefix.' : '';
+    return Gv2HiddenListingRow(
+      listingPub: attachedDatabase.typeMapping.read(
+        DriftSqlType.blob,
+        data['${effectivePrefix}listing_pub'],
+      )!,
+      hiddenAtMs: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}hidden_at_ms'],
+      )!,
+    );
+  }
+
+  @override
+  $Gv2HiddenListingsTable createAlias(String alias) {
+    return $Gv2HiddenListingsTable(attachedDatabase, alias);
+  }
+}
+
+class Gv2HiddenListingRow extends DataClass
+    implements Insertable<Gv2HiddenListingRow> {
+  /// 32-byte listing key.
+  final Uint8List listingPub;
+  final int hiddenAtMs;
+  const Gv2HiddenListingRow({
+    required this.listingPub,
+    required this.hiddenAtMs,
+  });
+  @override
+  Map<String, Expression> toColumns(bool nullToAbsent) {
+    final map = <String, Expression>{};
+    map['listing_pub'] = Variable<Uint8List>(listingPub);
+    map['hidden_at_ms'] = Variable<int>(hiddenAtMs);
+    return map;
+  }
+
+  Gv2HiddenListingsCompanion toCompanion(bool nullToAbsent) {
+    return Gv2HiddenListingsCompanion(
+      listingPub: Value(listingPub),
+      hiddenAtMs: Value(hiddenAtMs),
+    );
+  }
+
+  factory Gv2HiddenListingRow.fromJson(
+    Map<String, dynamic> json, {
+    ValueSerializer? serializer,
+  }) {
+    serializer ??= driftRuntimeOptions.defaultSerializer;
+    return Gv2HiddenListingRow(
+      listingPub: serializer.fromJson<Uint8List>(json['listingPub']),
+      hiddenAtMs: serializer.fromJson<int>(json['hiddenAtMs']),
+    );
+  }
+  @override
+  Map<String, dynamic> toJson({ValueSerializer? serializer}) {
+    serializer ??= driftRuntimeOptions.defaultSerializer;
+    return <String, dynamic>{
+      'listingPub': serializer.toJson<Uint8List>(listingPub),
+      'hiddenAtMs': serializer.toJson<int>(hiddenAtMs),
+    };
+  }
+
+  Gv2HiddenListingRow copyWith({Uint8List? listingPub, int? hiddenAtMs}) =>
+      Gv2HiddenListingRow(
+        listingPub: listingPub ?? this.listingPub,
+        hiddenAtMs: hiddenAtMs ?? this.hiddenAtMs,
+      );
+  Gv2HiddenListingRow copyWithCompanion(Gv2HiddenListingsCompanion data) {
+    return Gv2HiddenListingRow(
+      listingPub: data.listingPub.present
+          ? data.listingPub.value
+          : this.listingPub,
+      hiddenAtMs: data.hiddenAtMs.present
+          ? data.hiddenAtMs.value
+          : this.hiddenAtMs,
+    );
+  }
+
+  @override
+  String toString() {
+    return (StringBuffer('Gv2HiddenListingRow(')
+          ..write('listingPub: $listingPub, ')
+          ..write('hiddenAtMs: $hiddenAtMs')
+          ..write(')'))
+        .toString();
+  }
+
+  @override
+  int get hashCode =>
+      Object.hash($driftBlobEquality.hash(listingPub), hiddenAtMs);
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      (other is Gv2HiddenListingRow &&
+          $driftBlobEquality.equals(other.listingPub, this.listingPub) &&
+          other.hiddenAtMs == this.hiddenAtMs);
+}
+
+class Gv2HiddenListingsCompanion extends UpdateCompanion<Gv2HiddenListingRow> {
+  final Value<Uint8List> listingPub;
+  final Value<int> hiddenAtMs;
+  final Value<int> rowid;
+  const Gv2HiddenListingsCompanion({
+    this.listingPub = const Value.absent(),
+    this.hiddenAtMs = const Value.absent(),
+    this.rowid = const Value.absent(),
+  });
+  Gv2HiddenListingsCompanion.insert({
+    required Uint8List listingPub,
+    required int hiddenAtMs,
+    this.rowid = const Value.absent(),
+  }) : listingPub = Value(listingPub),
+       hiddenAtMs = Value(hiddenAtMs);
+  static Insertable<Gv2HiddenListingRow> custom({
+    Expression<Uint8List>? listingPub,
+    Expression<int>? hiddenAtMs,
+    Expression<int>? rowid,
+  }) {
+    return RawValuesInsertable({
+      if (listingPub != null) 'listing_pub': listingPub,
+      if (hiddenAtMs != null) 'hidden_at_ms': hiddenAtMs,
+      if (rowid != null) 'rowid': rowid,
+    });
+  }
+
+  Gv2HiddenListingsCompanion copyWith({
+    Value<Uint8List>? listingPub,
+    Value<int>? hiddenAtMs,
+    Value<int>? rowid,
+  }) {
+    return Gv2HiddenListingsCompanion(
+      listingPub: listingPub ?? this.listingPub,
+      hiddenAtMs: hiddenAtMs ?? this.hiddenAtMs,
+      rowid: rowid ?? this.rowid,
+    );
+  }
+
+  @override
+  Map<String, Expression> toColumns(bool nullToAbsent) {
+    final map = <String, Expression>{};
+    if (listingPub.present) {
+      map['listing_pub'] = Variable<Uint8List>(listingPub.value);
+    }
+    if (hiddenAtMs.present) {
+      map['hidden_at_ms'] = Variable<int>(hiddenAtMs.value);
+    }
+    if (rowid.present) {
+      map['rowid'] = Variable<int>(rowid.value);
+    }
+    return map;
+  }
+
+  @override
+  String toString() {
+    return (StringBuffer('Gv2HiddenListingsCompanion(')
+          ..write('listingPub: $listingPub, ')
+          ..write('hiddenAtMs: $hiddenAtMs, ')
+          ..write('rowid: $rowid')
+          ..write(')'))
+        .toString();
+  }
+}
+
 class $BlockedAccountsTable extends BlockedAccounts
     with TableInfo<$BlockedAccountsTable, BlockedAccountRow> {
   @override
@@ -15169,6 +17969,345 @@ class ContactSyncStatesCompanion extends UpdateCompanion<ContactSyncStateRow> {
   }
 }
 
+class $OrgPeerProofsTable extends OrgPeerProofs
+    with TableInfo<$OrgPeerProofsTable, OrgPeerProofRow> {
+  @override
+  final GeneratedDatabase attachedDatabase;
+  final String? _alias;
+  $OrgPeerProofsTable(this.attachedDatabase, [this._alias]);
+  static const VerificationMeta _snowIdMeta = const VerificationMeta('snowId');
+  @override
+  late final GeneratedColumn<String> snowId = GeneratedColumn<String>(
+    'snow_id',
+    aliasedName,
+    false,
+    additionalChecks: GeneratedColumn.checkTextLength(
+      minTextLength: 36,
+      maxTextLength: 36,
+    ),
+    type: DriftSqlType.string,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _accountPubMeta = const VerificationMeta(
+    'accountPub',
+  );
+  @override
+  late final GeneratedColumn<Uint8List> accountPub = GeneratedColumn<Uint8List>(
+    'account_pub',
+    aliasedName,
+    false,
+    type: DriftSqlType.blob,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _proofMeta = const VerificationMeta('proof');
+  @override
+  late final GeneratedColumn<Uint8List> proof = GeneratedColumn<Uint8List>(
+    'proof',
+    aliasedName,
+    false,
+    type: DriftSqlType.blob,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _receivedAtMsMeta = const VerificationMeta(
+    'receivedAtMs',
+  );
+  @override
+  late final GeneratedColumn<int> receivedAtMs = GeneratedColumn<int>(
+    'received_at_ms',
+    aliasedName,
+    false,
+    type: DriftSqlType.int,
+    requiredDuringInsert: true,
+  );
+  @override
+  List<GeneratedColumn> get $columns => [
+    snowId,
+    accountPub,
+    proof,
+    receivedAtMs,
+  ];
+  @override
+  String get aliasedName => _alias ?? actualTableName;
+  @override
+  String get actualTableName => $name;
+  static const String $name = 'org_peer_proofs';
+  @override
+  VerificationContext validateIntegrity(
+    Insertable<OrgPeerProofRow> instance, {
+    bool isInserting = false,
+  }) {
+    final context = VerificationContext();
+    final data = instance.toColumns(true);
+    if (data.containsKey('snow_id')) {
+      context.handle(
+        _snowIdMeta,
+        snowId.isAcceptableOrUnknown(data['snow_id']!, _snowIdMeta),
+      );
+    } else if (isInserting) {
+      context.missing(_snowIdMeta);
+    }
+    if (data.containsKey('account_pub')) {
+      context.handle(
+        _accountPubMeta,
+        accountPub.isAcceptableOrUnknown(data['account_pub']!, _accountPubMeta),
+      );
+    } else if (isInserting) {
+      context.missing(_accountPubMeta);
+    }
+    if (data.containsKey('proof')) {
+      context.handle(
+        _proofMeta,
+        proof.isAcceptableOrUnknown(data['proof']!, _proofMeta),
+      );
+    } else if (isInserting) {
+      context.missing(_proofMeta);
+    }
+    if (data.containsKey('received_at_ms')) {
+      context.handle(
+        _receivedAtMsMeta,
+        receivedAtMs.isAcceptableOrUnknown(
+          data['received_at_ms']!,
+          _receivedAtMsMeta,
+        ),
+      );
+    } else if (isInserting) {
+      context.missing(_receivedAtMsMeta);
+    }
+    return context;
+  }
+
+  @override
+  Set<GeneratedColumn> get $primaryKey => {snowId};
+  @override
+  OrgPeerProofRow map(Map<String, dynamic> data, {String? tablePrefix}) {
+    final effectivePrefix = tablePrefix != null ? '$tablePrefix.' : '';
+    return OrgPeerProofRow(
+      snowId: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}snow_id'],
+      )!,
+      accountPub: attachedDatabase.typeMapping.read(
+        DriftSqlType.blob,
+        data['${effectivePrefix}account_pub'],
+      )!,
+      proof: attachedDatabase.typeMapping.read(
+        DriftSqlType.blob,
+        data['${effectivePrefix}proof'],
+      )!,
+      receivedAtMs: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}received_at_ms'],
+      )!,
+    );
+  }
+
+  @override
+  $OrgPeerProofsTable createAlias(String alias) {
+    return $OrgPeerProofsTable(attachedDatabase, alias);
+  }
+}
+
+class OrgPeerProofRow extends DataClass implements Insertable<OrgPeerProofRow> {
+  /// The account ("snow" + 32 hex).
+  final String snowId;
+
+  /// Its Ed25519 account public key (32 bytes) — the one the proof was checked for.
+  final Uint8List accountPub;
+
+  /// The OrgAccountProof bytes (appendix A.6: 170 / 66 / 78).
+  final Uint8List proof;
+
+  /// When it arrived (local clock, ms).
+  final int receivedAtMs;
+  const OrgPeerProofRow({
+    required this.snowId,
+    required this.accountPub,
+    required this.proof,
+    required this.receivedAtMs,
+  });
+  @override
+  Map<String, Expression> toColumns(bool nullToAbsent) {
+    final map = <String, Expression>{};
+    map['snow_id'] = Variable<String>(snowId);
+    map['account_pub'] = Variable<Uint8List>(accountPub);
+    map['proof'] = Variable<Uint8List>(proof);
+    map['received_at_ms'] = Variable<int>(receivedAtMs);
+    return map;
+  }
+
+  OrgPeerProofsCompanion toCompanion(bool nullToAbsent) {
+    return OrgPeerProofsCompanion(
+      snowId: Value(snowId),
+      accountPub: Value(accountPub),
+      proof: Value(proof),
+      receivedAtMs: Value(receivedAtMs),
+    );
+  }
+
+  factory OrgPeerProofRow.fromJson(
+    Map<String, dynamic> json, {
+    ValueSerializer? serializer,
+  }) {
+    serializer ??= driftRuntimeOptions.defaultSerializer;
+    return OrgPeerProofRow(
+      snowId: serializer.fromJson<String>(json['snowId']),
+      accountPub: serializer.fromJson<Uint8List>(json['accountPub']),
+      proof: serializer.fromJson<Uint8List>(json['proof']),
+      receivedAtMs: serializer.fromJson<int>(json['receivedAtMs']),
+    );
+  }
+  @override
+  Map<String, dynamic> toJson({ValueSerializer? serializer}) {
+    serializer ??= driftRuntimeOptions.defaultSerializer;
+    return <String, dynamic>{
+      'snowId': serializer.toJson<String>(snowId),
+      'accountPub': serializer.toJson<Uint8List>(accountPub),
+      'proof': serializer.toJson<Uint8List>(proof),
+      'receivedAtMs': serializer.toJson<int>(receivedAtMs),
+    };
+  }
+
+  OrgPeerProofRow copyWith({
+    String? snowId,
+    Uint8List? accountPub,
+    Uint8List? proof,
+    int? receivedAtMs,
+  }) => OrgPeerProofRow(
+    snowId: snowId ?? this.snowId,
+    accountPub: accountPub ?? this.accountPub,
+    proof: proof ?? this.proof,
+    receivedAtMs: receivedAtMs ?? this.receivedAtMs,
+  );
+  OrgPeerProofRow copyWithCompanion(OrgPeerProofsCompanion data) {
+    return OrgPeerProofRow(
+      snowId: data.snowId.present ? data.snowId.value : this.snowId,
+      accountPub: data.accountPub.present
+          ? data.accountPub.value
+          : this.accountPub,
+      proof: data.proof.present ? data.proof.value : this.proof,
+      receivedAtMs: data.receivedAtMs.present
+          ? data.receivedAtMs.value
+          : this.receivedAtMs,
+    );
+  }
+
+  @override
+  String toString() {
+    return (StringBuffer('OrgPeerProofRow(')
+          ..write('snowId: $snowId, ')
+          ..write('accountPub: $accountPub, ')
+          ..write('proof: $proof, ')
+          ..write('receivedAtMs: $receivedAtMs')
+          ..write(')'))
+        .toString();
+  }
+
+  @override
+  int get hashCode => Object.hash(
+    snowId,
+    $driftBlobEquality.hash(accountPub),
+    $driftBlobEquality.hash(proof),
+    receivedAtMs,
+  );
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      (other is OrgPeerProofRow &&
+          other.snowId == this.snowId &&
+          $driftBlobEquality.equals(other.accountPub, this.accountPub) &&
+          $driftBlobEquality.equals(other.proof, this.proof) &&
+          other.receivedAtMs == this.receivedAtMs);
+}
+
+class OrgPeerProofsCompanion extends UpdateCompanion<OrgPeerProofRow> {
+  final Value<String> snowId;
+  final Value<Uint8List> accountPub;
+  final Value<Uint8List> proof;
+  final Value<int> receivedAtMs;
+  final Value<int> rowid;
+  const OrgPeerProofsCompanion({
+    this.snowId = const Value.absent(),
+    this.accountPub = const Value.absent(),
+    this.proof = const Value.absent(),
+    this.receivedAtMs = const Value.absent(),
+    this.rowid = const Value.absent(),
+  });
+  OrgPeerProofsCompanion.insert({
+    required String snowId,
+    required Uint8List accountPub,
+    required Uint8List proof,
+    required int receivedAtMs,
+    this.rowid = const Value.absent(),
+  }) : snowId = Value(snowId),
+       accountPub = Value(accountPub),
+       proof = Value(proof),
+       receivedAtMs = Value(receivedAtMs);
+  static Insertable<OrgPeerProofRow> custom({
+    Expression<String>? snowId,
+    Expression<Uint8List>? accountPub,
+    Expression<Uint8List>? proof,
+    Expression<int>? receivedAtMs,
+    Expression<int>? rowid,
+  }) {
+    return RawValuesInsertable({
+      if (snowId != null) 'snow_id': snowId,
+      if (accountPub != null) 'account_pub': accountPub,
+      if (proof != null) 'proof': proof,
+      if (receivedAtMs != null) 'received_at_ms': receivedAtMs,
+      if (rowid != null) 'rowid': rowid,
+    });
+  }
+
+  OrgPeerProofsCompanion copyWith({
+    Value<String>? snowId,
+    Value<Uint8List>? accountPub,
+    Value<Uint8List>? proof,
+    Value<int>? receivedAtMs,
+    Value<int>? rowid,
+  }) {
+    return OrgPeerProofsCompanion(
+      snowId: snowId ?? this.snowId,
+      accountPub: accountPub ?? this.accountPub,
+      proof: proof ?? this.proof,
+      receivedAtMs: receivedAtMs ?? this.receivedAtMs,
+      rowid: rowid ?? this.rowid,
+    );
+  }
+
+  @override
+  Map<String, Expression> toColumns(bool nullToAbsent) {
+    final map = <String, Expression>{};
+    if (snowId.present) {
+      map['snow_id'] = Variable<String>(snowId.value);
+    }
+    if (accountPub.present) {
+      map['account_pub'] = Variable<Uint8List>(accountPub.value);
+    }
+    if (proof.present) {
+      map['proof'] = Variable<Uint8List>(proof.value);
+    }
+    if (receivedAtMs.present) {
+      map['received_at_ms'] = Variable<int>(receivedAtMs.value);
+    }
+    if (rowid.present) {
+      map['rowid'] = Variable<int>(rowid.value);
+    }
+    return map;
+  }
+
+  @override
+  String toString() {
+    return (StringBuffer('OrgPeerProofsCompanion(')
+          ..write('snowId: $snowId, ')
+          ..write('accountPub: $accountPub, ')
+          ..write('proof: $proof, ')
+          ..write('receivedAtMs: $receivedAtMs, ')
+          ..write('rowid: $rowid')
+          ..write(')'))
+        .toString();
+  }
+}
+
 abstract class _$SnowDatabase extends GeneratedDatabase {
   _$SnowDatabase(QueryExecutor e) : super(e);
   $SnowDatabaseManager get managers => $SnowDatabaseManager(this);
@@ -15203,6 +18342,15 @@ abstract class _$SnowDatabase extends GeneratedDatabase {
   late final $Gv2BackupStatesTable gv2BackupStates = $Gv2BackupStatesTable(
     this,
   );
+  late final $Gv2LinksTable gv2Links = $Gv2LinksTable(this);
+  late final $Gv2JoinRequestsTable gv2JoinRequests = $Gv2JoinRequestsTable(
+    this,
+  );
+  late final $Gv2RemovedAccountsTable gv2RemovedAccounts =
+      $Gv2RemovedAccountsTable(this);
+  late final $Gv2ListingsTable gv2Listings = $Gv2ListingsTable(this);
+  late final $Gv2HiddenListingsTable gv2HiddenListings =
+      $Gv2HiddenListingsTable(this);
   late final $BlockedAccountsTable blockedAccounts = $BlockedAccountsTable(
     this,
   );
@@ -15214,6 +18362,7 @@ abstract class _$SnowDatabase extends GeneratedDatabase {
   late final $PeerAliasesTable peerAliases = $PeerAliasesTable(this);
   late final $ContactSyncStatesTable contactSyncStates =
       $ContactSyncStatesTable(this);
+  late final $OrgPeerProofsTable orgPeerProofs = $OrgPeerProofsTable(this);
   late final Index idxMessagesPeerClient = Index(
     'idx_messages_peer_client',
     'CREATE UNIQUE INDEX idx_messages_peer_client ON local_messages (sender_snowchat_id, peer_client_id)',
@@ -15255,6 +18404,10 @@ abstract class _$SnowDatabase extends GeneratedDatabase {
   late final Gv2OutboxStore gv2OutboxStore = Gv2OutboxStore(
     this as SnowDatabase,
   );
+  late final Gv2LinkStore gv2LinkStore = Gv2LinkStore(this as SnowDatabase);
+  late final Gv2ListingStore gv2ListingStore = Gv2ListingStore(
+    this as SnowDatabase,
+  );
   @override
   Iterable<TableInfo<Table, Object?>> get allTables =>
       allSchemaEntities.whereType<TableInfo<Table, Object?>>();
@@ -15281,12 +18434,18 @@ abstract class _$SnowDatabase extends GeneratedDatabase {
     gv2OutboxRows,
     gv2MessageIds,
     gv2BackupStates,
+    gv2Links,
+    gv2JoinRequests,
+    gv2RemovedAccounts,
+    gv2Listings,
+    gv2HiddenListings,
     blockedAccounts,
     directOutboxJobs,
     contactList,
     peerNames,
     peerAliases,
     contactSyncStates,
+    orgPeerProofs,
     idxMessagesPeerClient,
     idxGv2MembersSnow,
     idxGv2InboxLane,
@@ -17762,12 +20921,18 @@ typedef $$Gv2GroupsTableCreateCompanionBuilder =
       required Uint8List chain,
       required Uint8List stateHash,
       Value<Uint8List?> headSig,
+      Value<Uint8List?> headEntry,
       required bool stateLoaded,
       Value<bool> deleted,
       required Uint8List titlePayload,
+      Value<Uint8List?> endorsementsResponse,
+      Value<int?> endorsementsRevision,
       Value<String?> title,
+      Value<Uint8List?> validTitlePayload,
       Value<Uint8List?> inviteSeed,
       Value<String?> invitedBySnowId,
+      Value<String?> movedBySnowId,
+      Value<String?> movingTo,
       Value<int?> myKeyRevision,
       Value<int?> myKeyAtMs,
       Value<int?> lastRemovalRevision,
@@ -17789,12 +20954,18 @@ typedef $$Gv2GroupsTableUpdateCompanionBuilder =
       Value<Uint8List> chain,
       Value<Uint8List> stateHash,
       Value<Uint8List?> headSig,
+      Value<Uint8List?> headEntry,
       Value<bool> stateLoaded,
       Value<bool> deleted,
       Value<Uint8List> titlePayload,
+      Value<Uint8List?> endorsementsResponse,
+      Value<int?> endorsementsRevision,
       Value<String?> title,
+      Value<Uint8List?> validTitlePayload,
       Value<Uint8List?> inviteSeed,
       Value<String?> invitedBySnowId,
+      Value<String?> movedBySnowId,
+      Value<String?> movingTo,
       Value<int?> myKeyRevision,
       Value<int?> myKeyAtMs,
       Value<int?> lastRemovalRevision,
@@ -17870,6 +21041,11 @@ class $$Gv2GroupsTableFilterComposer
     builder: (column) => ColumnFilters(column),
   );
 
+  ColumnFilters<Uint8List> get headEntry => $composableBuilder(
+    column: $table.headEntry,
+    builder: (column) => ColumnFilters(column),
+  );
+
   ColumnFilters<bool> get stateLoaded => $composableBuilder(
     column: $table.stateLoaded,
     builder: (column) => ColumnFilters(column),
@@ -17885,8 +21061,23 @@ class $$Gv2GroupsTableFilterComposer
     builder: (column) => ColumnFilters(column),
   );
 
+  ColumnFilters<Uint8List> get endorsementsResponse => $composableBuilder(
+    column: $table.endorsementsResponse,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<int> get endorsementsRevision => $composableBuilder(
+    column: $table.endorsementsRevision,
+    builder: (column) => ColumnFilters(column),
+  );
+
   ColumnFilters<String> get title => $composableBuilder(
     column: $table.title,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<Uint8List> get validTitlePayload => $composableBuilder(
+    column: $table.validTitlePayload,
     builder: (column) => ColumnFilters(column),
   );
 
@@ -17897,6 +21088,16 @@ class $$Gv2GroupsTableFilterComposer
 
   ColumnFilters<String> get invitedBySnowId => $composableBuilder(
     column: $table.invitedBySnowId,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get movedBySnowId => $composableBuilder(
+    column: $table.movedBySnowId,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get movingTo => $composableBuilder(
+    column: $table.movingTo,
     builder: (column) => ColumnFilters(column),
   );
 
@@ -17995,6 +21196,11 @@ class $$Gv2GroupsTableOrderingComposer
     builder: (column) => ColumnOrderings(column),
   );
 
+  ColumnOrderings<Uint8List> get headEntry => $composableBuilder(
+    column: $table.headEntry,
+    builder: (column) => ColumnOrderings(column),
+  );
+
   ColumnOrderings<bool> get stateLoaded => $composableBuilder(
     column: $table.stateLoaded,
     builder: (column) => ColumnOrderings(column),
@@ -18010,8 +21216,23 @@ class $$Gv2GroupsTableOrderingComposer
     builder: (column) => ColumnOrderings(column),
   );
 
+  ColumnOrderings<Uint8List> get endorsementsResponse => $composableBuilder(
+    column: $table.endorsementsResponse,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<int> get endorsementsRevision => $composableBuilder(
+    column: $table.endorsementsRevision,
+    builder: (column) => ColumnOrderings(column),
+  );
+
   ColumnOrderings<String> get title => $composableBuilder(
     column: $table.title,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<Uint8List> get validTitlePayload => $composableBuilder(
+    column: $table.validTitlePayload,
     builder: (column) => ColumnOrderings(column),
   );
 
@@ -18022,6 +21243,16 @@ class $$Gv2GroupsTableOrderingComposer
 
   ColumnOrderings<String> get invitedBySnowId => $composableBuilder(
     column: $table.invitedBySnowId,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get movedBySnowId => $composableBuilder(
+    column: $table.movedBySnowId,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get movingTo => $composableBuilder(
+    column: $table.movingTo,
     builder: (column) => ColumnOrderings(column),
   );
 
@@ -18107,6 +21338,9 @@ class $$Gv2GroupsTableAnnotationComposer
   GeneratedColumn<Uint8List> get headSig =>
       $composableBuilder(column: $table.headSig, builder: (column) => column);
 
+  GeneratedColumn<Uint8List> get headEntry =>
+      $composableBuilder(column: $table.headEntry, builder: (column) => column);
+
   GeneratedColumn<bool> get stateLoaded => $composableBuilder(
     column: $table.stateLoaded,
     builder: (column) => column,
@@ -18120,8 +21354,23 @@ class $$Gv2GroupsTableAnnotationComposer
     builder: (column) => column,
   );
 
+  GeneratedColumn<Uint8List> get endorsementsResponse => $composableBuilder(
+    column: $table.endorsementsResponse,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<int> get endorsementsRevision => $composableBuilder(
+    column: $table.endorsementsRevision,
+    builder: (column) => column,
+  );
+
   GeneratedColumn<String> get title =>
       $composableBuilder(column: $table.title, builder: (column) => column);
+
+  GeneratedColumn<Uint8List> get validTitlePayload => $composableBuilder(
+    column: $table.validTitlePayload,
+    builder: (column) => column,
+  );
 
   GeneratedColumn<Uint8List> get inviteSeed => $composableBuilder(
     column: $table.inviteSeed,
@@ -18132,6 +21381,14 @@ class $$Gv2GroupsTableAnnotationComposer
     column: $table.invitedBySnowId,
     builder: (column) => column,
   );
+
+  GeneratedColumn<String> get movedBySnowId => $composableBuilder(
+    column: $table.movedBySnowId,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get movingTo =>
+      $composableBuilder(column: $table.movingTo, builder: (column) => column);
 
   GeneratedColumn<int> get myKeyRevision => $composableBuilder(
     column: $table.myKeyRevision,
@@ -18204,12 +21461,18 @@ class $$Gv2GroupsTableTableManager
                 Value<Uint8List> chain = const Value.absent(),
                 Value<Uint8List> stateHash = const Value.absent(),
                 Value<Uint8List?> headSig = const Value.absent(),
+                Value<Uint8List?> headEntry = const Value.absent(),
                 Value<bool> stateLoaded = const Value.absent(),
                 Value<bool> deleted = const Value.absent(),
                 Value<Uint8List> titlePayload = const Value.absent(),
+                Value<Uint8List?> endorsementsResponse = const Value.absent(),
+                Value<int?> endorsementsRevision = const Value.absent(),
                 Value<String?> title = const Value.absent(),
+                Value<Uint8List?> validTitlePayload = const Value.absent(),
                 Value<Uint8List?> inviteSeed = const Value.absent(),
                 Value<String?> invitedBySnowId = const Value.absent(),
+                Value<String?> movedBySnowId = const Value.absent(),
+                Value<String?> movingTo = const Value.absent(),
                 Value<int?> myKeyRevision = const Value.absent(),
                 Value<int?> myKeyAtMs = const Value.absent(),
                 Value<int?> lastRemovalRevision = const Value.absent(),
@@ -18229,12 +21492,18 @@ class $$Gv2GroupsTableTableManager
                 chain: chain,
                 stateHash: stateHash,
                 headSig: headSig,
+                headEntry: headEntry,
                 stateLoaded: stateLoaded,
                 deleted: deleted,
                 titlePayload: titlePayload,
+                endorsementsResponse: endorsementsResponse,
+                endorsementsRevision: endorsementsRevision,
                 title: title,
+                validTitlePayload: validTitlePayload,
                 inviteSeed: inviteSeed,
                 invitedBySnowId: invitedBySnowId,
+                movedBySnowId: movedBySnowId,
+                movingTo: movingTo,
                 myKeyRevision: myKeyRevision,
                 myKeyAtMs: myKeyAtMs,
                 lastRemovalRevision: lastRemovalRevision,
@@ -18256,12 +21525,18 @@ class $$Gv2GroupsTableTableManager
                 required Uint8List chain,
                 required Uint8List stateHash,
                 Value<Uint8List?> headSig = const Value.absent(),
+                Value<Uint8List?> headEntry = const Value.absent(),
                 required bool stateLoaded,
                 Value<bool> deleted = const Value.absent(),
                 required Uint8List titlePayload,
+                Value<Uint8List?> endorsementsResponse = const Value.absent(),
+                Value<int?> endorsementsRevision = const Value.absent(),
                 Value<String?> title = const Value.absent(),
+                Value<Uint8List?> validTitlePayload = const Value.absent(),
                 Value<Uint8List?> inviteSeed = const Value.absent(),
                 Value<String?> invitedBySnowId = const Value.absent(),
+                Value<String?> movedBySnowId = const Value.absent(),
+                Value<String?> movingTo = const Value.absent(),
                 Value<int?> myKeyRevision = const Value.absent(),
                 Value<int?> myKeyAtMs = const Value.absent(),
                 Value<int?> lastRemovalRevision = const Value.absent(),
@@ -18281,12 +21556,18 @@ class $$Gv2GroupsTableTableManager
                 chain: chain,
                 stateHash: stateHash,
                 headSig: headSig,
+                headEntry: headEntry,
                 stateLoaded: stateLoaded,
                 deleted: deleted,
                 titlePayload: titlePayload,
+                endorsementsResponse: endorsementsResponse,
+                endorsementsRevision: endorsementsRevision,
                 title: title,
+                validTitlePayload: validTitlePayload,
                 inviteSeed: inviteSeed,
                 invitedBySnowId: invitedBySnowId,
+                movedBySnowId: movedBySnowId,
+                movingTo: movingTo,
                 myKeyRevision: myKeyRevision,
                 myKeyAtMs: myKeyAtMs,
                 lastRemovalRevision: lastRemovalRevision,
@@ -18333,6 +21614,7 @@ typedef $$Gv2MembersTableCreateCompanionBuilder =
       Value<Uint8List?> accountPublicKey,
       Value<int?> certIssuedAtMs,
       Value<Gv2Reach> reach,
+      Value<String?> joinName,
       Value<String?> nickname,
       Value<int?> nicknameFetchedDay,
       Value<int> rowid,
@@ -18350,6 +21632,7 @@ typedef $$Gv2MembersTableUpdateCompanionBuilder =
       Value<Uint8List?> accountPublicKey,
       Value<int?> certIssuedAtMs,
       Value<Gv2Reach> reach,
+      Value<String?> joinName,
       Value<String?> nickname,
       Value<int?> nicknameFetchedDay,
       Value<int> rowid,
@@ -18424,6 +21707,11 @@ class $$Gv2MembersTableFilterComposer
         column: $table.reach,
         builder: (column) => ColumnWithTypeConverterFilters(column),
       );
+
+  ColumnFilters<String> get joinName => $composableBuilder(
+    column: $table.joinName,
+    builder: (column) => ColumnFilters(column),
+  );
 
   ColumnFilters<String> get nickname => $composableBuilder(
     column: $table.nickname,
@@ -18500,6 +21788,11 @@ class $$Gv2MembersTableOrderingComposer
     builder: (column) => ColumnOrderings(column),
   );
 
+  ColumnOrderings<String> get joinName => $composableBuilder(
+    column: $table.joinName,
+    builder: (column) => ColumnOrderings(column),
+  );
+
   ColumnOrderings<String> get nickname => $composableBuilder(
     column: $table.nickname,
     builder: (column) => ColumnOrderings(column),
@@ -18566,6 +21859,9 @@ class $$Gv2MembersTableAnnotationComposer
   GeneratedColumnWithTypeConverter<Gv2Reach, String> get reach =>
       $composableBuilder(column: $table.reach, builder: (column) => column);
 
+  GeneratedColumn<String> get joinName =>
+      $composableBuilder(column: $table.joinName, builder: (column) => column);
+
   GeneratedColumn<String> get nickname =>
       $composableBuilder(column: $table.nickname, builder: (column) => column);
 
@@ -18617,6 +21913,7 @@ class $$Gv2MembersTableTableManager
                 Value<Uint8List?> accountPublicKey = const Value.absent(),
                 Value<int?> certIssuedAtMs = const Value.absent(),
                 Value<Gv2Reach> reach = const Value.absent(),
+                Value<String?> joinName = const Value.absent(),
                 Value<String?> nickname = const Value.absent(),
                 Value<int?> nicknameFetchedDay = const Value.absent(),
                 Value<int> rowid = const Value.absent(),
@@ -18632,6 +21929,7 @@ class $$Gv2MembersTableTableManager
                 accountPublicKey: accountPublicKey,
                 certIssuedAtMs: certIssuedAtMs,
                 reach: reach,
+                joinName: joinName,
                 nickname: nickname,
                 nicknameFetchedDay: nicknameFetchedDay,
                 rowid: rowid,
@@ -18649,6 +21947,7 @@ class $$Gv2MembersTableTableManager
                 Value<Uint8List?> accountPublicKey = const Value.absent(),
                 Value<int?> certIssuedAtMs = const Value.absent(),
                 Value<Gv2Reach> reach = const Value.absent(),
+                Value<String?> joinName = const Value.absent(),
                 Value<String?> nickname = const Value.absent(),
                 Value<int?> nicknameFetchedDay = const Value.absent(),
                 Value<int> rowid = const Value.absent(),
@@ -18664,6 +21963,7 @@ class $$Gv2MembersTableTableManager
                 accountPublicKey: accountPublicKey,
                 certIssuedAtMs: certIssuedAtMs,
                 reach: reach,
+                joinName: joinName,
                 nickname: nickname,
                 nicknameFetchedDay: nicknameFetchedDay,
                 rowid: rowid,
@@ -21134,6 +24434,1232 @@ typedef $$Gv2BackupStatesTableProcessedTableManager =
       Gv2BackupStateRow,
       PrefetchHooks Function()
     >;
+typedef $$Gv2LinksTableCreateCompanionBuilder =
+    Gv2LinksCompanion Function({
+      required String groupId,
+      required Uint8List linkId,
+      Value<Uint8List?> link,
+      Value<bool> automatic,
+      required int expiresAtMs,
+      Value<int?> createdAtMs,
+      Value<int> autoInvites,
+      Value<bool> revoked,
+      Value<bool> listing,
+      Value<int> rowid,
+    });
+typedef $$Gv2LinksTableUpdateCompanionBuilder =
+    Gv2LinksCompanion Function({
+      Value<String> groupId,
+      Value<Uint8List> linkId,
+      Value<Uint8List?> link,
+      Value<bool> automatic,
+      Value<int> expiresAtMs,
+      Value<int?> createdAtMs,
+      Value<int> autoInvites,
+      Value<bool> revoked,
+      Value<bool> listing,
+      Value<int> rowid,
+    });
+
+class $$Gv2LinksTableFilterComposer
+    extends Composer<_$SnowDatabase, $Gv2LinksTable> {
+  $$Gv2LinksTableFilterComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  ColumnFilters<String> get groupId => $composableBuilder(
+    column: $table.groupId,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<Uint8List> get linkId => $composableBuilder(
+    column: $table.linkId,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<Uint8List> get link => $composableBuilder(
+    column: $table.link,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<bool> get automatic => $composableBuilder(
+    column: $table.automatic,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<int> get expiresAtMs => $composableBuilder(
+    column: $table.expiresAtMs,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<int> get createdAtMs => $composableBuilder(
+    column: $table.createdAtMs,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<int> get autoInvites => $composableBuilder(
+    column: $table.autoInvites,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<bool> get revoked => $composableBuilder(
+    column: $table.revoked,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<bool> get listing => $composableBuilder(
+    column: $table.listing,
+    builder: (column) => ColumnFilters(column),
+  );
+}
+
+class $$Gv2LinksTableOrderingComposer
+    extends Composer<_$SnowDatabase, $Gv2LinksTable> {
+  $$Gv2LinksTableOrderingComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  ColumnOrderings<String> get groupId => $composableBuilder(
+    column: $table.groupId,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<Uint8List> get linkId => $composableBuilder(
+    column: $table.linkId,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<Uint8List> get link => $composableBuilder(
+    column: $table.link,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<bool> get automatic => $composableBuilder(
+    column: $table.automatic,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<int> get expiresAtMs => $composableBuilder(
+    column: $table.expiresAtMs,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<int> get createdAtMs => $composableBuilder(
+    column: $table.createdAtMs,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<int> get autoInvites => $composableBuilder(
+    column: $table.autoInvites,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<bool> get revoked => $composableBuilder(
+    column: $table.revoked,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<bool> get listing => $composableBuilder(
+    column: $table.listing,
+    builder: (column) => ColumnOrderings(column),
+  );
+}
+
+class $$Gv2LinksTableAnnotationComposer
+    extends Composer<_$SnowDatabase, $Gv2LinksTable> {
+  $$Gv2LinksTableAnnotationComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  GeneratedColumn<String> get groupId =>
+      $composableBuilder(column: $table.groupId, builder: (column) => column);
+
+  GeneratedColumn<Uint8List> get linkId =>
+      $composableBuilder(column: $table.linkId, builder: (column) => column);
+
+  GeneratedColumn<Uint8List> get link =>
+      $composableBuilder(column: $table.link, builder: (column) => column);
+
+  GeneratedColumn<bool> get automatic =>
+      $composableBuilder(column: $table.automatic, builder: (column) => column);
+
+  GeneratedColumn<int> get expiresAtMs => $composableBuilder(
+    column: $table.expiresAtMs,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<int> get createdAtMs => $composableBuilder(
+    column: $table.createdAtMs,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<int> get autoInvites => $composableBuilder(
+    column: $table.autoInvites,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<bool> get revoked =>
+      $composableBuilder(column: $table.revoked, builder: (column) => column);
+
+  GeneratedColumn<bool> get listing =>
+      $composableBuilder(column: $table.listing, builder: (column) => column);
+}
+
+class $$Gv2LinksTableTableManager
+    extends
+        RootTableManager<
+          _$SnowDatabase,
+          $Gv2LinksTable,
+          Gv2LinkRow,
+          $$Gv2LinksTableFilterComposer,
+          $$Gv2LinksTableOrderingComposer,
+          $$Gv2LinksTableAnnotationComposer,
+          $$Gv2LinksTableCreateCompanionBuilder,
+          $$Gv2LinksTableUpdateCompanionBuilder,
+          (
+            Gv2LinkRow,
+            BaseReferences<_$SnowDatabase, $Gv2LinksTable, Gv2LinkRow>,
+          ),
+          Gv2LinkRow,
+          PrefetchHooks Function()
+        > {
+  $$Gv2LinksTableTableManager(_$SnowDatabase db, $Gv2LinksTable table)
+    : super(
+        TableManagerState(
+          db: db,
+          table: table,
+          createFilteringComposer: () =>
+              $$Gv2LinksTableFilterComposer($db: db, $table: table),
+          createOrderingComposer: () =>
+              $$Gv2LinksTableOrderingComposer($db: db, $table: table),
+          createComputedFieldComposer: () =>
+              $$Gv2LinksTableAnnotationComposer($db: db, $table: table),
+          updateCompanionCallback:
+              ({
+                Value<String> groupId = const Value.absent(),
+                Value<Uint8List> linkId = const Value.absent(),
+                Value<Uint8List?> link = const Value.absent(),
+                Value<bool> automatic = const Value.absent(),
+                Value<int> expiresAtMs = const Value.absent(),
+                Value<int?> createdAtMs = const Value.absent(),
+                Value<int> autoInvites = const Value.absent(),
+                Value<bool> revoked = const Value.absent(),
+                Value<bool> listing = const Value.absent(),
+                Value<int> rowid = const Value.absent(),
+              }) => Gv2LinksCompanion(
+                groupId: groupId,
+                linkId: linkId,
+                link: link,
+                automatic: automatic,
+                expiresAtMs: expiresAtMs,
+                createdAtMs: createdAtMs,
+                autoInvites: autoInvites,
+                revoked: revoked,
+                listing: listing,
+                rowid: rowid,
+              ),
+          createCompanionCallback:
+              ({
+                required String groupId,
+                required Uint8List linkId,
+                Value<Uint8List?> link = const Value.absent(),
+                Value<bool> automatic = const Value.absent(),
+                required int expiresAtMs,
+                Value<int?> createdAtMs = const Value.absent(),
+                Value<int> autoInvites = const Value.absent(),
+                Value<bool> revoked = const Value.absent(),
+                Value<bool> listing = const Value.absent(),
+                Value<int> rowid = const Value.absent(),
+              }) => Gv2LinksCompanion.insert(
+                groupId: groupId,
+                linkId: linkId,
+                link: link,
+                automatic: automatic,
+                expiresAtMs: expiresAtMs,
+                createdAtMs: createdAtMs,
+                autoInvites: autoInvites,
+                revoked: revoked,
+                listing: listing,
+                rowid: rowid,
+              ),
+          withReferenceMapper: (p0) => p0
+              .map((e) => (e.readTable(table), BaseReferences(db, table, e)))
+              .toList(),
+          prefetchHooksCallback: null,
+        ),
+      );
+}
+
+typedef $$Gv2LinksTableProcessedTableManager =
+    ProcessedTableManager<
+      _$SnowDatabase,
+      $Gv2LinksTable,
+      Gv2LinkRow,
+      $$Gv2LinksTableFilterComposer,
+      $$Gv2LinksTableOrderingComposer,
+      $$Gv2LinksTableAnnotationComposer,
+      $$Gv2LinksTableCreateCompanionBuilder,
+      $$Gv2LinksTableUpdateCompanionBuilder,
+      (Gv2LinkRow, BaseReferences<_$SnowDatabase, $Gv2LinksTable, Gv2LinkRow>),
+      Gv2LinkRow,
+      PrefetchHooks Function()
+    >;
+typedef $$Gv2JoinRequestsTableCreateCompanionBuilder =
+    Gv2JoinRequestsCompanion Function({
+      Value<int> id,
+      required String serverRowId,
+      required String requester,
+      required Uint8List link,
+      required int receivedAtMs,
+      required Gv2JoinRequestState state,
+      Value<String?> groupId,
+      Value<Uint8List?> linkId,
+      Value<int?> invitedAtMs,
+    });
+typedef $$Gv2JoinRequestsTableUpdateCompanionBuilder =
+    Gv2JoinRequestsCompanion Function({
+      Value<int> id,
+      Value<String> serverRowId,
+      Value<String> requester,
+      Value<Uint8List> link,
+      Value<int> receivedAtMs,
+      Value<Gv2JoinRequestState> state,
+      Value<String?> groupId,
+      Value<Uint8List?> linkId,
+      Value<int?> invitedAtMs,
+    });
+
+class $$Gv2JoinRequestsTableFilterComposer
+    extends Composer<_$SnowDatabase, $Gv2JoinRequestsTable> {
+  $$Gv2JoinRequestsTableFilterComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  ColumnFilters<int> get id => $composableBuilder(
+    column: $table.id,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get serverRowId => $composableBuilder(
+    column: $table.serverRowId,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get requester => $composableBuilder(
+    column: $table.requester,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<Uint8List> get link => $composableBuilder(
+    column: $table.link,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<int> get receivedAtMs => $composableBuilder(
+    column: $table.receivedAtMs,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnWithTypeConverterFilters<
+    Gv2JoinRequestState,
+    Gv2JoinRequestState,
+    String
+  >
+  get state => $composableBuilder(
+    column: $table.state,
+    builder: (column) => ColumnWithTypeConverterFilters(column),
+  );
+
+  ColumnFilters<String> get groupId => $composableBuilder(
+    column: $table.groupId,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<Uint8List> get linkId => $composableBuilder(
+    column: $table.linkId,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<int> get invitedAtMs => $composableBuilder(
+    column: $table.invitedAtMs,
+    builder: (column) => ColumnFilters(column),
+  );
+}
+
+class $$Gv2JoinRequestsTableOrderingComposer
+    extends Composer<_$SnowDatabase, $Gv2JoinRequestsTable> {
+  $$Gv2JoinRequestsTableOrderingComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  ColumnOrderings<int> get id => $composableBuilder(
+    column: $table.id,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get serverRowId => $composableBuilder(
+    column: $table.serverRowId,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get requester => $composableBuilder(
+    column: $table.requester,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<Uint8List> get link => $composableBuilder(
+    column: $table.link,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<int> get receivedAtMs => $composableBuilder(
+    column: $table.receivedAtMs,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get state => $composableBuilder(
+    column: $table.state,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get groupId => $composableBuilder(
+    column: $table.groupId,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<Uint8List> get linkId => $composableBuilder(
+    column: $table.linkId,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<int> get invitedAtMs => $composableBuilder(
+    column: $table.invitedAtMs,
+    builder: (column) => ColumnOrderings(column),
+  );
+}
+
+class $$Gv2JoinRequestsTableAnnotationComposer
+    extends Composer<_$SnowDatabase, $Gv2JoinRequestsTable> {
+  $$Gv2JoinRequestsTableAnnotationComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  GeneratedColumn<int> get id =>
+      $composableBuilder(column: $table.id, builder: (column) => column);
+
+  GeneratedColumn<String> get serverRowId => $composableBuilder(
+    column: $table.serverRowId,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get requester =>
+      $composableBuilder(column: $table.requester, builder: (column) => column);
+
+  GeneratedColumn<Uint8List> get link =>
+      $composableBuilder(column: $table.link, builder: (column) => column);
+
+  GeneratedColumn<int> get receivedAtMs => $composableBuilder(
+    column: $table.receivedAtMs,
+    builder: (column) => column,
+  );
+
+  GeneratedColumnWithTypeConverter<Gv2JoinRequestState, String> get state =>
+      $composableBuilder(column: $table.state, builder: (column) => column);
+
+  GeneratedColumn<String> get groupId =>
+      $composableBuilder(column: $table.groupId, builder: (column) => column);
+
+  GeneratedColumn<Uint8List> get linkId =>
+      $composableBuilder(column: $table.linkId, builder: (column) => column);
+
+  GeneratedColumn<int> get invitedAtMs => $composableBuilder(
+    column: $table.invitedAtMs,
+    builder: (column) => column,
+  );
+}
+
+class $$Gv2JoinRequestsTableTableManager
+    extends
+        RootTableManager<
+          _$SnowDatabase,
+          $Gv2JoinRequestsTable,
+          Gv2JoinRequestRow,
+          $$Gv2JoinRequestsTableFilterComposer,
+          $$Gv2JoinRequestsTableOrderingComposer,
+          $$Gv2JoinRequestsTableAnnotationComposer,
+          $$Gv2JoinRequestsTableCreateCompanionBuilder,
+          $$Gv2JoinRequestsTableUpdateCompanionBuilder,
+          (
+            Gv2JoinRequestRow,
+            BaseReferences<
+              _$SnowDatabase,
+              $Gv2JoinRequestsTable,
+              Gv2JoinRequestRow
+            >,
+          ),
+          Gv2JoinRequestRow,
+          PrefetchHooks Function()
+        > {
+  $$Gv2JoinRequestsTableTableManager(
+    _$SnowDatabase db,
+    $Gv2JoinRequestsTable table,
+  ) : super(
+        TableManagerState(
+          db: db,
+          table: table,
+          createFilteringComposer: () =>
+              $$Gv2JoinRequestsTableFilterComposer($db: db, $table: table),
+          createOrderingComposer: () =>
+              $$Gv2JoinRequestsTableOrderingComposer($db: db, $table: table),
+          createComputedFieldComposer: () =>
+              $$Gv2JoinRequestsTableAnnotationComposer($db: db, $table: table),
+          updateCompanionCallback:
+              ({
+                Value<int> id = const Value.absent(),
+                Value<String> serverRowId = const Value.absent(),
+                Value<String> requester = const Value.absent(),
+                Value<Uint8List> link = const Value.absent(),
+                Value<int> receivedAtMs = const Value.absent(),
+                Value<Gv2JoinRequestState> state = const Value.absent(),
+                Value<String?> groupId = const Value.absent(),
+                Value<Uint8List?> linkId = const Value.absent(),
+                Value<int?> invitedAtMs = const Value.absent(),
+              }) => Gv2JoinRequestsCompanion(
+                id: id,
+                serverRowId: serverRowId,
+                requester: requester,
+                link: link,
+                receivedAtMs: receivedAtMs,
+                state: state,
+                groupId: groupId,
+                linkId: linkId,
+                invitedAtMs: invitedAtMs,
+              ),
+          createCompanionCallback:
+              ({
+                Value<int> id = const Value.absent(),
+                required String serverRowId,
+                required String requester,
+                required Uint8List link,
+                required int receivedAtMs,
+                required Gv2JoinRequestState state,
+                Value<String?> groupId = const Value.absent(),
+                Value<Uint8List?> linkId = const Value.absent(),
+                Value<int?> invitedAtMs = const Value.absent(),
+              }) => Gv2JoinRequestsCompanion.insert(
+                id: id,
+                serverRowId: serverRowId,
+                requester: requester,
+                link: link,
+                receivedAtMs: receivedAtMs,
+                state: state,
+                groupId: groupId,
+                linkId: linkId,
+                invitedAtMs: invitedAtMs,
+              ),
+          withReferenceMapper: (p0) => p0
+              .map((e) => (e.readTable(table), BaseReferences(db, table, e)))
+              .toList(),
+          prefetchHooksCallback: null,
+        ),
+      );
+}
+
+typedef $$Gv2JoinRequestsTableProcessedTableManager =
+    ProcessedTableManager<
+      _$SnowDatabase,
+      $Gv2JoinRequestsTable,
+      Gv2JoinRequestRow,
+      $$Gv2JoinRequestsTableFilterComposer,
+      $$Gv2JoinRequestsTableOrderingComposer,
+      $$Gv2JoinRequestsTableAnnotationComposer,
+      $$Gv2JoinRequestsTableCreateCompanionBuilder,
+      $$Gv2JoinRequestsTableUpdateCompanionBuilder,
+      (
+        Gv2JoinRequestRow,
+        BaseReferences<
+          _$SnowDatabase,
+          $Gv2JoinRequestsTable,
+          Gv2JoinRequestRow
+        >,
+      ),
+      Gv2JoinRequestRow,
+      PrefetchHooks Function()
+    >;
+typedef $$Gv2RemovedAccountsTableCreateCompanionBuilder =
+    Gv2RemovedAccountsCompanion Function({
+      required String groupId,
+      required String snowId,
+      Value<int> rowid,
+    });
+typedef $$Gv2RemovedAccountsTableUpdateCompanionBuilder =
+    Gv2RemovedAccountsCompanion Function({
+      Value<String> groupId,
+      Value<String> snowId,
+      Value<int> rowid,
+    });
+
+class $$Gv2RemovedAccountsTableFilterComposer
+    extends Composer<_$SnowDatabase, $Gv2RemovedAccountsTable> {
+  $$Gv2RemovedAccountsTableFilterComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  ColumnFilters<String> get groupId => $composableBuilder(
+    column: $table.groupId,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get snowId => $composableBuilder(
+    column: $table.snowId,
+    builder: (column) => ColumnFilters(column),
+  );
+}
+
+class $$Gv2RemovedAccountsTableOrderingComposer
+    extends Composer<_$SnowDatabase, $Gv2RemovedAccountsTable> {
+  $$Gv2RemovedAccountsTableOrderingComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  ColumnOrderings<String> get groupId => $composableBuilder(
+    column: $table.groupId,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get snowId => $composableBuilder(
+    column: $table.snowId,
+    builder: (column) => ColumnOrderings(column),
+  );
+}
+
+class $$Gv2RemovedAccountsTableAnnotationComposer
+    extends Composer<_$SnowDatabase, $Gv2RemovedAccountsTable> {
+  $$Gv2RemovedAccountsTableAnnotationComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  GeneratedColumn<String> get groupId =>
+      $composableBuilder(column: $table.groupId, builder: (column) => column);
+
+  GeneratedColumn<String> get snowId =>
+      $composableBuilder(column: $table.snowId, builder: (column) => column);
+}
+
+class $$Gv2RemovedAccountsTableTableManager
+    extends
+        RootTableManager<
+          _$SnowDatabase,
+          $Gv2RemovedAccountsTable,
+          Gv2RemovedAccountRow,
+          $$Gv2RemovedAccountsTableFilterComposer,
+          $$Gv2RemovedAccountsTableOrderingComposer,
+          $$Gv2RemovedAccountsTableAnnotationComposer,
+          $$Gv2RemovedAccountsTableCreateCompanionBuilder,
+          $$Gv2RemovedAccountsTableUpdateCompanionBuilder,
+          (
+            Gv2RemovedAccountRow,
+            BaseReferences<
+              _$SnowDatabase,
+              $Gv2RemovedAccountsTable,
+              Gv2RemovedAccountRow
+            >,
+          ),
+          Gv2RemovedAccountRow,
+          PrefetchHooks Function()
+        > {
+  $$Gv2RemovedAccountsTableTableManager(
+    _$SnowDatabase db,
+    $Gv2RemovedAccountsTable table,
+  ) : super(
+        TableManagerState(
+          db: db,
+          table: table,
+          createFilteringComposer: () =>
+              $$Gv2RemovedAccountsTableFilterComposer($db: db, $table: table),
+          createOrderingComposer: () =>
+              $$Gv2RemovedAccountsTableOrderingComposer($db: db, $table: table),
+          createComputedFieldComposer: () =>
+              $$Gv2RemovedAccountsTableAnnotationComposer(
+                $db: db,
+                $table: table,
+              ),
+          updateCompanionCallback:
+              ({
+                Value<String> groupId = const Value.absent(),
+                Value<String> snowId = const Value.absent(),
+                Value<int> rowid = const Value.absent(),
+              }) => Gv2RemovedAccountsCompanion(
+                groupId: groupId,
+                snowId: snowId,
+                rowid: rowid,
+              ),
+          createCompanionCallback:
+              ({
+                required String groupId,
+                required String snowId,
+                Value<int> rowid = const Value.absent(),
+              }) => Gv2RemovedAccountsCompanion.insert(
+                groupId: groupId,
+                snowId: snowId,
+                rowid: rowid,
+              ),
+          withReferenceMapper: (p0) => p0
+              .map((e) => (e.readTable(table), BaseReferences(db, table, e)))
+              .toList(),
+          prefetchHooksCallback: null,
+        ),
+      );
+}
+
+typedef $$Gv2RemovedAccountsTableProcessedTableManager =
+    ProcessedTableManager<
+      _$SnowDatabase,
+      $Gv2RemovedAccountsTable,
+      Gv2RemovedAccountRow,
+      $$Gv2RemovedAccountsTableFilterComposer,
+      $$Gv2RemovedAccountsTableOrderingComposer,
+      $$Gv2RemovedAccountsTableAnnotationComposer,
+      $$Gv2RemovedAccountsTableCreateCompanionBuilder,
+      $$Gv2RemovedAccountsTableUpdateCompanionBuilder,
+      (
+        Gv2RemovedAccountRow,
+        BaseReferences<
+          _$SnowDatabase,
+          $Gv2RemovedAccountsTable,
+          Gv2RemovedAccountRow
+        >,
+      ),
+      Gv2RemovedAccountRow,
+      PrefetchHooks Function()
+    >;
+typedef $$Gv2ListingsTableCreateCompanionBuilder =
+    Gv2ListingsCompanion Function({
+      required String groupId,
+      required Gv2ListingState state,
+      required int version,
+      required bool automatic,
+      Value<Uint8List?> linkId,
+      Value<int> linkExpiresAtMs,
+      Value<int> linkEpoch,
+      Value<String> name,
+      Value<String> description,
+      Value<int> category,
+      required Uint8List record,
+      Value<int?> confirmedAtMs,
+      Value<int> rowid,
+    });
+typedef $$Gv2ListingsTableUpdateCompanionBuilder =
+    Gv2ListingsCompanion Function({
+      Value<String> groupId,
+      Value<Gv2ListingState> state,
+      Value<int> version,
+      Value<bool> automatic,
+      Value<Uint8List?> linkId,
+      Value<int> linkExpiresAtMs,
+      Value<int> linkEpoch,
+      Value<String> name,
+      Value<String> description,
+      Value<int> category,
+      Value<Uint8List> record,
+      Value<int?> confirmedAtMs,
+      Value<int> rowid,
+    });
+
+class $$Gv2ListingsTableFilterComposer
+    extends Composer<_$SnowDatabase, $Gv2ListingsTable> {
+  $$Gv2ListingsTableFilterComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  ColumnFilters<String> get groupId => $composableBuilder(
+    column: $table.groupId,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnWithTypeConverterFilters<Gv2ListingState, Gv2ListingState, String>
+  get state => $composableBuilder(
+    column: $table.state,
+    builder: (column) => ColumnWithTypeConverterFilters(column),
+  );
+
+  ColumnFilters<int> get version => $composableBuilder(
+    column: $table.version,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<bool> get automatic => $composableBuilder(
+    column: $table.automatic,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<Uint8List> get linkId => $composableBuilder(
+    column: $table.linkId,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<int> get linkExpiresAtMs => $composableBuilder(
+    column: $table.linkExpiresAtMs,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<int> get linkEpoch => $composableBuilder(
+    column: $table.linkEpoch,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get name => $composableBuilder(
+    column: $table.name,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get description => $composableBuilder(
+    column: $table.description,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<int> get category => $composableBuilder(
+    column: $table.category,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<Uint8List> get record => $composableBuilder(
+    column: $table.record,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<int> get confirmedAtMs => $composableBuilder(
+    column: $table.confirmedAtMs,
+    builder: (column) => ColumnFilters(column),
+  );
+}
+
+class $$Gv2ListingsTableOrderingComposer
+    extends Composer<_$SnowDatabase, $Gv2ListingsTable> {
+  $$Gv2ListingsTableOrderingComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  ColumnOrderings<String> get groupId => $composableBuilder(
+    column: $table.groupId,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get state => $composableBuilder(
+    column: $table.state,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<int> get version => $composableBuilder(
+    column: $table.version,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<bool> get automatic => $composableBuilder(
+    column: $table.automatic,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<Uint8List> get linkId => $composableBuilder(
+    column: $table.linkId,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<int> get linkExpiresAtMs => $composableBuilder(
+    column: $table.linkExpiresAtMs,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<int> get linkEpoch => $composableBuilder(
+    column: $table.linkEpoch,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get name => $composableBuilder(
+    column: $table.name,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get description => $composableBuilder(
+    column: $table.description,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<int> get category => $composableBuilder(
+    column: $table.category,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<Uint8List> get record => $composableBuilder(
+    column: $table.record,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<int> get confirmedAtMs => $composableBuilder(
+    column: $table.confirmedAtMs,
+    builder: (column) => ColumnOrderings(column),
+  );
+}
+
+class $$Gv2ListingsTableAnnotationComposer
+    extends Composer<_$SnowDatabase, $Gv2ListingsTable> {
+  $$Gv2ListingsTableAnnotationComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  GeneratedColumn<String> get groupId =>
+      $composableBuilder(column: $table.groupId, builder: (column) => column);
+
+  GeneratedColumnWithTypeConverter<Gv2ListingState, String> get state =>
+      $composableBuilder(column: $table.state, builder: (column) => column);
+
+  GeneratedColumn<int> get version =>
+      $composableBuilder(column: $table.version, builder: (column) => column);
+
+  GeneratedColumn<bool> get automatic =>
+      $composableBuilder(column: $table.automatic, builder: (column) => column);
+
+  GeneratedColumn<Uint8List> get linkId =>
+      $composableBuilder(column: $table.linkId, builder: (column) => column);
+
+  GeneratedColumn<int> get linkExpiresAtMs => $composableBuilder(
+    column: $table.linkExpiresAtMs,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<int> get linkEpoch =>
+      $composableBuilder(column: $table.linkEpoch, builder: (column) => column);
+
+  GeneratedColumn<String> get name =>
+      $composableBuilder(column: $table.name, builder: (column) => column);
+
+  GeneratedColumn<String> get description => $composableBuilder(
+    column: $table.description,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<int> get category =>
+      $composableBuilder(column: $table.category, builder: (column) => column);
+
+  GeneratedColumn<Uint8List> get record =>
+      $composableBuilder(column: $table.record, builder: (column) => column);
+
+  GeneratedColumn<int> get confirmedAtMs => $composableBuilder(
+    column: $table.confirmedAtMs,
+    builder: (column) => column,
+  );
+}
+
+class $$Gv2ListingsTableTableManager
+    extends
+        RootTableManager<
+          _$SnowDatabase,
+          $Gv2ListingsTable,
+          Gv2ListingRow,
+          $$Gv2ListingsTableFilterComposer,
+          $$Gv2ListingsTableOrderingComposer,
+          $$Gv2ListingsTableAnnotationComposer,
+          $$Gv2ListingsTableCreateCompanionBuilder,
+          $$Gv2ListingsTableUpdateCompanionBuilder,
+          (
+            Gv2ListingRow,
+            BaseReferences<_$SnowDatabase, $Gv2ListingsTable, Gv2ListingRow>,
+          ),
+          Gv2ListingRow,
+          PrefetchHooks Function()
+        > {
+  $$Gv2ListingsTableTableManager(_$SnowDatabase db, $Gv2ListingsTable table)
+    : super(
+        TableManagerState(
+          db: db,
+          table: table,
+          createFilteringComposer: () =>
+              $$Gv2ListingsTableFilterComposer($db: db, $table: table),
+          createOrderingComposer: () =>
+              $$Gv2ListingsTableOrderingComposer($db: db, $table: table),
+          createComputedFieldComposer: () =>
+              $$Gv2ListingsTableAnnotationComposer($db: db, $table: table),
+          updateCompanionCallback:
+              ({
+                Value<String> groupId = const Value.absent(),
+                Value<Gv2ListingState> state = const Value.absent(),
+                Value<int> version = const Value.absent(),
+                Value<bool> automatic = const Value.absent(),
+                Value<Uint8List?> linkId = const Value.absent(),
+                Value<int> linkExpiresAtMs = const Value.absent(),
+                Value<int> linkEpoch = const Value.absent(),
+                Value<String> name = const Value.absent(),
+                Value<String> description = const Value.absent(),
+                Value<int> category = const Value.absent(),
+                Value<Uint8List> record = const Value.absent(),
+                Value<int?> confirmedAtMs = const Value.absent(),
+                Value<int> rowid = const Value.absent(),
+              }) => Gv2ListingsCompanion(
+                groupId: groupId,
+                state: state,
+                version: version,
+                automatic: automatic,
+                linkId: linkId,
+                linkExpiresAtMs: linkExpiresAtMs,
+                linkEpoch: linkEpoch,
+                name: name,
+                description: description,
+                category: category,
+                record: record,
+                confirmedAtMs: confirmedAtMs,
+                rowid: rowid,
+              ),
+          createCompanionCallback:
+              ({
+                required String groupId,
+                required Gv2ListingState state,
+                required int version,
+                required bool automatic,
+                Value<Uint8List?> linkId = const Value.absent(),
+                Value<int> linkExpiresAtMs = const Value.absent(),
+                Value<int> linkEpoch = const Value.absent(),
+                Value<String> name = const Value.absent(),
+                Value<String> description = const Value.absent(),
+                Value<int> category = const Value.absent(),
+                required Uint8List record,
+                Value<int?> confirmedAtMs = const Value.absent(),
+                Value<int> rowid = const Value.absent(),
+              }) => Gv2ListingsCompanion.insert(
+                groupId: groupId,
+                state: state,
+                version: version,
+                automatic: automatic,
+                linkId: linkId,
+                linkExpiresAtMs: linkExpiresAtMs,
+                linkEpoch: linkEpoch,
+                name: name,
+                description: description,
+                category: category,
+                record: record,
+                confirmedAtMs: confirmedAtMs,
+                rowid: rowid,
+              ),
+          withReferenceMapper: (p0) => p0
+              .map((e) => (e.readTable(table), BaseReferences(db, table, e)))
+              .toList(),
+          prefetchHooksCallback: null,
+        ),
+      );
+}
+
+typedef $$Gv2ListingsTableProcessedTableManager =
+    ProcessedTableManager<
+      _$SnowDatabase,
+      $Gv2ListingsTable,
+      Gv2ListingRow,
+      $$Gv2ListingsTableFilterComposer,
+      $$Gv2ListingsTableOrderingComposer,
+      $$Gv2ListingsTableAnnotationComposer,
+      $$Gv2ListingsTableCreateCompanionBuilder,
+      $$Gv2ListingsTableUpdateCompanionBuilder,
+      (
+        Gv2ListingRow,
+        BaseReferences<_$SnowDatabase, $Gv2ListingsTable, Gv2ListingRow>,
+      ),
+      Gv2ListingRow,
+      PrefetchHooks Function()
+    >;
+typedef $$Gv2HiddenListingsTableCreateCompanionBuilder =
+    Gv2HiddenListingsCompanion Function({
+      required Uint8List listingPub,
+      required int hiddenAtMs,
+      Value<int> rowid,
+    });
+typedef $$Gv2HiddenListingsTableUpdateCompanionBuilder =
+    Gv2HiddenListingsCompanion Function({
+      Value<Uint8List> listingPub,
+      Value<int> hiddenAtMs,
+      Value<int> rowid,
+    });
+
+class $$Gv2HiddenListingsTableFilterComposer
+    extends Composer<_$SnowDatabase, $Gv2HiddenListingsTable> {
+  $$Gv2HiddenListingsTableFilterComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  ColumnFilters<Uint8List> get listingPub => $composableBuilder(
+    column: $table.listingPub,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<int> get hiddenAtMs => $composableBuilder(
+    column: $table.hiddenAtMs,
+    builder: (column) => ColumnFilters(column),
+  );
+}
+
+class $$Gv2HiddenListingsTableOrderingComposer
+    extends Composer<_$SnowDatabase, $Gv2HiddenListingsTable> {
+  $$Gv2HiddenListingsTableOrderingComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  ColumnOrderings<Uint8List> get listingPub => $composableBuilder(
+    column: $table.listingPub,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<int> get hiddenAtMs => $composableBuilder(
+    column: $table.hiddenAtMs,
+    builder: (column) => ColumnOrderings(column),
+  );
+}
+
+class $$Gv2HiddenListingsTableAnnotationComposer
+    extends Composer<_$SnowDatabase, $Gv2HiddenListingsTable> {
+  $$Gv2HiddenListingsTableAnnotationComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  GeneratedColumn<Uint8List> get listingPub => $composableBuilder(
+    column: $table.listingPub,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<int> get hiddenAtMs => $composableBuilder(
+    column: $table.hiddenAtMs,
+    builder: (column) => column,
+  );
+}
+
+class $$Gv2HiddenListingsTableTableManager
+    extends
+        RootTableManager<
+          _$SnowDatabase,
+          $Gv2HiddenListingsTable,
+          Gv2HiddenListingRow,
+          $$Gv2HiddenListingsTableFilterComposer,
+          $$Gv2HiddenListingsTableOrderingComposer,
+          $$Gv2HiddenListingsTableAnnotationComposer,
+          $$Gv2HiddenListingsTableCreateCompanionBuilder,
+          $$Gv2HiddenListingsTableUpdateCompanionBuilder,
+          (
+            Gv2HiddenListingRow,
+            BaseReferences<
+              _$SnowDatabase,
+              $Gv2HiddenListingsTable,
+              Gv2HiddenListingRow
+            >,
+          ),
+          Gv2HiddenListingRow,
+          PrefetchHooks Function()
+        > {
+  $$Gv2HiddenListingsTableTableManager(
+    _$SnowDatabase db,
+    $Gv2HiddenListingsTable table,
+  ) : super(
+        TableManagerState(
+          db: db,
+          table: table,
+          createFilteringComposer: () =>
+              $$Gv2HiddenListingsTableFilterComposer($db: db, $table: table),
+          createOrderingComposer: () =>
+              $$Gv2HiddenListingsTableOrderingComposer($db: db, $table: table),
+          createComputedFieldComposer: () =>
+              $$Gv2HiddenListingsTableAnnotationComposer(
+                $db: db,
+                $table: table,
+              ),
+          updateCompanionCallback:
+              ({
+                Value<Uint8List> listingPub = const Value.absent(),
+                Value<int> hiddenAtMs = const Value.absent(),
+                Value<int> rowid = const Value.absent(),
+              }) => Gv2HiddenListingsCompanion(
+                listingPub: listingPub,
+                hiddenAtMs: hiddenAtMs,
+                rowid: rowid,
+              ),
+          createCompanionCallback:
+              ({
+                required Uint8List listingPub,
+                required int hiddenAtMs,
+                Value<int> rowid = const Value.absent(),
+              }) => Gv2HiddenListingsCompanion.insert(
+                listingPub: listingPub,
+                hiddenAtMs: hiddenAtMs,
+                rowid: rowid,
+              ),
+          withReferenceMapper: (p0) => p0
+              .map((e) => (e.readTable(table), BaseReferences(db, table, e)))
+              .toList(),
+          prefetchHooksCallback: null,
+        ),
+      );
+}
+
+typedef $$Gv2HiddenListingsTableProcessedTableManager =
+    ProcessedTableManager<
+      _$SnowDatabase,
+      $Gv2HiddenListingsTable,
+      Gv2HiddenListingRow,
+      $$Gv2HiddenListingsTableFilterComposer,
+      $$Gv2HiddenListingsTableOrderingComposer,
+      $$Gv2HiddenListingsTableAnnotationComposer,
+      $$Gv2HiddenListingsTableCreateCompanionBuilder,
+      $$Gv2HiddenListingsTableUpdateCompanionBuilder,
+      (
+        Gv2HiddenListingRow,
+        BaseReferences<
+          _$SnowDatabase,
+          $Gv2HiddenListingsTable,
+          Gv2HiddenListingRow
+        >,
+      ),
+      Gv2HiddenListingRow,
+      PrefetchHooks Function()
+    >;
 typedef $$BlockedAccountsTableCreateCompanionBuilder =
     BlockedAccountsCompanion Function({
       required String snowId,
@@ -22646,6 +27172,195 @@ typedef $$ContactSyncStatesTableProcessedTableManager =
       ContactSyncStateRow,
       PrefetchHooks Function()
     >;
+typedef $$OrgPeerProofsTableCreateCompanionBuilder =
+    OrgPeerProofsCompanion Function({
+      required String snowId,
+      required Uint8List accountPub,
+      required Uint8List proof,
+      required int receivedAtMs,
+      Value<int> rowid,
+    });
+typedef $$OrgPeerProofsTableUpdateCompanionBuilder =
+    OrgPeerProofsCompanion Function({
+      Value<String> snowId,
+      Value<Uint8List> accountPub,
+      Value<Uint8List> proof,
+      Value<int> receivedAtMs,
+      Value<int> rowid,
+    });
+
+class $$OrgPeerProofsTableFilterComposer
+    extends Composer<_$SnowDatabase, $OrgPeerProofsTable> {
+  $$OrgPeerProofsTableFilterComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  ColumnFilters<String> get snowId => $composableBuilder(
+    column: $table.snowId,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<Uint8List> get accountPub => $composableBuilder(
+    column: $table.accountPub,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<Uint8List> get proof => $composableBuilder(
+    column: $table.proof,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<int> get receivedAtMs => $composableBuilder(
+    column: $table.receivedAtMs,
+    builder: (column) => ColumnFilters(column),
+  );
+}
+
+class $$OrgPeerProofsTableOrderingComposer
+    extends Composer<_$SnowDatabase, $OrgPeerProofsTable> {
+  $$OrgPeerProofsTableOrderingComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  ColumnOrderings<String> get snowId => $composableBuilder(
+    column: $table.snowId,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<Uint8List> get accountPub => $composableBuilder(
+    column: $table.accountPub,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<Uint8List> get proof => $composableBuilder(
+    column: $table.proof,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<int> get receivedAtMs => $composableBuilder(
+    column: $table.receivedAtMs,
+    builder: (column) => ColumnOrderings(column),
+  );
+}
+
+class $$OrgPeerProofsTableAnnotationComposer
+    extends Composer<_$SnowDatabase, $OrgPeerProofsTable> {
+  $$OrgPeerProofsTableAnnotationComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  GeneratedColumn<String> get snowId =>
+      $composableBuilder(column: $table.snowId, builder: (column) => column);
+
+  GeneratedColumn<Uint8List> get accountPub => $composableBuilder(
+    column: $table.accountPub,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<Uint8List> get proof =>
+      $composableBuilder(column: $table.proof, builder: (column) => column);
+
+  GeneratedColumn<int> get receivedAtMs => $composableBuilder(
+    column: $table.receivedAtMs,
+    builder: (column) => column,
+  );
+}
+
+class $$OrgPeerProofsTableTableManager
+    extends
+        RootTableManager<
+          _$SnowDatabase,
+          $OrgPeerProofsTable,
+          OrgPeerProofRow,
+          $$OrgPeerProofsTableFilterComposer,
+          $$OrgPeerProofsTableOrderingComposer,
+          $$OrgPeerProofsTableAnnotationComposer,
+          $$OrgPeerProofsTableCreateCompanionBuilder,
+          $$OrgPeerProofsTableUpdateCompanionBuilder,
+          (
+            OrgPeerProofRow,
+            BaseReferences<
+              _$SnowDatabase,
+              $OrgPeerProofsTable,
+              OrgPeerProofRow
+            >,
+          ),
+          OrgPeerProofRow,
+          PrefetchHooks Function()
+        > {
+  $$OrgPeerProofsTableTableManager(_$SnowDatabase db, $OrgPeerProofsTable table)
+    : super(
+        TableManagerState(
+          db: db,
+          table: table,
+          createFilteringComposer: () =>
+              $$OrgPeerProofsTableFilterComposer($db: db, $table: table),
+          createOrderingComposer: () =>
+              $$OrgPeerProofsTableOrderingComposer($db: db, $table: table),
+          createComputedFieldComposer: () =>
+              $$OrgPeerProofsTableAnnotationComposer($db: db, $table: table),
+          updateCompanionCallback:
+              ({
+                Value<String> snowId = const Value.absent(),
+                Value<Uint8List> accountPub = const Value.absent(),
+                Value<Uint8List> proof = const Value.absent(),
+                Value<int> receivedAtMs = const Value.absent(),
+                Value<int> rowid = const Value.absent(),
+              }) => OrgPeerProofsCompanion(
+                snowId: snowId,
+                accountPub: accountPub,
+                proof: proof,
+                receivedAtMs: receivedAtMs,
+                rowid: rowid,
+              ),
+          createCompanionCallback:
+              ({
+                required String snowId,
+                required Uint8List accountPub,
+                required Uint8List proof,
+                required int receivedAtMs,
+                Value<int> rowid = const Value.absent(),
+              }) => OrgPeerProofsCompanion.insert(
+                snowId: snowId,
+                accountPub: accountPub,
+                proof: proof,
+                receivedAtMs: receivedAtMs,
+                rowid: rowid,
+              ),
+          withReferenceMapper: (p0) => p0
+              .map((e) => (e.readTable(table), BaseReferences(db, table, e)))
+              .toList(),
+          prefetchHooksCallback: null,
+        ),
+      );
+}
+
+typedef $$OrgPeerProofsTableProcessedTableManager =
+    ProcessedTableManager<
+      _$SnowDatabase,
+      $OrgPeerProofsTable,
+      OrgPeerProofRow,
+      $$OrgPeerProofsTableFilterComposer,
+      $$OrgPeerProofsTableOrderingComposer,
+      $$OrgPeerProofsTableAnnotationComposer,
+      $$OrgPeerProofsTableCreateCompanionBuilder,
+      $$OrgPeerProofsTableUpdateCompanionBuilder,
+      (
+        OrgPeerProofRow,
+        BaseReferences<_$SnowDatabase, $OrgPeerProofsTable, OrgPeerProofRow>,
+      ),
+      OrgPeerProofRow,
+      PrefetchHooks Function()
+    >;
 
 class $SnowDatabaseManager {
   final _$SnowDatabase _db;
@@ -22692,6 +27407,16 @@ class $SnowDatabaseManager {
       $$Gv2MessageIdsTableTableManager(_db, _db.gv2MessageIds);
   $$Gv2BackupStatesTableTableManager get gv2BackupStates =>
       $$Gv2BackupStatesTableTableManager(_db, _db.gv2BackupStates);
+  $$Gv2LinksTableTableManager get gv2Links =>
+      $$Gv2LinksTableTableManager(_db, _db.gv2Links);
+  $$Gv2JoinRequestsTableTableManager get gv2JoinRequests =>
+      $$Gv2JoinRequestsTableTableManager(_db, _db.gv2JoinRequests);
+  $$Gv2RemovedAccountsTableTableManager get gv2RemovedAccounts =>
+      $$Gv2RemovedAccountsTableTableManager(_db, _db.gv2RemovedAccounts);
+  $$Gv2ListingsTableTableManager get gv2Listings =>
+      $$Gv2ListingsTableTableManager(_db, _db.gv2Listings);
+  $$Gv2HiddenListingsTableTableManager get gv2HiddenListings =>
+      $$Gv2HiddenListingsTableTableManager(_db, _db.gv2HiddenListings);
   $$BlockedAccountsTableTableManager get blockedAccounts =>
       $$BlockedAccountsTableTableManager(_db, _db.blockedAccounts);
   $$DirectOutboxJobsTableTableManager get directOutboxJobs =>
@@ -22704,4 +27429,6 @@ class $SnowDatabaseManager {
       $$PeerAliasesTableTableManager(_db, _db.peerAliases);
   $$ContactSyncStatesTableTableManager get contactSyncStates =>
       $$ContactSyncStatesTableTableManager(_db, _db.contactSyncStates);
+  $$OrgPeerProofsTableTableManager get orgPeerProofs =>
+      $$OrgPeerProofsTableTableManager(_db, _db.orgPeerProofs);
 }

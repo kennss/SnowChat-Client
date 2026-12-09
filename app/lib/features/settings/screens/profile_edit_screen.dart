@@ -5,7 +5,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-08-03
-/// @lastUpdated 2026-12-07 (the name kept on this device is the one the server answers — as stored: NFKC,
+/// @lastUpdated 2026-12-08 (text fields ask the keyboard not to learn what is typed — enableIMEPersonalizedLearning: false, W-16). Earlier 2026-12-07 (the name kept on this device is the one the server answers — as stored: NFKC,
 ///              inner runs of spaces as one — never what was typed; design
 ///              2026-12-07-nickname-rename-notice-alias §2.2). Earlier 2026-11-22 (a rename the server took drops this account's cached name
 ///              certificate — NameCertService.invalidateOwn — so the next message to each peer
@@ -166,6 +166,7 @@ class _ProfileEditScreenState extends ConsumerState<ProfileEditScreen> {
                     ),
                     const SizedBox(height: SnowSizes.md),
                     TextField(
+                      enableIMEPersonalizedLearning: false,
                       controller: _controller,
                       maxLength: 20,
                       enabled: !_saving,

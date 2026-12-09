@@ -109,22 +109,22 @@
             </intent-filter>
             <!--
                  Phase 1 first-contact deeplinks (custom scheme):
-                   - snowchat://invite/<code>  → community join
                    - snowchat://user/<id>      → friend add (A shares their own id)
+                   - snowchat://join/<link>    → a community request link
+                 (snowchat://invite/ went with the server's communities, 2026-12-08.)
                  Without BROWSABLE, a link tapped in an outside messenger (KakaoTalk etc.) cannot get in.
                  Without DEFAULT, the OS leaves us out of the candidates when it routes automatically.
                  The path after the host is a wildcard — the code/id itself is parsed in the router.
-                 Both snowchat hosts pooled here (invite, user) so the scheme
-                 resolves for either; DeeplinkHandler disambiguates by host and
-                 hands the path to the navigation queue (SC-37).
-                 Phase 2 = https://snowchat.calidalab.ai/{invite,u}/* (autoVerify=true).
+                 DeeplinkHandler checks the host and hands the path to the
+                 navigation queue (SC-37).
+                 Phase 2 = https://snowchat.calidalab.ai/u/* (autoVerify=true).
             -->
             <intent-filter android:autoVerify="false">
                 <action android:name="android.intent.action.VIEW"/>
                 <category android:name="android.intent.category.DEFAULT"/>
                 <category android:name="android.intent.category.BROWSABLE"/>
-                <data android:scheme="snowchat" android:host="invite"/>
                 <data android:scheme="snowchat" android:host="user"/>
+                <data android:scheme="snowchat" android:host="join"/>
             </intent-filter>
         </activity>
 

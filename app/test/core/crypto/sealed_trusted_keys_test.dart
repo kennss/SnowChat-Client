@@ -13,12 +13,14 @@
 library;
 
 import 'dart:convert';
+import 'dart:io';
 import 'dart:math';
 import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart' as hash;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:pinenacl/ed25519.dart' as ed;
+import 'package:snowchat/core/config/server_profile.dart';
 import 'package:snowchat/core/crypto/sealed_sender.dart';
 import 'package:snowchat/core/crypto/sealed_trusted_keys.dart';
 import 'package:snowchat/core/crypto/x25519.dart';
@@ -76,13 +78,14 @@ void main() {
     expect(() => SealedSenderService(trustedServerKeys: const []), throwsArgumentError);
   });
 
-  test('dev and prod each pin one key; no other environment has any', () {
-    expect(sealedTrustedServerKeysFor('dev'), hasLength(1));
-    expect(sealedTrustedServerKeysFor('prod'), hasLength(1));
-    expect(sealedTrustedServerKeysFor('dev')!.single, hasLength(32));
-    expect(sealedTrustedServerKeysFor('prod')!.single, hasLength(32));
-    expect(sealedTrustedServerKeysFor('staging'), isNull);
-    expect(sealedTrustedServerKeysFor(''), isNull);
+  ServerProfile profileFile(String name) => ServerProfile.fromDefines(
+        (jsonDecode(File('profiles/$name.json').readAsStringSync()) as Map).cast<String, String>(),
+      );
+
+  test('dev and prod each pin one key; a profile with none has no list', () {
+    expect(sealedTrustedServerKeysOf(ServerProfile.dev), hasLength(1));
+    expect(sealedTrustedServerKeysOf(profileFile('prod')), hasLength(1));
+    expect(sealedTrustedServerKeysOf(ServerProfile.fromDefines(const {})), isNull);
   });
 
   test('the development key is the one the development server derives from its label', () {
@@ -90,7 +93,7 @@ void main() {
         .convert(utf8.encode('SnowChat development sealed sender key — not a secret'))
         .bytes;
     final derived = pub(ed.SigningKey(seed: Uint8List.fromList(seed)));
-    expect(sealedTrustedServerKeysFor('dev')!.single, derived);
-    expect(sealedTrustedServerKeysFor('prod')!.single, isNot(derived));
+    expect(sealedTrustedServerKeysOf(ServerProfile.dev)!.single, derived);
+    expect(sealedTrustedServerKeysOf(profileFile('prod'))!.single, isNot(derived));
   });
 }

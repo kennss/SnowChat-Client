@@ -9,7 +9,8 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-11-20
-/// @lastUpdated 2026-11-22 (SealedSenderService takes trustedServerKeys). Earlier 2026-11-20
+/// @lastUpdated 2026-12-09 (replay: an envelope counts as consumed once markConsumed ran; one whose decrypt failed
+///              opens again). Earlier 2026-11-22 (SealedSenderService takes trustedServerKeys). Earlier 2026-11-20
 ///
 /// @functions
 ///  - main(): the cases above
@@ -88,9 +89,21 @@ void main() {
     expect(() => open(spliced), throwsStateError);
   });
 
-  test('the same envelope delivered twice opens once', () {
+  test('the same envelope delivered twice opens once — once it was consumed', () {
     final service = SealedSenderService(trustedServerKeys: [serverVerifyKey]);
-    open(envelope, by: service);
+    service.markConsumed(open(envelope, by: service));
+    expect(() => open(envelope, by: service), throwsStateError);
+  });
+
+  test('an envelope whose inner decrypt failed opens again on retry', () {
+    // 2026-12-09: unseal() recorded the envelope at once; a decrypt that failed
+    // for a passing reason (the session manager not ready right after a login)
+    // then made every retry "Sealed message rejected" and the message was lost.
+    final service = SealedSenderService(trustedServerKeys: [serverVerifyKey]);
+    open(envelope, by: service); // unsealed, never marked consumed
+    final again = open(envelope, by: service);
+    expect(again.drCiphertext, payload);
+    service.markConsumed(again);
     expect(() => open(envelope, by: service), throwsStateError);
   });
 

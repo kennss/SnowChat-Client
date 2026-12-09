@@ -21,7 +21,7 @@
 /// Notes:
 ///  - Needs an app that is already onboarded on each device (the test uses
 ///    the account that is there) and a build for a
-///    SERVER_ENV whose group server keys it pins (dev).
+///    server profile whose group server keys it pins (dev).
 ///  - `--dart-define=GV2_UI_ROLE=host|guest`, `GV2_UI_PEER=<the other
 ///    account's snowId>`, `GV2_UI_TAG=<a name for the run>` (the same on
 ///    both devices; the group is titled with it). Start the guest first.
@@ -78,7 +78,7 @@ void main() {
     expect({'host', 'guest'}.contains(_role), isTrue, reason: 'GV2_UI_ROLE');
     expect(_peer.length, 36, reason: 'GV2_UI_PEER');
     expect(gv2GroupsAvailable, isTrue,
-        reason: 'a SERVER_ENV whose group server keys this build pins');
+        reason: 'a server profile whose group server keys this build pins');
 
     final title = 'gv2 ui $_tag';
     final renamed = 'gv2 ui $_tag b';

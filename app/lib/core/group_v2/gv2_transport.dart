@@ -11,7 +11,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-11-13
-/// @lastUpdated 2026-11-22 (SC-18: send() takes no noPush — it named the sender of every group message). Earlier 2026-11-21 (P5.6: integers that are hashed or signed are range-checked — revisions u32, a snapshot's joined / pending revisions no later than the snapshot, the version a u8). Earlier 2026-11-13
+/// @lastUpdated 2026-12-09 (public listings — publishListing() / listing() / searchListings() / reportListing(), design 2026-12-08 §3.10; Gv2ApiException.version). Earlier 2026-12-08 (setAvatar() / avatar(): the group's sealed avatar — design 2026-12-08 §3.6). Earlier 2026-11-22 (SC-18: send() takes no noPush — it named the sender of every group message). Earlier 2026-11-21 (P5.6: integers that are hashed or signed are range-checked — revisions u32, a snapshot's joined / pending revisions no later than the snapshot, the version a u8). Earlier 2026-11-13
 ///
 /// @functions
 ///  - Gv2Transport.fetchServerKeys(): GET /zk/params (no login)
@@ -20,7 +20,10 @@
 ///  - Gv2Transport.create() / change(): submit a change-log entry
 ///  - Gv2Transport.log() / snapshot(): read the change log and a state
 ///  - Gv2Transport.endorsements(): the server's send endorsements
+///  - Gv2Transport.setAvatar() / avatar(): the group's sealed avatar
 ///  - Gv2Transport.send() / names(): authorized by a send token alone
+///  - Gv2Transport.publishListing() / listing() / searchListings() / reportListing(): public listings (no login)
+///  - Gv2ListingLookup, Gv2ListingPage: what the listing routes answer
 ///  - Gv2ApiException / Gv2NetworkException / Gv2ProtocolException
 ///  - Gv2ServerKeysResponse, Gv2IssuedCredentials, Gv2Head, Gv2LogPage,
 ///    Gv2Snapshot, Gv2EndorsementsResponse, Gv2SendEntry, Gv2SendResult,
@@ -64,10 +67,14 @@ class Gv2ApiException implements Exception {
   /// With `revision_conflict`: the head the server is at.
   final Gv2Head? head;
 
-  /// With `entry_rejected`: the state machine's reject code on the server.
+  /// With `entry_rejected`: the state machine's reject code on the server; with `record_rejected` (listings):
+  /// what the server found wrong with the record.
   final String? reason;
 
-  const Gv2ApiException(this.status, this.code, {this.head, this.reason});
+  /// With `stale_version` (listings): the version the server holds.
+  final int? version;
+
+  const Gv2ApiException(this.status, this.code, {this.head, this.reason, this.version});
 
   @override
   String toString() => 'Gv2ApiException($status, $code)';
@@ -236,6 +243,28 @@ class Gv2SendResult {
 
 /// POST with the account's bearer token, returning the decoded JSON body.
 /// The app passes ApiClient here; it is used for /zk/credentials only.
+/// What the server holds for one listing key (POST /listings/get).
+class Gv2ListingLookup {
+  /// The operator took this key down: it cannot publish again.
+  final bool blocked;
+
+  /// The version stored (also after a withdrawal); null when the server holds nothing for the key.
+  final int? version;
+
+  /// The live record; null when withdrawn, expired or absent.
+  final Uint8List? record;
+
+  const Gv2ListingLookup({required this.blocked, required this.version, required this.record});
+}
+
+/// One page of a listing search (POST /listings/search).
+class Gv2ListingPage {
+  final List<Uint8List> records;
+  final String? next;
+
+  const Gv2ListingPage({required this.records, required this.next});
+}
+
 typedef Gv2AuthenticatedPost = Future<Object?> Function(String path);
 
 const int _accountIdLen = 16;
@@ -476,6 +505,42 @@ class Gv2Transport {
     );
   }
 
+  /// Store [blob] — a sealed avatar (gv2_avatar_blob.dart) — as the avatar
+  /// of [groupId] (an admin or the owner; design 2026-12-08 §3.6).
+  Future<void> setAvatar({
+    required Uint8List groupId,
+    required Uint8List presentation,
+    required Uint8List blob,
+  }) async {
+    await _call(
+      'POST',
+      '/gv2/avatar/set',
+      presentation: presentation,
+      data: {'groupId': base64Encode(groupId), 'blob': base64Encode(blob)},
+    );
+  }
+
+  /// The sealed avatar of [groupId] as the server holds it, or null when it
+  /// holds none. Unverified: the caller compares it with the hash in the
+  /// group's title before it opens it.
+  Future<Uint8List?> avatar({
+    required Uint8List groupId,
+    required Uint8List presentation,
+  }) async {
+    try {
+      final body = await _call(
+        'POST',
+        '/gv2/avatar',
+        presentation: presentation,
+        data: {'groupId': base64Encode(groupId)},
+      );
+      return _bytes(body, 'blob');
+    } on Gv2ApiException catch (e) {
+      if (e.status == 404 && e.code == 'avatar_not_found') return null;
+      rethrow;
+    }
+  }
+
   // ---------------------------------------------------------------------------
   // Sending (send token only: no presentation, no group id)
   // ---------------------------------------------------------------------------
@@ -531,6 +596,61 @@ class Gv2Transport {
     return out;
   }
 
+// ---------------------------------------------------------------------------
+  // Public listings (design 2026-12-08 §3.10, 2-4d) — no login, no presentation
+  // ---------------------------------------------------------------------------
+
+  /// Publish or withdraw [record] (appendix A.12). Returns the version the server now holds. Throws
+  /// [Gv2ApiException]: 409 stale_version (with [Gv2ApiException.version]), 403 listing_blocked, 422 record_rejected,
+  /// 404 NOT_FOUND when this server lists nothing.
+  Future<int> publishListing(Uint8List record) async {
+    final body = await _call('POST', '/listings/publish', data: {'record': base64Encode(record)});
+    return _decimal(body['version'], 'version') ?? (throw const Gv2ProtocolException('version'));
+  }
+
+  /// What the server holds for the listing key [listingPub].
+  Future<Gv2ListingLookup> listing(Uint8List listingPub) async {
+    final body = await _call('POST', '/listings/get', data: {'listingPub': base64Encode(listingPub)});
+    final record = body['record'];
+    return Gv2ListingLookup(
+      blocked: _bool(body, 'blocked'),
+      version: _decimal(body['version'], 'version'),
+      record: record == null ? null : _decode(record, 'record'),
+    );
+  }
+
+  /// One page of live listings, newest first: the records as the server holds them (the caller checks each one —
+  /// gv2CheckListing) and the cursor of the next page.
+  Future<Gv2ListingPage> searchListings({String query = '', int? category, String? cursor}) async {
+    final body = await _call('POST', '/listings/search', data: {
+      'query': query,
+      'category': ?category,
+      'cursor': ?cursor,
+    });
+    final list = body['listings'];
+    final next = body['next'];
+    if (list is! List || (next != null && next is! String)) throw const Gv2ProtocolException('listings');
+    return Gv2ListingPage(
+      records: [for (final item in list) _decode(item, 'listings')],
+      next: next as String?,
+    );
+  }
+
+  /// Report the listing [listingPub] for [reason] (1 spam, 2 scam or impersonation, 3 illegal or harmful,
+  /// 4 other). Nothing names the reporter.
+  Future<void> reportListing(Uint8List listingPub, int reason) async {
+    await _call('POST', '/listings/report', data: {'listingPub': base64Encode(listingPub), 'reason': reason});
+  }
+
+  /// A u64 the server sends as a decimal string; null for null.
+  static int? _decimal(Object? value, String field) {
+    if (value == null) return null;
+    if (value is! String || !RegExp(r'^[0-9]{1,19}$').hasMatch(value)) throw Gv2ProtocolException(field);
+    final n = int.tryParse(value);
+    if (n == null || n < 0) throw Gv2ProtocolException(field);
+    return n;
+  }
+
   // ---------------------------------------------------------------------------
   // Internals
   // ---------------------------------------------------------------------------
@@ -584,11 +704,13 @@ class Gv2Transport {
       head = null;
     }
     final reason = error['reason'];
+    final version = error['version'];
     return Gv2ApiException(
       status,
       error['code'] as String,
       head: head,
       reason: reason is String ? reason : null,
+      version: version is String ? int.tryParse(version) : null,
     );
   }
 

@@ -6,7 +6,7 @@
 // @author      Kennt Kim
 // @company     Calida Lab
 // @created     2026-04-18
-// @lastUpdated 2026-12-01 (comments translated to English). Earlier 2026-11-11 (translate/OK log lines carry lengths only — message text and
+// @lastUpdated 2026-12-09 (F-21: the translated line logs its length only — never the text). Earlier 2026-12-01 (comments translated to English). Earlier 2026-11-11 (translate/OK log lines carry lengths only — message text and
 //              translations are no longer written to the system log)
 //
 // @functions
@@ -191,7 +191,7 @@ class AppleTranslationService: ObservableObject {
         Task {
             do {
                 let response = try await session.translate(text)
-                NSLog("[TranslationService] Translated: '\(response.targetText.prefix(50))'")
+                NSLog("[TranslationService] Translated: \(response.targetText.count) chars")
                 completion(response.targetText, nil)
             } catch {
                 NSLog("[TranslationService] Error: \(error)")

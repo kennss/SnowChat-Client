@@ -12,7 +12,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-11-10
-/// @lastUpdated 2026-11-29 (A-14: decrypt takes the sealed certificate's identity key — certifiedIdentityKey). Earlier 2026-11-22 (the directory and the bundle are POST /keys/identity/fetch and POST
+/// @lastUpdated 2026-12-08 (ensureFreshSession: one directory lookup for the identity and the session). Earlier 2026-11-29 (A-14: decrypt takes the sealed certificate's identity key — certifiedIdentityKey). Earlier 2026-11-22 (the directory and the bundle are POST /keys/identity/fetch and POST
 ///              /keys/prekeys/fetch with the snowId in the body; no batch call — the route is gone).
 ///              Earlier 2026-11-22 (SignalSessionManager takes no socket). Earlier 2026-11-21 (legacy TOFU removed: M1 is the bound-only key-change notice; M2's held queue is gone). Earlier 2026-11-20 (bindings always mandatory: the legacy blocked-notice case is gone, and the
 ///              M4 legacy key change case is now an unbound directory device refused before any
@@ -385,7 +385,7 @@ void main() {
     });
   });
 
-  group('refreshPeerIdentity (before a group invite)', () {
+  group('ensureFreshSession (before a group invite)', () {
     /// A session with [bob] made the way a first contact makes one.
     Future<void> connect(SignalSessionManager mgr, TestParty bob, int epoch) =>
         mgr.signal.createSession(
@@ -412,13 +412,21 @@ void main() {
       expect(again.snowId, bob.snowId);
       api.handlers['POST /keys/identity/fetch'] = (_) =>
           _directoryJson(again, binding: again.bindingFor(epoch: 2000));
-      await a.mgr.refreshPeerIdentity(bob.snowId);
+      // The bundle of the new identity is asked for next; refused here, so
+      // the test sees what came before it.
+      api.handlers['POST /keys/prekeys/fetch'] =
+          (_) => throw StateError('bundle asked for');
+      await expectLater(
+        a.mgr.ensureFreshSession(bob.snowId),
+        throwsA(isA<StateError>()),
+      );
       // Looked at first: hasSession() itself puts aside what does not match
       // the bound identity, so it would hide whether the refresh did.
       expect(a.mgr.signal.getRemoteIdentityKey(bob.snowId), again.identityKey);
       expect(await a.mgr.signal.hasSession(bob.snowId, _devB), isFalse);
-      // Nothing was consumed: no bundle was fetched.
-      expect(api.calls.where((c) => c == 'POST /keys/prekeys/fetch'), isEmpty);
+      // The directory was asked once — the session step used the same answer.
+      expect(api.calls.where((c) => c == 'POST /keys/identity/fetch'), hasLength(1));
+      expect(api.calls.where((c) => c == 'POST /keys/prekeys/fetch'), hasLength(1));
     });
 
     test('an unchanged peer keeps its session', () async {
@@ -428,8 +436,11 @@ void main() {
       await connect(a.mgr, bob, 1000);
       api.handlers['POST /keys/identity/fetch'] =
           (_) => _directoryJson(bob, binding: bob.bindingFor(epoch: 1000));
-      await a.mgr.refreshPeerIdentity(bob.snowId);
+      await a.mgr.ensureFreshSession(bob.snowId);
       expect(await a.mgr.signal.hasSession(bob.snowId, _devB), isTrue);
+      // One lookup, and nothing consumed: the session it has is used.
+      expect(api.calls.where((c) => c == 'POST /keys/identity/fetch'), hasLength(1));
+      expect(api.calls.where((c) => c == 'POST /keys/prekeys/fetch'), isEmpty);
     });
 
     test('a forged directory entry is refused and the session kept', () async {
@@ -443,7 +454,7 @@ void main() {
         binding: IdentityBinding(signature: Uint8List(64), epoch: 3000),
       );
       await expectLater(
-        a.mgr.refreshPeerIdentity(bob.snowId),
+        a.mgr.ensureFreshSession(bob.snowId),
         throwsA(isA<IdentityBindingInvalidException>()),
       );
       expect(await a.mgr.signal.hasSession(bob.snowId, _devB), isTrue);
@@ -461,7 +472,7 @@ void main() {
             reason: 'offline',
           );
       await expectLater(
-        a.mgr.refreshPeerIdentity(bob.snowId),
+        a.mgr.ensureFreshSession(bob.snowId),
         throwsA(isA<SignalProtocolException>()),
       );
       expect(await a.mgr.signal.hasSession(bob.snowId, _devB), isTrue);

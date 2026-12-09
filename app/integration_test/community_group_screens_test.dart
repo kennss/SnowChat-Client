@@ -1,8 +1,9 @@
 /// @file        community_group_screens_test.dart
 /// @description A group made from a community roster, through the app, on
 ///              two devices at once against the dev server (design
-///              2026-11-20-community-roster-v1-removal §4): the host's
-///              community, joined by the guest on application and approval;
+///              2026-12-08-enterprise-admin-hidden-communities §4): the
+///              host's community (a group protocol v2 roster), the guest
+///              invited and accepting it on the Communities tab;
 ///              "New group from members" in the expanded roster; the guest
 ///              listed as known (the host vouched for it: a friend request,
 ///              a message written to it, a safety number checked) or behind
@@ -15,7 +16,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-11-21
-/// @lastUpdated 2026-11-21
+/// @lastUpdated 2026-12-09 (the guest accepts the Accept of this run's invite tile — invites left by other runs may be listed too). Earlier 2026-12-08 (the community is a v2 roster: created with the guest invited, accepted on the tab, the roster picker reads it from this device; no server community routes)
 ///
 /// @functions
 ///  - main(): one test; what it does is chosen by S3_ROLE (host | guest)
@@ -40,9 +41,9 @@ import 'package:integration_test/integration_test.dart';
 import 'package:snowchat/app/providers.dart';
 import 'package:snowchat/core/group_v2/gv2_trusted_keys.dart'
     show gv2GroupsAvailable;
-import 'package:snowchat/core/network/api_endpoints.dart';
+import 'package:snowchat/core/group_v2/gv2_keys.dart' show Gv2GroupKind;
 import 'package:snowchat/core/storage/tables/gv2_tables.dart';
-import 'package:snowchat/features/channels/providers/channel_provider.dart';
+import 'package:snowchat/features/group/widgets/gv2_invite_tile.dart';
 
 import 'support/screen_driver.dart';
 
@@ -65,7 +66,7 @@ void main() {
     expect({'host', 'guest'}.contains(_role), isTrue, reason: 'S3_ROLE');
     expect(_peer.length, 36, reason: 'S3_PEER');
     expect(gv2GroupsAvailable, isTrue,
-        reason: 'a SERVER_ENV whose group server keys this build pins');
+        reason: 'a server profile whose group server keys this build pins');
 
     final community = 's3 com $_tag';
     final title = 's3 group $_tag';
@@ -78,8 +79,7 @@ void main() {
     final me = d.me;
     expect(_peer, isNot(me));
     final store = d.store;
-    final api = container.read(apiClientProvider);
-    final channels = container.read(channelActionsProvider);
+    final groups = container.read(gv2RuntimeProvider)!.groups;
     final until = d.until;
     final shown = d.shown;
     final see = d.see;
@@ -91,30 +91,21 @@ void main() {
         '${_peer.substring(0, 10)}...${_peer.substring(_peer.length - 4)}';
 
     if (_role == 'host') {
-      // ---- A community the guest applies to ----
-      final created = await channels.createChannel(
-        name: community,
-        isPublic: true,
-        joinPolicy: 'APPROVAL',
+      // ---- A community the guest is invited to ----
+      final communityId = await groups.create(
+        title: community,
+        kind: Gv2GroupKind.roster,
+        invite: [_peer],
       );
-      final channelId = created?['channelId'] as String?;
-      expect(channelId, isNotNull, reason: 'the community is created');
-      _say('community created');
-      final guestUserId = await until('the guest\'s application', () async {
-        final r = await api.get<dynamic>('/channels/$channelId');
-        final pending = (r.data['pendingMembers'] as List?) ?? const [];
-        for (final m in pending) {
-          if ((m as Map)['user']?['snowchatId'] == _peer) {
-            return m['userId'] as String;
-          }
-        }
-        return null;
-      });
-      expect(await channels.approveApplication(channelId!, guestUserId), isTrue);
-      _say('application approved');
+      _say('community created, guest invited');
+      await until('the guest joined the community and is confirmed', () async {
+        final m = await store.memberBySnowId(communityId, _peer);
+        return m?.checkState == Gv2MemberCheckState.confirmed ? true : null;
+      }, within: const Duration(minutes: 8));
+      _say('guest joined');
 
       // ---- "New group from members" in the expanded roster ----
-      d.router().go('/contacts?expand=${Uri.encodeQueryComponent(channelId)}');
+      d.router().go('/contacts?expand=${Uri.encodeQueryComponent(communityId)}');
       await tap('New group from members', find.text('New group from members'));
       await see('the roster picker', find.text('New group · $community'));
       final known = await container
@@ -167,28 +158,37 @@ void main() {
       // ---- Clean up ----
       await container.read(gv2RuntimeProvider)!.groups.end(groupId);
       _say('group ended');
-      expect(await channels.deleteChannel(channelId), isTrue);
+      await groups.end(communityId);
       _say('community deleted');
       _say('PASS');
       return;
     }
 
     // ================= guest =================
-    final channelId = await until('the community is found', () async {
-      final r = await api.get<dynamic>(
-          '${ApiEndpoints.channelSearch}?q=${Uri.encodeQueryComponent(community)}');
-      for (final c in (r.data['channels'] as List?) ?? const []) {
-        if ((c as Map)['name'] == community) return c['id'] as String;
+    // ---- The community invite, accepted on the Communities tab ----
+    final communityId = await until('the community invite', () async {
+      for (final g in await store.groups()) {
+        if (g.membership == Gv2Membership.invited && g.title == community) {
+          return g.groupId;
+        }
       }
       return null;
+    }, within: const Duration(minutes: 8));
+    d.router().go('/contacts');
+    await see('the invite on the Communities tab', find.text(community));
+    // This run's invite: invites left by other runs may be listed too.
+    await tap(
+      'Accept',
+      find.descendant(
+        of: find.ancestor(of: find.text(community), matching: find.byType(Gv2InviteTile)),
+        matching: find.text('Accept'),
+      ),
+    );
+    await until('a member of the community', () async {
+      final g = await store.group(communityId);
+      return g?.membership == Gv2Membership.active ? true : null;
     });
-    final applied = await channels.applyToChannel(channelId);
-    _say('applied: $applied');
-    await until('the application is approved', () async {
-      container.invalidate(myChannelsProvider);
-      final mine = await container.read(myChannelsProvider.future);
-      return mine.any((c) => c.id == channelId) ? true : null;
-    });
+    _say('community joined');
 
     // ---- The invite (or the group, for a confirmed friend) ----
     d.router().go('/chat');

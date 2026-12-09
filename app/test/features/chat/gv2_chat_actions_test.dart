@@ -36,6 +36,7 @@ import 'package:snowchat/core/group_v2/gv2_messaging.dart';
 import 'package:snowchat/core/group_v2/gv2_outbox.dart';
 import 'package:snowchat/core/group_v2/gv2_pairwise_crypto.dart';
 import 'package:snowchat/core/group_v2/gv2_runtime.dart';
+import 'package:snowchat/core/config/server_profile.dart';
 import 'package:snowchat/core/group_v2/gv2_trusted_keys.dart';
 import 'package:snowchat/core/link_preview/link_preview.dart';
 import 'package:snowchat/core/messaging/gv2_message_sink.dart';
@@ -138,6 +139,9 @@ void main() {
       memberKey: (groupId) async => Gv2SigningKey.fromSeed(
         gv2DeriveMemberSeed(alice.accountSeed, groupId),
       ),
+      listingKey: (groupId) async => Gv2SigningKey.fromSeed(
+        gv2DeriveListingSeed(alice.accountSeed, groupId),
+      ),
       memberCert: (_, _) async => Uint8List(64),
       accountPublicKey: () async => alice.accountPub,
       ack: (_) async {},
@@ -145,7 +149,7 @@ void main() {
       sendInvite: (_, _) async => false,
       backupApi: _Backup(),
       backupKey: () async => gv2DeriveBackupKey(alice.accountSeed),
-      trustedKeys: gv2TrustedServerKeysFor('dev')!,
+      trustedKeys: gv2TrustedServerKeysOf(ServerProfile.dev)!,
       isBlocked: (_) async => false,
       // Nothing listens here: the group server is "not reachable".
       baseUrl: 'http://127.0.0.1:9',

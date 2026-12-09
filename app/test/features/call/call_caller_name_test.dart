@@ -8,7 +8,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-11-23
-/// @lastUpdated 2026-12-06 (owner decision A: on iOS the safety number joins the system call UI line once known —
+/// @lastUpdated 2026-12-09 (the "⚠ Unconfirmed" mark — §6.4). Earlier 2026-12-06 (owner decision A: on iOS the safety number joins the system call UI line once known —
 ///              "4781 · Alice", "SnowChat Call · 4781" with the name off, nothing new for the same number,
 ///              Android unchanged). Earlier 2026-12-01 (SC-36: a PushKit window is named only once the plugin's window list
 ///              says it is this call's — the fake lists its windows with their call ids).
@@ -129,6 +129,7 @@ void main() {
     Future<bool> Function()? showName,
     String? knownName = 'Alice',
     bool pushWindowFirst = false,
+    Future<bool> Function(String snowId)? orgUnconfirmed,
   }) {
     debugDefaultTargetPlatformOverride = platform;
     final callKit = _CallKit();
@@ -137,6 +138,7 @@ void main() {
       callService: service,
       callKitManager: callKit,
       showCallerNameOnSystemUi: showName,
+      orgUnconfirmed: orgUnconfirmed,
     );
     if (pushWindowFirst) callKit.show(_nonce);
     service.handleIncomingInvite(
@@ -334,6 +336,37 @@ void main() {
         expect(notifier.state.sas, '4781');
         expect(callKit.named, before);
       });
+    });
+  });
+
+  test('systemCallLabel: an unconfirmed caller (§6.4) carries the mark, with or without a name or a number', () {
+    expect(CallNotifier.systemCallLabel(name: 'Alice', unconfirmed: true), '⚠ Unconfirmed · Alice');
+    expect(CallNotifier.systemCallLabel(name: 'Alice', sas: '0042', unconfirmed: true), '0042 · ⚠ Unconfirmed · Alice');
+    expect(CallNotifier.systemCallLabel(unconfirmed: true), 'SnowChat Call · ⚠ Unconfirmed');
+    expect(CallNotifier.systemCallLabel(sas: '0042', unconfirmed: true), 'SnowChat Call · 0042 · ⚠ Unconfirmed');
+  });
+
+  test('a ringing call from an unconfirmed caller: the system line says so from the ring on', () {
+    fakeAsync((async) {
+      final (_, callKit) = ring(async,
+          platform: TargetPlatform.android,
+          showName: () async => true,
+          pushWindowFirst: true,
+          orgUnconfirmed: (snowId) async => snowId == _caller);
+      async.flushMicrotasks();
+      expect(callKit.named.map((n) => n.$2), contains('⚠ Unconfirmed · Alice'));
+    });
+  });
+
+  test('a ringing call from an unconfirmed caller, name setting off: the mark without a name', () {
+    fakeAsync((async) {
+      final (_, callKit) = ring(async,
+          platform: TargetPlatform.android,
+          showName: () async => false,
+          pushWindowFirst: true,
+          orgUnconfirmed: (_) async => true);
+      async.flushMicrotasks();
+      expect(callKit.named.map((n) => n.$2), contains('SnowChat Call · ⚠ Unconfirmed'));
     });
   });
 

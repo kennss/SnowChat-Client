@@ -6,7 +6,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-04-17
-/// @lastUpdated 2026-04-26 (header + inline English translation; UI: portrait lock + Stack/Center layout)
+/// @lastUpdated 2026-12-09 (the caller's organisation status — §6.4). Earlier 2026-04-26 (header + inline English translation; UI: portrait lock + Stack/Center layout)
 ///
 /// @functions
 ///  - IncomingCallScreen.build(): incoming-call UI
@@ -17,6 +17,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../app/providers.dart';
 import '../../settings/settings_provider.dart';
+import '../../org/org_status.dart';
 
 
 class IncomingCallScreen extends ConsumerStatefulWidget {
@@ -95,6 +96,12 @@ class _IncomingCallScreenState extends ConsumerState<IncomingCallScreen> {
                       ),
                       const SizedBox(height: 16),
                       _E2EEBadge(),
+                      // Stage 4 (§6.4): organisation builds — whether the
+                      // caller is one of the organisation's accounts.
+                      if (state.remoteSnowchatId != null) ...[
+                        const SizedBox(height: 12),
+                        OrgStatusBadge(snowId: state.remoteSnowchatId!, onDark: true),
+                      ],
                     ],
                   ),
                 ),

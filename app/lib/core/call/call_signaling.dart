@@ -5,7 +5,8 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-04-17
-/// @lastUpdated 2026-12-06 (CallSignalingEvent.queuedAt — the server's time a signal that waited in
+/// @lastUpdated 2026-12-09 (a call_invite's organisation proof goes to onPeerOrgProof before the invite is
+///              dispatched — §6.4; the sealed envelope is marked consumed only after the DR decrypt). Earlier 2026-12-09 (the sealed envelope is marked consumed only after the DR decrypt (SealedSenderService.markConsumed)). Earlier 2026-12-06 (CallSignalingEvent.queuedAt — the server's time a signal that waited in
 ///              the 1:1 queue was taken in (injectEnvelope(queuedAt:)); the missed-call row shows it
 ///              instead of the time the app got round to the signal — §3.5-1 of the 1130 fixes design).
 ///              Earlier 2026-12-01 (SC-43 §2.5: a decrypt failure recovers only towards a known peer —
@@ -84,6 +85,8 @@ class CallSignaling {
     required SocketManager socketManager,
     String? Function()? mySnowchatIdResolver,
     required Future<bool> Function(String snowId) isBlocked,
+    this.onPeerOrgProof,
+    this.refuseUnconfirmed,
   })  : _sessionManager = sessionManager,
         _sealedSenderService = sealedSenderService,
         _senderCertificateManager = senderCertificateManager,
@@ -94,6 +97,15 @@ class CallSignaling {
   }
 
   final SignalSessionManager _sessionManager;
+
+  /// Stage 4 (design 2026-12-08 §6.4): the organisation proof a call_invite
+  /// carries, handed over (with its authenticated sender) before the invite is
+  /// dispatched — OrgProofService.receive. Its failure does not stop the call.
+  final Future<void> Function(String peer, String proofB64)? onPeerOrgProof;
+
+  /// Stage 4 (§6.4): ORG_UNPROVEN_POLICY block — a caller the organisation
+  /// has not confirmed rings nowhere; its signals go no further (like X1).
+  final Future<bool> Function(String peer)? refuseUnconfirmed;
 
   /// X1: whether an account is blocked (BlockList.isBlocked). Its call
   /// signals are decrypted — the 1:1 session stays in step — and go no
@@ -407,6 +419,7 @@ class CallSignaling {
         certifiedIdentityKey: unsealed.senderIdentityKey,
         envelopeDeviceId: senderDeviceId,
       );
+      _sealedSenderService.markConsumed(unsealed);
 
       // X1: an account this user blocked — dropped, not dispatched.
       if (await _isBlocked(senderId)) {
@@ -420,6 +433,19 @@ class CallSignaling {
       final innerData =
           (inner['data'] as Map?)?.cast<String, dynamic>() ?? const {};
       final timestamp = inner['timestamp'] as String? ?? '';
+
+      final orgProof = innerData['orgProof'];
+      if (type == 'call_invite' && orgProof is String && onPeerOrgProof != null) {
+        try {
+          await onPeerOrgProof!(senderId, orgProof);
+        } catch (_) {
+          // The call goes on; the proof comes again with the next invite.
+        }
+      }
+      if (refuseUnconfirmed != null && await refuseUnconfirmed!(senderId)) {
+        debugPrint('[CallSignaling] from an account the organisation has not confirmed — dropped');
+        return;
+      }
 
       _eventController.add(CallSignalingEvent(
         type: type,
@@ -549,6 +575,7 @@ class CallSignaling {
         certifiedIdentityKey: unsealed.senderIdentityKey,
         envelopeDeviceId: unsealed.senderDeviceId,
       );
+      _sealedSenderService.markConsumed(unsealed);
       // X1: an account this user blocked — nothing to accept or decline
       // towards (a decline sends nothing to it).
       if (await _isBlocked(senderId)) return null;

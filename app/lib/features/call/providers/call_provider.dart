@@ -5,7 +5,8 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-04-17
-/// @lastUpdated 2026-12-06 (the missed-call row of a call_end that waited in the 1:1 queue shows the
+/// @lastUpdated 2026-12-09 (F-25: a missed-call row shows its date when it is not today — missedCallLabel; the system call line carries "⚠ Unconfirmed" for a caller the organisation has not
+///              confirmed — organisation builds under ORG_UNPROVEN_POLICY warn, design 2026-12-08 §6.4). Earlier 2026-12-06 (the missed-call row of a call_end that waited in the 1:1 queue shows the
 ///              server's time of it (missedCallTime) — after a BFU wait it showed when the app got to the
 ///              signal; §3.5-1 of the 1130 fixes design). Earlier 2026-12-06 (the build-1012 diagnostic callTrace lines are gone again; owner decision A: the iOS CallKit line carries the safety number once it is known —
 ///              "4781 · Alice", or "SnowChat Call · 4781" with the name setting off; _labelSystemCallWindow sends a
@@ -140,6 +141,8 @@
 ///  - CallNotifier._onCallKitEvent(): Phase E-1 system UI action routing
 ///  - CallNotifier._maybeInsertMissedCallMessage(): V1.0.1 missed-call system message
 ///  - missedCallTime(queuedAt, now): the time a missed-call row shows (server time of a queued end)
+///  - missedCallLabel(at, now): that time as shown — with its date when it is not today (F-25)
+///  - callStartFailureText(error): the words for a call that could not start
 ///  - CallNotifier.acceptPendingVoipCall(): Phase I FCM Voice Push — nonce path accept
 ///  - CallNotifier._labelSystemCallWindow(windowId): the system call UI line — name (setting on), safety number in front (iOS)
 ///  - CallNotifier.systemCallLabel(name, sas): that line, "4781 · Alice" / "SnowChat Call · 4781"
@@ -364,6 +367,24 @@ DateTime missedCallTime({DateTime? queuedAt, required DateTime now}) {
   return queuedAt.toLocal();
 }
 
+/// The words a call button shows when [error] kept a call from starting (it
+/// never reached the call screen — a failure after that shows there, ended
+/// 'failed' / 'permission_denied'). Never the exception's own text.
+String callStartFailureText(Object error) =>
+    error is StateError ? "You're already in a call." : 'Could not start the call.';
+
+const _months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+/// How a missed-call row shows [at] (F-25, R-08): "14:05" today, else with
+/// its date — "Dec 8, 14:05", and the year when it is not this one — so a
+/// call that waited in the queue overnight is not read as today's.
+String missedCallLabel(DateTime at, DateTime now) {
+  final hm = '${at.hour.toString().padLeft(2, '0')}:${at.minute.toString().padLeft(2, '0')}';
+  if (at.year == now.year && at.month == now.month && at.day == now.day) return hm;
+  final date = '${_months[at.month - 1]} ${at.day}';
+  return at.year == now.year ? '$date, $hm' : '$date ${at.year}, $hm';
+}
+
 class CallNotifier extends StateNotifier<CallState> with WidgetsBindingObserver {
   /// Phase I (§25): in the app-killed → FCM Voice Push → CallKit Accept →
   /// MainActivity wake flow, when an Accept event arrives before
@@ -388,10 +409,12 @@ class CallNotifier extends StateNotifier<CallState> with WidgetsBindingObserver 
     CallKitManager? callKitManager,
     Ref? ref,
     Future<bool> Function()? showCallerNameOnSystemUi,
+    Future<bool> Function(String snowId)? orgUnconfirmed,
   })  : _callService = callService,
         _callKitManager = callKitManager,
         _ref = ref,
         _showCallerNameOnSystemUi = showCallerNameOnSystemUi,
+        _orgUnconfirmed = orgUnconfirmed,
         super(const CallState.idle()) {
     _serviceSub = _callService.events.listen(_onServiceEvent);
     _sasSub = _callService.sasEvents.listen(_onSasEvent);
@@ -683,6 +706,11 @@ class CallNotifier extends StateNotifier<CallState> with WidgetsBindingObserver 
 
   /// "Show caller name on calls" (SettingsNotifier.callShowCallerNameForCall),
   /// read per call. Null (the idle placeholder notifier): never a name.
+  /// Stage 4 (§6.4): true when the caller is not confirmed as one of the
+  /// organisation's accounts under ORG_UNPROVEN_POLICY warn — the system call
+  /// line carries [kUnconfirmedCallMark]. Null: never (a public build).
+  final Future<bool> Function(String snowId)? _orgUnconfirmed;
+
   final Future<bool> Function()? _showCallerNameOnSystemUi;
 
   /// System call UI ids (PushKit nonce, FCM / socket call id, the iOS outgoing
@@ -770,10 +798,22 @@ class CallNotifier extends StateNotifier<CallState> with WidgetsBindingObserver 
   /// safety number in front once it is known — "4781 · Alice", or
   /// "SnowChat Call · 4781" without a name. The safety number names nobody (it
   /// is read aloud to compare), so it does not depend on the name setting.
-  static String systemCallLabel({String? name, String? sas}) {
+  ///
+  /// [unconfirmed] (design 2026-12-08 §6.4, organisation builds under
+  /// ORG_UNPROVEN_POLICY warn): the caller is not confirmed as one of the
+  /// organisation's accounts — [kUnconfirmedCallMark] goes in front of the
+  /// name, from the ring on ("⚠ Unconfirmed · Alice", "4781 · ⚠ Unconfirmed ·
+  /// Alice", "SnowChat Call · ⚠ Unconfirmed", "SnowChat Call · 4781 · ⚠
+  /// Unconfirmed"). Like the safety number it names nobody, so it does not
+  /// depend on the name setting.
+  static String systemCallLabel({String? name, String? sas, bool unconfirmed = false}) {
     final hasName = name != null && name.isNotEmpty;
-    if (sas == null || sas.isEmpty) return hasName ? name : kAnonymousCallName;
-    return hasName ? '$sas · $name' : '$kAnonymousCallName · $sas';
+    final hasSas = sas != null && sas.isNotEmpty;
+    if (hasName) {
+      final named = unconfirmed ? '$kUnconfirmedCallMark · $name' : name;
+      return hasSas ? '$sas · $named' : named;
+    }
+    return [kAnonymousCallName, if (hasSas) sas, if (unconfirmed) kUnconfirmedCallMark].join(' · ');
   }
 
   /// Label the system call UI [windowId] of the current call — iOS CallKit
@@ -799,9 +839,13 @@ class CallNotifier extends StateNotifier<CallState> with WidgetsBindingObserver 
         status != CallStatus.active) {
       return;
     }
+    final peer = state.remoteSnowchatId;
+    final unconfirmed = peer != null && (await _orgUnconfirmed?.call(peer) ?? false);
+    if (!mounted || state.callId != callId) return;
     final label = systemCallLabel(
       name: showName ? deviceCallerName(state.remoteDisplayName, state.remoteSnowchatId) : null,
       sas: _isIOS ? state.sas : null,
+      unconfirmed: unconfirmed,
     );
     if ((_systemWindowLabels[windowId] ?? kAnonymousCallName) == label) return;
     _systemWindowLabels[windowId] = label;
@@ -1712,9 +1756,7 @@ class CallNotifier extends StateNotifier<CallState> with WidgetsBindingObserver 
                 ? peerSnowId.substring(0, 12)
                 : peerSnowId);
         final at = missedCallTime(queuedAt: queuedAt, now: now);
-        final time =
-            '${at.hour.toString().padLeft(2, '0')}:${at.minute.toString().padLeft(2, '0')}';
-        final text = 'Missed voice call from $caller · $time';
+        final text = 'Missed voice call from $caller · ${missedCallLabel(at, now)}';
 
         await ref.read(messageDaoProvider).insertLocalSystemMessage(
               conversationId: conv.id,

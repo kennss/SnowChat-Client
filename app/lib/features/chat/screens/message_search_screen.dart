@@ -3,7 +3,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-03-30
-/// @lastUpdated 2026-04-26 (header English translation; previous: 2026-03-30)
+/// @lastUpdated 2026-12-08 (text fields ask the keyboard not to learn what is typed — enableIMEPersonalizedLearning: false, W-16). Earlier 2026-04-26 (header English translation; previous: 2026-03-30)
 ///
 /// @functions
 ///  - MessageSearchScreen: message-search screen ConsumerStatefulWidget
@@ -69,6 +69,7 @@ class _MessageSearchScreenState extends ConsumerState<MessageSearchScreen> {
 
   Widget _buildSearchBar() {
     return TextField(
+      enableIMEPersonalizedLearning: false,
       controller: _searchController,
       focusNode: _focusNode,
       onChanged: (value) {

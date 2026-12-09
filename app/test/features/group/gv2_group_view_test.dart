@@ -7,7 +7,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-11-20
-/// @lastUpdated 2026-11-21 (views carry their ciphertext; P5.6: notReady while groups are not running). Earlier 2026-11-20 (server keys other than the build's pause a group)
+/// @lastUpdated 2026-12-09 (start over: a moved group is read-only and is not started over again; who may start over). Earlier 2026-11-21 (views carry their ciphertext; P5.6: notReady while groups are not running). Earlier 2026-11-20 (server keys other than the build's pause a group)
 ///
 /// @functions
 ///  - main(): the test groups
@@ -16,10 +16,13 @@ library;
 
 import 'dart:typed_data';
 
+import 'package:drift/drift.dart' show Value;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:snowchat/core/group_v2/gv2_codec.dart';
 import 'package:snowchat/core/group_v2/gv2_events.dart';
 import 'package:snowchat/core/group_v2/gv2_groups.dart';
+import 'package:snowchat/core/group_v2/gv2_keys.dart';
+import 'package:snowchat/core/group_v2/gv2_payloads_v2.dart';
 import 'package:snowchat/core/storage/database.dart';
 import 'package:snowchat/core/storage/tables/gv2_tables.dart';
 import 'package:snowchat/features/group/providers/gv2_group_provider.dart';
@@ -330,5 +333,98 @@ void main() {
     expect(texts, hasLength(Gv2GroupFailure.values.length));
     expect(texts.every((t) => t.isNotEmpty), isTrue);
     expect(gv2FailureText(StateError('x')), isNotEmpty);
+  });
+
+  group('start over (design 2026-12-08 §6.6)', () {
+    /// A valid title of the test group, so that there is something to carry over.
+    Uint8List validTitle(Uint8List masterKey) {
+      final groupId = gv2Unhex(_groupId);
+      return gv2SealTitleV2(
+        gv2DeriveStateKey(masterKey, groupId),
+        Gv2TitleV2(
+          groupKind: gv2GroupKindOf(masterKey, groupId),
+          serverKeyHash: Uint8List(gv2HashLen),
+          name: 'Snow',
+          description: '',
+          category: 0,
+          avatarHash: Uint8List(gv2HashLen),
+          linkEpoch: 1,
+          revoked: const [],
+        ),
+      );
+    }
+
+    Gv2GroupView view({
+      required int myRole,
+      String? movedBy,
+      Gv2Reach ownerReach = Gv2Reach.ok,
+      bool adminConfirmed = true,
+    }) {
+      final row = _row();
+      return Gv2GroupView(
+        row: row.copyWith(
+          validTitlePayload: Value(validTitle(row.masterKey)),
+          movedBySnowId: Value(movedBy),
+        ),
+        members: [
+          _member('me', role: myRole, me: true),
+          if (myRole != gv2RoleOwner)
+            Gv2MemberView(
+              snowId: 'snow${'owner'.padRight(32, '0')}',
+              ciphertext: _ct('owner'),
+              role: gv2RoleOwner,
+              confirmed: true,
+              unchecked: false,
+              reach: ownerReach,
+              name: 'owner',
+              isMe: false,
+              joinedRevision: 0,
+            ),
+          _member('admin', role: gv2RoleAdmin, confirmed: adminConfirmed),
+          _member('member'),
+        ],
+        invitees: const [],
+      );
+    }
+
+    test('an owner or admin may; a member only when no other owner or admin '
+        'is confirmed and reachable', () {
+      expect(view(myRole: gv2RoleOwner).canStartOver, isTrue);
+      expect(view(myRole: gv2RoleAdmin).canStartOver, isTrue);
+      expect(view(myRole: gv2RoleMember).canStartOver, isFalse);
+      expect(
+        view(myRole: gv2RoleMember, ownerReach: Gv2Reach.unreachable).canStartOver,
+        isFalse,
+        reason: 'the admin is still there',
+      );
+      expect(
+        view(
+          myRole: gv2RoleMember,
+          ownerReach: Gv2Reach.deleted,
+          adminConfirmed: false,
+        ).canStartOver,
+        isTrue,
+      );
+    });
+
+    test('a group a member started over is read-only, says so, and is not '
+        'started over again', () {
+      final moved = view(myRole: gv2RoleOwner, movedBy: 'snow${'a' * 32}');
+      expect(moved.standing, Gv2Standing.moved);
+      expect(moved.canWrite, isFalse);
+      expect(moved.canStartOver, isFalse);
+      expect(moved.canLeave, isTrue);
+      expect(view(myRole: gv2RoleOwner).canWrite, isTrue);
+    });
+
+    test('without a valid title there is nothing to carry over', () {
+      final v = view(myRole: gv2RoleOwner);
+      final bare = Gv2GroupView(
+        row: v.row.copyWith(validTitlePayload: const Value(null)),
+        members: v.members,
+        invitees: const [],
+      );
+      expect(bare.canStartOver, isFalse);
+    });
   });
 }

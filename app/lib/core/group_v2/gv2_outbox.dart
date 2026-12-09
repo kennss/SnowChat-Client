@@ -12,7 +12,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-11-13
-/// @lastUpdated 2026-11-22 (SC-18: a message to the group asks for no push exemption — the noPush list named this account as the sender to the server; Gv2OutboxSend takes the entries only). Earlier 2026-11-21 (P5.6: the own Sender Key is replaced once older than gv2OwnKeyMaxAge (7 days); what became of a message (sent, given up) is recorded in the transaction that takes its row out of the queue — recordOutcome; a message could read "sending" for good; a row that waits behind an earlier row of its lane loses a time of its own that has passed — the app woke every second behind a row backing off; endorsements for another revision catch the group up and look again in the next pass, once per group and run — not a failed attempt with its backoff; Gv2Outbox.takeBackContent; takeBackContent(): queued content messages taken back (leaving that could not be made)). Earlier 2026-11-21 (P5.6: endorsements are refetched only when the server refused the token — not for its own trouble, "busy"). Earlier 2026-11-20 (a change of this device whose answer never came makes the log stale: the message syncs first). Earlier 2026-11-13
+/// @lastUpdated 2026-12-09 (debug-only step timing of sends — gv2Trace, I-6). Earlier 2026-12-08 (a change notice carries the entry of the head with the server's signature and the endorsement response of that revision — design 2026-12-08 §3.11). Earlier 2026-11-22 (SC-18: a message to the group asks for no push exemption — the noPush list named this account as the sender to the server; Gv2OutboxSend takes the entries only). Earlier 2026-11-21 (P5.6: the own Sender Key is replaced once older than gv2OwnKeyMaxAge (7 days); what became of a message (sent, given up) is recorded in the transaction that takes its row out of the queue — recordOutcome; a message could read "sending" for good; a row that waits behind an earlier row of its lane loses a time of its own that has passed — the app woke every second behind a row backing off; endorsements for another revision catch the group up and look again in the next pass, once per group and run — not a failed attempt with its backoff; Gv2Outbox.takeBackContent; takeBackContent(): queued content messages taken back (leaving that could not be made)). Earlier 2026-11-21 (P5.6: endorsements are refetched only when the server refused the token — not for its own trouble, "busy"). Earlier 2026-11-20 (a change of this device whose answer never came makes the log stale: the message syncs first). Earlier 2026-11-13
 ///
 /// @functions
 ///  - Gv2OutboxStore: the only writer of gv2_outbox
@@ -79,7 +79,8 @@
 ///    the create request before the invites it makes possible.
 ///  - A row that keeps failing backs off (30 s doubling, at most an hour) and
 ///    is dropped after 30 days.
-///  - Nothing here logs: rows hold message content and recipients.
+///  - Nothing here logs: rows hold message content and recipients. Debug builds print step names with
+///    times (gv2Trace) — never a group, an account, a key or content.
 library;
 
 import 'dart:async';
@@ -100,6 +101,7 @@ import 'gv2_pairwise_crypto.dart';
 import 'gv2_sender_key_store.dart';
 import 'gv2_store.dart';
 import 'gv2_transport.dart';
+import 'gv2_trace.dart';
 
 part 'gv2_outbox.g.dart';
 
@@ -987,6 +989,7 @@ class Gv2Outbox {
     final sealed = await _seal(row, content, me!, recipients, token);
     if (sealed == null) return true; // the state moved meanwhile: next pass
 
+    gv2Trace('outbox: send ${row.kind.name}');
     List<Gv2SendResult>? results;
     try {
       results = await _send([sealed.entry]);
@@ -1037,6 +1040,18 @@ class Gv2Outbox {
     for (final m in await _groups.confirmedMembers(groupId))
       if (m.reach != Gv2Reach.deleted && m.snowId != null) m,
   ];
+
+  /// The stored entry that made [group]'s revision, when it is there, decodes
+  /// to that revision and the head signature is held; else null.
+  static Uint8List? _headEntryOf(Gv2GroupRow group) {
+    final bytes = group.headEntry;
+    if (bytes == null || group.headSig == null) return null;
+    try {
+      return gv2DecodeEntry(bytes).revision == group.revision ? bytes : null;
+    } on Gv2DecodeException {
+      return null;
+    }
+  }
 
   /// Seal [row] for [recipients] with the group's state of this moment.
   /// One transaction: the state the envelope is stamped with is the state
@@ -1105,9 +1120,18 @@ class Gv2Outbox {
             ),
           );
         case Gv2OutboxKind.changeNotice:
+          // What lets a member one revision behind follow without asking
+          // the server: the entry of this head with the server's signature,
+          // and the endorsements of this revision (design 2026-12-08 §3.11).
+          final headEntry = _headEntryOf(group);
           envelope = gv2SealChangeNoticeEnvelope(
             keys: keys,
             stamp: stamp(gv2NewMessageId(), _nowMs()),
+            entry: headEntry,
+            headSig: headEntry == null ? null : group.headSig,
+            endorsements: group.endorsementsRevision == group.revision
+                ? group.endorsementsResponse
+                : null,
           );
         case Gv2OutboxKind.memberNotice:
           envelope = gv2SealMemberNoticeEnvelope(
@@ -1330,6 +1354,7 @@ class Gv2Outbox {
         ),
       );
 
+    gv2Trace('outbox: send ${chunk.length} pairwise');
     List<Gv2SendResult>? results;
     try {
       results = await _send(entries);

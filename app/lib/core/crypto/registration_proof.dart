@@ -12,11 +12,16 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-12-01
-/// @lastUpdated 2026-12-07 (comment: the server always requires the proof — stage G)
+/// @lastUpdated 2026-12-08 (RegistrationProofV2 — organisation servers, design
+///              2026-12-08-enterprise-admin-hidden-communities §6.3 and appendix A.7; shared vectors
+///              test/fixtures/registration_v2.json; not used by the sign-up flow yet). Earlier 2026-12-07 (comment: the server
+///              always requires the proof — stage G)
 ///
 /// @functions
 ///  - RegistrationProofV1.buildMessage(): encode the message
 ///  - RegistrationProof.toWireJson(): {registeredAtMs: int, sig: base64}
+///  - RegistrationProofV2.buildMessage(): v2 — 0xFF ‖ "SnowChat_Register_v2" ‖ snowId (36) ‖ registeredAtMs (u64)
+///    ‖ orgId (32) ‖ enrollKind (u8: 1 invite, 2 direct) ‖ enrollKey (32; zeros for direct) ‖ nickLen (u16) ‖ nick
 library;
 
 import 'dart:convert';
@@ -64,6 +69,43 @@ class RegistrationProofV1 {
           ..add(time.buffer.asUint8List())
           ..add(len.buffer.asUint8List())
           ..add(nick))
+        .takeBytes();
+  }
+}
+
+class RegistrationProofV2 {
+  RegistrationProofV2._();
+
+  static const String label = 'SnowChat_Register_v2';
+  static const int enrollInvite = 1;
+  static const int enrollDirect = 2;
+
+  /// Throws [ArgumentError] like v1, and on an orgId or enrolment key that is not 32 bytes, an unknown kind or
+  /// a direct enrolment whose key is not all zero.
+  static Uint8List buildMessage({
+    required String snowId,
+    required int registeredAtMs,
+    required Uint8List orgId,
+    required int enrollKind,
+    required Uint8List enrollKey,
+    required String nickname,
+  }) {
+    if (orgId.length != 32 || enrollKey.length != 32) throw ArgumentError('registration proof v2: key length');
+    if (enrollKind != enrollInvite && enrollKind != enrollDirect) throw ArgumentError('registration proof v2: kind');
+    if (enrollKind == enrollDirect && enrollKey.any((b) => b != 0)) {
+      throw ArgumentError('registration proof v2: direct key not zero');
+    }
+    // v1 checks the snowId, time and nickname and lays out the shared tail.
+    final v1 = RegistrationProofV1.buildMessage(snowId: snowId, registeredAtMs: registeredAtMs, nickname: nickname);
+    final head = 1 + RegistrationProofV1.label.length + 36 + 8;
+    return (BytesBuilder(copy: false)
+          ..addByte(RegistrationProofV1.domainPrefix)
+          ..add(ascii.encode(label))
+          ..add(v1.sublist(1 + RegistrationProofV1.label.length, head))
+          ..add(orgId)
+          ..addByte(enrollKind)
+          ..add(enrollKey)
+          ..add(v1.sublist(head)))
         .takeBytes();
   }
 }

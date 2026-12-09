@@ -12,7 +12,8 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-11-21
-/// @lastUpdated 2026-11-22 (the warning no longer says every list is kept by the server — the
+/// @lastUpdated 2026-12-09 (a candidate's note after its id). Earlier 2026-12-09 (leading: the screen's own widgets above the rows, in the same scroll view —
+///              a form above a list in a Column overflowed when the keyboard took the height). Earlier 2026-11-22 (the warning no longer says every list is kept by the server — the
 ///              friend list is this device's; a roster and every name still are the server's word)
 ///
 /// @functions
@@ -47,6 +48,11 @@ class AccountPickerList extends StatefulWidget {
   /// Shown when there is no account at all.
   final String emptyText;
 
+  /// The screen's own widgets above the rows (a form, the picked accounts),
+  /// scrolled with them: one scroll view, so nothing overflows when the
+  /// keyboard takes the height.
+  final List<Widget> leading;
+
   const AccountPickerList({
     super.key,
     required this.candidates,
@@ -55,6 +61,7 @@ class AccountPickerList extends StatefulWidget {
     required this.emptyText,
     this.onSelectAllKnown,
     this.allKnownTaken = false,
+    this.leading = const [],
   });
 
   @override
@@ -117,7 +124,7 @@ class _AccountPickerListState extends State<AccountPickerList> {
         style: const TextStyle(color: SnowColors.textPrimary, fontSize: 15),
       ),
       subtitle: Text(
-        accountShortId(c.snowId),
+        c.note == null ? accountShortId(c.snowId) : '${accountShortId(c.snowId)} · ${c.note}',
         style: const TextStyle(
           color: SnowColors.textTertiary,
           fontSize: 12,
@@ -170,40 +177,50 @@ class _AccountPickerListState extends State<AccountPickerList> {
   }
 
   Widget _showUnknownRow(int count) => ListTile(
-        leading: const Icon(
-          Icons.visibility_outlined,
-          color: SnowColors.textTertiary,
-        ),
-        title: Text(
-          "Show $count account${count == 1 ? '' : 's'} you haven't verified",
-          style: const TextStyle(color: SnowColors.textSecondary),
-        ),
-        subtitle: const Text(
-          "You haven't added them as a friend, written to them or checked "
-          'their safety number on this device.',
-          style: TextStyle(color: SnowColors.textTertiary, fontSize: 12),
-        ),
-        onTap: _showUnknown,
-      );
+    leading: const Icon(
+      Icons.visibility_outlined,
+      color: SnowColors.textTertiary,
+    ),
+    title: Text(
+      "Show $count account${count == 1 ? '' : 's'} you haven't verified",
+      style: const TextStyle(color: SnowColors.textSecondary),
+    ),
+    subtitle: const Text(
+      "You haven't added them as a friend, written to them or checked "
+      'their safety number on this device.',
+      style: TextStyle(color: SnowColors.textTertiary, fontSize: 12),
+    ),
+    onTap: _showUnknown,
+  );
 
   @override
   Widget build(BuildContext context) {
     final candidates = widget.candidates;
     if (candidates.isEmpty) {
-      return Center(
-        child: Padding(
-          padding: const EdgeInsets.all(SnowSizes.lg),
-          child: Text(
-            widget.emptyText,
-            textAlign: TextAlign.center,
-            style: const TextStyle(color: SnowColors.textTertiary),
+      return ListView(
+        children: [
+          ...widget.leading,
+          Padding(
+            padding: const EdgeInsets.all(SnowSizes.lg),
+            child: Text(
+              widget.emptyText,
+              textAlign: TextAlign.center,
+              style: const TextStyle(color: SnowColors.textTertiary),
+            ),
           ),
-        ),
+        ],
       );
     }
-    final known = [for (final c in candidates) if (c.known) c];
-    final unknown = [for (final c in candidates) if (!c.known) c];
+    final known = [
+      for (final c in candidates)
+        if (c.known) c,
+    ];
+    final unknown = [
+      for (final c in candidates)
+        if (!c.known) c,
+    ];
     final rows = <Widget Function()>[
+      for (final w in widget.leading) () => w,
       if (known.isNotEmpty) ...[
         () => _header('People you know (${known.length})', selectAll: true),
         for (final c in known) () => _accountTile(c),

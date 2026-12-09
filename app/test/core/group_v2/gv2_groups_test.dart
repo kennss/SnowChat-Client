@@ -15,7 +15,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-11-13
-/// @lastUpdated 2026-11-22 (SC-18: Gv2OutboxSend takes the entries only; SealedSenderService takes trustedServerKeys). Earlier 2026-11-21 (X1: invites from a blocked account are dropped; P5.6: an invite row kept while an INVITE answer is unsettled; two changes of one group go one after the other; inviteMany; checkLeave). Earlier 2026-11-21 (P5.6: invites kept by the 1:1 queue are taken in by Gv2GroupActions.takeInvite on a drain). Earlier 2026-11-21 (P5.6: nothing is accepted by itself — acceptsInvites is a stand-in user who taps Accept; an invite passed on by someone else holds nothing). Earlier 2026-11-21 (the 256-account limit on create and invite). Earlier 2026-11-20 (P5.2: lost answers to REMOVE / LEAVE / role changes, the unanswered-change mark)
+/// @lastUpdated 2026-12-09 (public listings — design 2026-12-08 §3.10: list, keep up, renew, withdraw, take over after a reinstall, search, report, hide; the fake server judges records as the real one). Earlier 2026-12-09 (start over: the new group, the moved notice once the server has it, who may, a refused new group; a moved group takes no content). Earlier 2026-12-08 (title format v2: a group is made chat-kind with a valid title; a rename merges into the valid title; noValidTitle and resetTitle; the owner's successor is an admin first; a change notice is followed without reading the log; a lost answer waits out the receive timeout; the group avatar; a community — roster kind, details, no messages, updateTitle; request links and join requests). Earlier 2026-11-22 (SC-18: Gv2OutboxSend takes the entries only; SealedSenderService takes trustedServerKeys). Earlier 2026-11-21 (X1: invites from a blocked account are dropped; P5.6: an invite row kept while an INVITE answer is unsettled; two changes of one group go one after the other; inviteMany; checkLeave). Earlier 2026-11-21 (P5.6: invites kept by the 1:1 queue are taken in by Gv2GroupActions.takeInvite on a drain). Earlier 2026-11-21 (P5.6: nothing is accepted by itself — acceptsInvites is a stand-in user who taps Accept; an invite passed on by someone else holds nothing). Earlier 2026-11-21 (the 256-account limit on create and invite). Earlier 2026-11-20 (P5.2: lost answers to REMOVE / LEAVE / role changes, the unanswered-change mark)
 ///
 /// @functions
 ///  - main(): the test groups below.
@@ -35,6 +35,7 @@ import 'package:pinenacl/ed25519.dart' as ed;
 import 'package:snowchat/core/crypto/account_deletion_proof.dart';
 import 'package:snowchat/core/crypto/key_derivation.dart';
 import 'package:snowchat/core/crypto/sealed_sender.dart';
+import 'package:snowchat/core/group_v2/gv2_avatar_blob.dart';
 import 'package:snowchat/core/group_v2/gv2_backup.dart';
 import 'package:snowchat/core/group_v2/gv2_codec.dart';
 import 'package:snowchat/core/group_v2/gv2_content.dart';
@@ -44,8 +45,12 @@ import 'package:snowchat/core/group_v2/gv2_groups.dart';
 import 'package:snowchat/core/group_v2/gv2_inbox.dart';
 import 'package:snowchat/core/group_v2/gv2_invite.dart';
 import 'package:snowchat/core/group_v2/gv2_keys.dart';
+import 'package:snowchat/core/group_v2/gv2_listing.dart';
 import 'package:snowchat/core/group_v2/gv2_messaging.dart';
+import 'package:snowchat/core/group_v2/gv2_moved.dart';
 import 'package:snowchat/core/group_v2/gv2_outbox.dart';
+import 'package:snowchat/core/group_v2/gv2_payloads_v2.dart';
+import 'package:snowchat/core/group_v2/gv2_roster_link.dart';
 import 'package:snowchat/core/group_v2/gv2_pairwise_crypto.dart';
 import 'package:snowchat/core/group_v2/gv2_pairwise_service.dart';
 import 'package:snowchat/core/group_v2/gv2_state_machine.dart';
@@ -109,6 +114,10 @@ class _Server extends Fake implements Gv2Transport {
 
   /// With [loseAnswers]: the network is gone from then on ([offline]).
   bool offlineAfterLoss = false;
+
+  /// Waits out the client's receive timeout before a lost answer fails —
+  /// as a real lost answer does (set by the world: its clock moves on).
+  void Function() lostAnswerWait = () {};
   bool rejectCreates = false;
 
   /// Sign heads with another key.
@@ -163,10 +172,129 @@ class _Server extends Fake implements Gv2Transport {
   }
 
   /// The log and how far [presentation] may read it (null = to its head).
+  /// Who read a log or a snapshot (member ciphertexts, hex), in order.
+  final List<String> readers = [];
+
+// ---------------------------------------------------------------------------
+  // Public listings (design 2026-12-08 §3.10) — as server/src/services/ListingService.ts judges them
+  // ---------------------------------------------------------------------------
+
+  /// What the server holds by listing key (hex): the version and the live record (null = withdrawn).
+  final Map<String, ({int version, Uint8List? record})> listings = {};
+  final Set<String> blockedListings = {};
+  final List<(String, int)> listingReports = [];
+
+  /// The server has no listing routes (an enterprise server).
+  bool listingsOff = false;
+
+  /// Listing requests do not get through (everything else does).
+  bool listingsUnreachable = false;
+
+  /// The server's clock (the world's).
+  int Function() clock = () => DateTime.now().millisecondsSinceEpoch;
+
+  late final Uint8List listingServerKeyHash = gv2ServerKeyHash(
+    serverPublicParams: gv2TestBytes('server params', 673),
+    headPublicKey: headKey.publicKey,
+  );
+
+  void _listingsUp() {
+    if (offline || listingsUnreachable) throw const Gv2NetworkException();
+    if (listingsOff) throw const Gv2ApiException(404, 'NOT_FOUND');
+  }
+
+  static bool _sameBytes(Uint8List a, Uint8List b) =>
+      a.length == b.length && Iterable<int>.generate(a.length).every((i) => a[i] == b[i]);
+
+  @override
+  Future<int> publishListing(Uint8List bytes) async {
+    _listingsUp();
+    final r = gv2ParseListingRecord(bytes);
+    if (r == null) throw const Gv2ApiException(422, 'record_rejected', reason: 'format');
+    if (!_sameBytes(r.serverKeyHash, listingServerKeyHash)) {
+      throw const Gv2ApiException(422, 'record_rejected', reason: 'server key hash');
+    }
+    if (!gv2VerifyListingRecord(r)) throw const Gv2ApiException(422, 'record_rejected', reason: 'signature');
+    final key = gv2Hex(r.listingPub);
+    if (blockedListings.contains(key)) throw const Gv2ApiException(403, 'listing_blocked');
+    final held = listings[key];
+    if (r.op == gv2ListingOpWithdraw) {
+      if (held == null) return r.version;
+      if (held.version >= r.version) throw Gv2ApiException(409, 'stale_version', version: held.version);
+      listings[key] = (version: r.version, record: null);
+      return r.version;
+    }
+    final expires = gv2ParseRosterLink(r.link)!.header.expiresAtMs;
+    if (expires <= clock() || expires > clock() + const Duration(days: 15).inMilliseconds) {
+      throw const Gv2ApiException(422, 'record_rejected', reason: 'link expiry');
+    }
+    if (held != null && held.version >= r.version) {
+      throw Gv2ApiException(409, 'stale_version', version: held.version);
+    }
+    listings[key] = (version: r.version, record: Uint8List.fromList(bytes));
+    return r.version;
+  }
+
+  @override
+  Future<Gv2ListingLookup> listing(Uint8List listingPub) async {
+    _listingsUp();
+    final key = gv2Hex(listingPub);
+    if (blockedListings.contains(key)) return const Gv2ListingLookup(blocked: true, version: null, record: null);
+    final held = listings[key];
+    return Gv2ListingLookup(blocked: false, version: held?.version, record: held?.record);
+  }
+
+  @override
+  Future<Gv2ListingPage> searchListings({String query = '', int? category, String? cursor}) async {
+    _listingsUp();
+    return Gv2ListingPage(
+      records: [for (final l in listings.values.toList().reversed) ?l.record],
+      next: null,
+    );
+  }
+
+  @override
+  Future<void> reportListing(Uint8List listingPub, int reason) async {
+    _listingsUp();
+    final key = gv2Hex(listingPub);
+    if (listings[key]?.record == null) throw const Gv2ApiException(404, 'listing_not_found');
+    listingReports.add((key, reason));
+  }
+
+  /// The sealed avatar of each group, as the server holds it.
+  final Map<String, Uint8List> avatars = {};
+
+  @override
+  Future<void> setAvatar({
+    required Uint8List groupId,
+    required Uint8List presentation,
+    required Uint8List blob,
+  }) async {
+    _online();
+    final log = logs[gv2Hex(groupId)];
+    if (log == null) throw const Gv2ApiException(404, 'group_not_found');
+    final member = log.state.members[gv2Hex(presentation)];
+    if (member == null) throw const Gv2ApiException(403, 'not_a_member');
+    if (member.role < gv2RoleAdmin) throw const Gv2ApiException(403, 'not_allowed');
+    avatars[gv2Hex(groupId)] = Uint8List.fromList(blob);
+  }
+
+  @override
+  Future<Uint8List?> avatar({
+    required Uint8List groupId,
+    required Uint8List presentation,
+  }) async {
+    _online();
+    final (_, upTo) = _readable(groupId, presentation);
+    if (upTo != null) throw const Gv2ApiException(403, 'not_a_member');
+    return avatars[gv2Hex(groupId)];
+  }
+
   (_Log, int?) _readable(Uint8List groupId, Uint8List presentation) {
     final log = logs[gv2Hex(groupId)];
     if (log == null) throw const Gv2ApiException(404, 'group_not_found');
     final who = gv2Hex(presentation);
+    readers.add(who);
     if (log.state.members.containsKey(who) ||
         log.state.pending.containsKey(who)) {
       return (log, null);
@@ -212,7 +340,10 @@ class _Server extends Fake implements Gv2Transport {
     }
     final log = _Log()..add(decoded, _apply(null, groupId, decoded));
     logs[id] = log;
-    if (loseAnswers) throw const Gv2NetworkException();
+    if (loseAnswers) {
+      lostAnswerWait();
+      throw const Gv2NetworkException();
+    }
     return _head(groupId, log);
   }
 
@@ -242,6 +373,7 @@ class _Server extends Fake implements Gv2Transport {
     final next = _apply(log.state, groupId, decoded);
     log.add(decoded, next);
     if (loseAnswers) {
+      lostAnswerWait();
       if (offlineAfterLoss) offline = true;
       throw const Gv2NetworkException();
     }
@@ -563,6 +695,10 @@ class _Device {
         world.invites.add(_InviteInTransit(d, recipient, invite));
         return true;
       },
+      links: db.gv2LinkStore,
+      listings: db.gv2ListingStore,
+      listingKey: (groupId) async =>
+          Gv2SigningKey.fromSeed(gv2DeriveListingSeed(seed, groupId)),
       tokens: d.tokens,
       send: (entries) => world.send(entries),
       myDeviceId: () async => party.deviceId,
@@ -632,7 +768,9 @@ class _World implements Gv2TestDirectory {
   late final Uint8List serverVerifyKey = Uint8List.fromList(
     serverKey.verifyKey.asTypedList,
   );
-  final _Server server = _Server();
+  late final _Server server = _Server()
+    ..lostAnswerWait = (() => now += const Duration(seconds: 30).inMilliseconds)
+    ..clock = () => now;
   final Map<String, _Device> devices = {};
   final Map<String, int> _opk = {};
   final List<_InviteInTransit> invites = [];
@@ -2245,6 +2383,370 @@ void main() {
     });
   });
 
+  group('accepting (I-6)', () {
+    test('an Accept right after the invite was checked does not wait out the sync floor; a later one checks '
+        'again (I-6)', () async {
+      final id = await alice.groups.create(title: 'Snow', invite: [bob.snowId]);
+      await world.settle();
+      expect(await bob.standing(id), Gv2Membership.invited);
+      // The invite was just checked against the log (settleInvite — a sync made after it came).
+      expect(await bob.groups.settleInvite(id), Gv2InviteOutcome.stored);
+      bob.sleeps.clear();
+      await bob.groups.accept(id);
+      expect(bob.sleeps.where((d) => d >= const Duration(seconds: 1)), isEmpty);
+      await world.settle();
+      expect(await bob.standing(id), Gv2Membership.active);
+
+      // An invite checked longer ago than the floor is checked again before it is answered.
+      final other = await alice.groups.create(title: 'Frost', invite: [bob.snowId]);
+      await world.settle();
+      expect(await bob.groups.settleInvite(other), Gv2InviteOutcome.stored);
+      world.now += gv2SyncFloor.inMilliseconds;
+      final syncsBefore = server.reads;
+      await bob.groups.accept(other);
+      expect(server.reads, greaterThan(syncsBefore));
+    });
+  });
+
+  group('public listings (design 2026-12-08 §3.10)', () {
+    /// A community of alice with bob in it (bob an admin when [bobAdmin]).
+    Future<String> community({bool bobAdmin = false}) async {
+      bob.acceptsInvites = true;
+      final id = await alice.groups.create(
+        title: 'Desk',
+        invite: [bob.snowId],
+        kind: Gv2GroupKind.roster,
+        description: 'Front desk',
+        category: 3,
+      );
+      await world.settle();
+      if (bobAdmin) {
+        await alice.groups.setRole(id, bob.snowId, admin: true);
+        await world.settle();
+      }
+      return id;
+    }
+
+    Future<Gv2ListingRow?> listingOf(_Device d, String id) => d.db.gv2ListingStore.listing(id);
+
+    Matcher failsWith(Gv2ListingFailure reason) =>
+        throwsA(isA<Gv2ListingException>().having((e) => e.reason, 'reason', reason));
+
+    test('an admin lists a community: the valid title and a link made for it, which opens with the '
+        "community's key; anyone finds it", () async {
+      final id = await community();
+      await alice.groups.publishListing(id, automatic: false);
+      final row = (await listingOf(alice, id))!;
+      expect(row.state, Gv2ListingState.listed);
+      expect(row.confirmedAtMs, isNotNull);
+      final links = await alice.db.gv2LinkStore.listingLinks(id, world.now);
+      expect(links.single.linkId, row.linkId);
+
+      final found = await carol.groups.searchListings();
+      final listing = found.listings.single;
+      expect(listing.name, 'Desk');
+      expect(listing.description, 'Front desk');
+      expect(listing.category, 3);
+      expect(listing.linkHeader.mode, Gv2LinkMode.approval);
+      final group = (await alice.group(id))!;
+      expect(
+        gv2OpenRosterLink(gv2ParseRosterLink(listing.link)!, gv2DeriveLinkKey(group.masterKey, gv2Unhex(id))),
+        isNotNull,
+      );
+    });
+
+    test('only an admin of a community lists it — not a member, not a chat group', () async {
+      final id = await community();
+      expect(await bob.groups.mayList(id), isFalse);
+      await expectLater(bob.groups.publishListing(id, automatic: true), failsWith(Gv2ListingFailure.notAllowed));
+      final chat = await established();
+      await expectLater(alice.groups.publishListing(chat, automatic: true), failsWith(Gv2ListingFailure.notAllowed));
+      expect(server.listings, isEmpty);
+    });
+
+    test('kept when the server cannot be reached; the next maintenance sends it', () async {
+      final id = await community();
+      server.listingsUnreachable = true;
+      await expectLater(alice.groups.publishListing(id, automatic: true), failsWith(Gv2ListingFailure.unavailable));
+      expect((await listingOf(alice, id))!.confirmedAtMs, isNull);
+      server.listingsUnreachable = false;
+      await alice.groups.maintainListings();
+      expect((await listingOf(alice, id))!.confirmedAtMs, isNotNull);
+      expect(server.listings, hasLength(1));
+    });
+
+    test('renewed with a new link a week before its link ends; listed again under a new title', () async {
+      final id = await community();
+      await alice.groups.publishListing(id, automatic: true);
+      final first = (await listingOf(alice, id))!;
+      await alice.groups.maintainListings();
+      expect((await listingOf(alice, id))!.version, first.version, reason: 'nothing to do yet');
+
+      world.now += const Duration(days: 8).inMilliseconds;
+      await alice.groups.maintainListings();
+      final renewed = (await listingOf(alice, id))!;
+      expect(renewed.version, greaterThan(first.version));
+      expect(renewed.linkId, isNot(first.linkId));
+      expect(renewed.automatic, isTrue);
+      expect(renewed.confirmedAtMs, isNotNull);
+
+      await alice.groups.updateTitle(id, name: 'Reception', description: 'Ask here', category: 2);
+      await world.settle();
+      await alice.groups.maintainListings();
+      final listing = (await carol.groups.searchListings()).listings.single;
+      expect(listing.name, 'Reception');
+      expect(listing.description, 'Ask here');
+      expect(listing.category, 2);
+    });
+
+    test('a link turned off is replaced in the listing', () async {
+      final id = await community();
+      await alice.groups.publishListing(id, automatic: false);
+      final first = (await listingOf(alice, id))!;
+      await alice.groups.revokeAllLinks(id);
+      await world.settle();
+      await alice.groups.maintainListings();
+      final now = (await listingOf(alice, id))!;
+      expect(now.linkId, isNot(first.linkId));
+      expect(now.linkEpoch, isNot(first.linkEpoch));
+    });
+
+    test('withdrawn: nothing to find, and the links the listing made stop admitting anyone', () async {
+      final id = await community();
+      await alice.groups.publishListing(id, automatic: true);
+      world.now += const Duration(days: 8).inMilliseconds;
+      await alice.groups.maintainListings();
+      final live = await alice.db.gv2LinkStore.listingLinks(id, world.now);
+      expect(live, hasLength(2), reason: 'the first link still holds after a renewal');
+
+      await alice.groups.withdrawListing(id);
+      await world.settle();
+      expect(await listingOf(alice, id), isNull);
+      expect(server.listings.values.single.record, isNull);
+      expect((await carol.groups.searchListings()).listings, isEmpty);
+      expect(await alice.db.gv2LinkStore.listingLinks(id, world.now), isEmpty);
+      final group = (await alice.group(id))!;
+      final title = gv2OpenValidTitle(group.masterKey, gv2Unhex(id), group.validTitlePayload!)!;
+      expect(
+        {for (final r in title.revoked) gv2Hex(r.linkId)},
+        {for (final l in live) gv2Hex(l.linkId)},
+      );
+    });
+
+    test('an admin no more: the next maintenance withdraws the listing', () async {
+      final id = await community(bobAdmin: true);
+      await bob.groups.publishListing(id, automatic: false);
+      await alice.groups.setRole(id, bob.snowId, admin: false);
+      await world.settle();
+      await bob.groups.maintainListings();
+      expect(await listingOf(bob, id), isNull);
+      expect(server.listings.values.single.record, isNull);
+    });
+
+    test('a server holding a newer version: the record is signed again above it, once', () async {
+      final id = await community();
+      await alice.groups.publishListing(id, automatic: false);
+      final key = server.listings.keys.single;
+      final held = server.listings[key]!;
+      server.listings[key] = (version: held.version + 1000000, record: held.record);
+      await alice.groups.updateTitle(id, name: 'Reception');
+      await world.settle();
+      await alice.groups.maintainListings();
+      expect(server.listings[key]!.version, held.version + 1000001);
+      expect((await listingOf(alice, id))!.confirmedAtMs, isNotNull);
+    });
+
+    test('taken down by the operator: shown so, never sent again', () async {
+      final id = await community();
+      await alice.groups.publishListing(id, automatic: false);
+      server.blockedListings.add(server.listings.keys.single);
+      await alice.groups.updateTitle(id, name: 'Reception');
+      await world.settle();
+      await alice.groups.maintainListings();
+      expect((await listingOf(alice, id))!.state, Gv2ListingState.blocked);
+      await expectLater(alice.groups.publishListing(id, automatic: false), failsWith(Gv2ListingFailure.blocked));
+      // Dismissed: the row goes; nothing is sent.
+      await alice.groups.withdrawListing(id);
+      expect(await listingOf(alice, id), isNull);
+    });
+
+    test('a server that lists nothing: the listing and its link are dropped', () async {
+      final id = await community();
+      server.listingsOff = true;
+      await expectLater(alice.groups.publishListing(id, automatic: true), failsWith(Gv2ListingFailure.notOffered));
+      expect(await listingOf(alice, id), isNull);
+      expect(await alice.db.gv2LinkStore.listingLinks(id, world.now), isEmpty);
+      await expectLater(carol.groups.searchListings(), failsWith(Gv2ListingFailure.notOffered));
+    });
+
+    test("a reinstall takes the account's listing over from the server", () async {
+      final id = await community();
+      await alice.groups.publishListing(id, automatic: true);
+      final before = (await listingOf(alice, id))!;
+      expect((await alice.pumpBackup()).written, isTrue);
+      final again = await world.reinstall(alice);
+      expect((await again.backup.sync()).restored, [id]);
+      again.inbox.groupsChanged();
+      await again.groups.resume();
+      await world.settle();
+      expect(await again.standing(id), Gv2Membership.active);
+      expect(await listingOf(again, id), isNull, reason: 'listings are not in the backup');
+      expect(await again.groups.mayList(id), isTrue);
+      await again.groups.refreshListing(id);
+      final taken = (await listingOf(again, id))!;
+      expect(taken.version, before.version);
+      expect(taken.linkEpoch, before.linkEpoch);
+      expect(taken.automatic, isTrue);
+      expect((await again.db.gv2LinkStore.listingLinks(id, world.now)).single.linkId, before.linkId);
+      // Nothing to renew: the same listing.
+      await again.groups.maintainListings();
+      expect((await listingOf(again, id))!.version, before.version);
+    });
+
+    test('a viewer shows only what checks — not a record made for another server, not a hidden one — and '
+        'reports name no one', () async {
+      final id = await community();
+      await alice.groups.publishListing(id, automatic: false);
+      // A record signed for another server, put in by the server.
+      final stranger = Gv2SigningKey.fromSeed(gv2TestSha('stranger listing'));
+      final link = server.listings.values.single.record!;
+      final real = gv2ParseListingRecord(link)!;
+      server.listings[gv2Hex(stranger.publicKey)] = (
+        version: 1,
+        record: gv2SignListing(
+          stranger,
+          gv2EncodeListingBody(
+            op: gv2ListingOpPublish,
+            listingPub: stranger.publicKey,
+            serverKeyHash: Uint8List(32),
+            version: 1,
+            name: 'Elsewhere',
+            link: real.link,
+          ),
+        ),
+      );
+      final found = await carol.groups.searchListings();
+      expect(found.listings.map((l) => l.name), ['Desk']);
+
+      await carol.groups.reportListing(found.listings.single.listingPub, Gv2ListingReport.scam);
+      expect(server.listingReports, [(gv2Hex(found.listings.single.listingPub), 2)]);
+      await carol.groups.hideListing(found.listings.single.listingPub);
+      expect((await carol.groups.searchListings()).listings, isEmpty);
+      expect((await bob.groups.searchListings()).listings, hasLength(1), reason: "hidden on carol's device only");
+
+      await alice.groups.withdrawListing(id);
+      await expectLater(
+        bob.groups.reportListing(found.listings.single.listingPub, Gv2ListingReport.spam),
+        failsWith(Gv2ListingFailure.notFound),
+      );
+    });
+  });
+
+  group('start over (design 2026-12-08 §6.6)', () {
+    test('the owner starts a chat group over: the members picked are invited '
+        'to a new group of the same name; once the server has it, everyone in '
+        'the old one — the sender, the left-out included — takes it as moved',
+        () async {
+      final old = await established(withCarol: true);
+      expect(await alice.groups.mayStartOver(old), isTrue);
+      final next = await alice.groups.startOver(old, [bob.snowId]);
+      expect((await alice.group(old))!.movingTo, next);
+      await world.settle();
+      // Nobody is told before the new group exists; then the runtime does it.
+      expect((await bob.group(old))!.movedBySnowId, isNull);
+      await alice.groups.finishStartOvers();
+      await world.settle();
+
+      expect((await alice.group(old))!.movingTo, isNull);
+      for (final d in [alice, bob, carol]) {
+        expect((await d.group(old))!.movedBySnowId, alice.snowId, reason: d.name);
+      }
+      expect((await alice.group(next))!.title, 'Snow');
+      expect(gv2KindOfRow((await alice.group(next))!), Gv2GroupKind.chat);
+      expect(await bob.standing(next), Gv2Membership.active);
+      expect(await carol.group(next), isNull, reason: 'left out');
+      // The notice reached the chat group's sink (the app makes it a line).
+      expect(gv2MovedKindOf(bob.sink.messages.last.payload), Gv2MovedKind.moved);
+
+      // The old group takes no more content from any of them.
+      for (final d in [alice, bob, carol]) {
+        await expectLater(
+          d.messaging.send(old, Gv2MessageContent(_utf8('{"type":"text","text":"hi"}'))),
+          throwsA(isA<Gv2NotSendable>()),
+          reason: d.name,
+        );
+      }
+      // Started over once: not again.
+      expect(await alice.groups.mayStartOver(old), isFalse);
+    });
+
+    test('a community started over: the moved notice is the one content it '
+        'carries, and it reaches no conversation', () async {
+      bob.acceptsInvites = true;
+      final old = await alice.groups.create(
+        title: 'Desk',
+        invite: [bob.snowId],
+        kind: Gv2GroupKind.roster,
+        description: 'Front desk',
+        category: 3,
+      );
+      await world.settle();
+      final next = await alice.groups.startOver(old, [bob.snowId]);
+      await world.settle();
+      await alice.groups.finishStartOvers();
+      await world.settle();
+      expect((await bob.group(old))!.movedBySnowId, alice.snowId);
+      expect(bob.sink.messages, isEmpty);
+      final title = gv2OpenValidTitle(
+        (await alice.group(next))!.masterKey,
+        gv2Unhex(next),
+        (await alice.group(next))!.validTitlePayload!,
+      )!;
+      expect(title.name, 'Desk');
+      expect(title.description, 'Front desk');
+      expect(title.category, 3);
+      expect(title.groupKind, Gv2GroupKind.roster);
+    });
+
+    test('who may: an owner or admin; a member only when no other owner or '
+        'admin is confirmed and reachable', () async {
+      final id = await established(withCarol: true);
+      expect(await bob.groups.mayStartOver(id), isFalse);
+      await expectLater(
+        bob.groups.startOver(id, [carol.snowId]),
+        throwsA(isA<Gv2GroupException>()
+            .having((e) => e.reason, 'reason', Gv2GroupFailure.notAllowed)),
+      );
+      // The owner cannot be reached (from carol's device): carol may.
+      final owner = (await carol.store.memberBySnowId(id, alice.snowId))!;
+      await carol.store.setReach(id, owner.ciphertext, Gv2Reach.unreachable);
+      expect(await carol.groups.mayStartOver(id), isTrue);
+      // An admin bob can: bob may, and from carol's device there is a
+      // reachable admin again.
+      await alice.groups.setRole(id, bob.snowId, admin: true);
+      await world.settle();
+      expect(await bob.groups.mayStartOver(id), isTrue);
+      expect(await carol.groups.mayStartOver(id), isFalse);
+    });
+
+    test('a new group the server does not take gives the start over up: the '
+        'old group is told nothing', () async {
+      final old = await established();
+      server.rejectCreates = true;
+      final next = await alice.groups.startOver(old, [bob.snowId]);
+      await world.settle();
+      expect(await alice.group(next), isNull);
+      await alice.groups.finishStartOvers();
+      await world.settle();
+      expect((await alice.group(old))!.movingTo, isNull);
+      expect((await alice.group(old))!.movedBySnowId, isNull);
+      expect((await bob.group(old))!.movedBySnowId, isNull);
+      // It can be tried again.
+      server.rejectCreates = false;
+      expect(await alice.groups.mayStartOver(old), isTrue);
+    });
+  });
+
   group('changing a group', () {
     Future<void> refused(Future<void> call, Gv2GroupFailure reason) =>
         expectLater(
@@ -2389,6 +2891,24 @@ void main() {
       expect(server.logs[id]!.state.deleted, isFalse);
     });
 
+    test('an owner that leaves hands the group to a confirmed admin before an '
+        'earlier member', () async {
+      final id = await established(withCarol: true);
+      final joined = {
+        for (final d in [bob, carol])
+          d.snowId: (await alice.store.memberBySnowId(
+            id,
+            d.snowId,
+          ))!.joinedRevision,
+      };
+      final later = joined[bob.snowId]! < joined[carol.snowId]! ? carol : bob;
+      await alice.groups.setRole(id, later.snowId, admin: true);
+      await world.settle();
+      await alice.groups.leave(id);
+      await world.settle();
+      expect(await later.store.myRole(id), gv2RoleOwner);
+    });
+
     test('an owner that leaves never hands the group to an account it knows '
         'to be deleted', () async {
       final id = await established(withCarol: true);
@@ -2503,6 +3023,348 @@ void main() {
         expect((await d.group(id))!.title, 'Winter', reason: d.name);
       }
       expect(bob.sink.changed, contains(id));
+    });
+
+    group('request links (design 2026-12-08 §3.5)', () {
+      /// A community of alice with bob in it (bob an admin when [bobAdmin]).
+      Future<String> community({bool bobAdmin = false}) async {
+        bob.acceptsInvites = true;
+        final id = await alice.groups.create(
+          title: 'Desk',
+          invite: [bob.snowId],
+          kind: Gv2GroupKind.roster,
+        );
+        await world.settle();
+        if (bobAdmin) {
+          await alice.groups.setRole(id, bob.snowId, admin: true);
+          await world.settle();
+        }
+        return id;
+      }
+
+      /// A request of [from] naming [linkText], arriving on [admin]'s device.
+      var rows = 0;
+      Future<void> request(_Device admin, _Device from, String linkText) async {
+        final link = gv2RosterLinkFromText(linkText)!;
+        expect(
+          await admin.db.gv2LinkStore.storeRequest(
+            serverRowId: 'row-${rows++}',
+            requester: from.snowId,
+            link: link,
+            nowMs: world.now,
+          ),
+          isTrue,
+        );
+        await admin.groups.handleJoinRequests();
+        await world.settle();
+      }
+
+      Future<bool> pending(String id, _Device who) async =>
+          (await alice.store.pendingInvites(id)).any((p) => p.snowId == who.snowId);
+
+      test('an automatic link invites the requester at once; the invite is '
+          'accepted like any', () async {
+        final id = await community();
+        final text = await alice.groups.createLink(id, automatic: true);
+        expect((await alice.db.gv2LinkStore.myLinks(id, world.now)), hasLength(1));
+        carol.acceptsInvites = true;
+        await request(alice, carol, text);
+        expect(await carol.standing(id), Gv2Membership.active);
+        // The same request again: nothing more.
+        await request(alice, carol, text);
+        expect(await alice.db.gv2LinkStore.requests(Gv2JoinRequestState.received), isEmpty);
+      });
+
+      test('a link that asks first waits for an admin: invite or decline',
+          () async {
+        final id = await community();
+        final text = await alice.groups.createLink(id, automatic: false);
+        await request(alice, carol, text);
+        final waiting = await alice.db.gv2LinkStore.waitingApproval(id);
+        expect(waiting.map((r) => r.requester), [carol.snowId]);
+        expect(await pending(id, carol), isFalse);
+        await alice.groups.approveRequest(waiting.single.id);
+        expect(await pending(id, carol), isTrue);
+
+        final dave = await world.add('dave');
+        await request(alice, dave, text);
+        final second = await alice.db.gv2LinkStore.waitingApproval(id);
+        await alice.groups.declineRequest(second.single.id);
+        expect(await alice.db.gv2LinkStore.waitingApproval(id), isEmpty);
+        expect(await pending(id, dave), isFalse);
+      });
+
+      test('nothing comes of a link another device did not sign for this '
+          'community, nor of a revoked, expired or reset one', () async {
+        final id = await community();
+        final other = await alice.groups.create(
+          title: 'Other', kind: Gv2GroupKind.roster);
+        await world.settle();
+        // Bob is no admin of anything: his device holds no community the
+        // request is for.
+        final text = await alice.groups.createLink(id, automatic: true);
+        await request(bob, carol, text);
+        expect(await pending(id, carol), isFalse);
+
+        // Revoked.
+        final revoked = await alice.groups.createLink(id, automatic: true);
+        final revokedLink = gv2ParseRosterLink(gv2RosterLinkFromText(revoked)!)!;
+        await alice.groups.revokeLink(id, revokedLink.header.linkId, revokedLink.header.expiresAtMs);
+        await request(alice, carol, revoked);
+        expect(await pending(id, carol), isFalse);
+
+        // Expired.
+        final shortLived = await alice.groups.createLink(id, automatic: true, life: const Duration(days: 1));
+        world.now += const Duration(days: 2).inMilliseconds;
+        await request(alice, carol, shortLived);
+        expect(await pending(id, carol), isFalse);
+
+        // Every link turned off: an older link of the same community holds
+        // nothing any more.
+        final older = await alice.groups.createLink(id, automatic: true);
+        await alice.groups.revokeAllLinks(id);
+        await request(alice, carol, older);
+        expect(await pending(id, carol), isFalse);
+        // A link made after that works.
+        final fresh = await alice.groups.createLink(id, automatic: true);
+        await request(alice, carol, fresh);
+        expect(await pending(id, carol), isTrue);
+        expect(await alice.store.pendingInvites(other), isEmpty);
+      });
+
+      test('a link of an admin who is an admin no more holds nothing',
+          () async {
+        final id = await community(bobAdmin: true);
+        final text = await bob.groups.createLink(id, automatic: true);
+        await alice.groups.setRole(id, bob.snowId, admin: false);
+        await world.settle();
+        await request(alice, carol, text);
+        expect(await pending(id, carol), isFalse);
+      });
+
+      test('an account REMOVEd from the community waits for an admin even on '
+          'an automatic link', () async {
+        final id = await community();
+        carol.acceptsInvites = true;
+        await alice.groups.invite(id, carol.snowId);
+        await world.settle();
+        await alice.groups.remove(id, carol.snowId);
+        await world.settle();
+        final text = await alice.groups.createLink(id, automatic: true);
+        await request(alice, carol, text);
+        expect(await pending(id, carol), isFalse);
+        expect((await alice.db.gv2LinkStore.waitingApproval(id)).map((r) => r.requester), [carol.snowId]);
+      });
+
+      test('an invite through a link that a week leaves unanswered is taken '
+          'back', () async {
+        final id = await community();
+        carol.acceptsInvites = false;
+        final text = await alice.groups.createLink(id, automatic: true);
+        await request(alice, carol, text);
+        expect(await pending(id, carol), isTrue);
+        world.now += const Duration(days: 8).inMilliseconds;
+        await alice.groups.handleJoinRequests();
+        await world.settle();
+        expect(await pending(id, carol), isFalse);
+        expect(await alice.db.gv2LinkStore.requests(Gv2JoinRequestState.invited), isEmpty);
+      });
+    });
+
+    test('a community is a roster with its details; it carries no messages; '
+        'its details change together; a chat group takes none', () async {
+      bob.acceptsInvites = true;
+      final id = await alice.groups.create(
+        title: 'Team',
+        invite: [bob.snowId],
+        kind: Gv2GroupKind.roster,
+        description: 'The desk',
+        category: 2,
+      );
+      await world.settle();
+      expect(await bob.standing(id), Gv2Membership.active);
+      final row = (await bob.group(id))!;
+      expect(gv2KindOfRow(row), Gv2GroupKind.roster);
+      var title = gv2OpenValidTitle(row.masterKey, gv2Unhex(id), row.validTitlePayload!)!;
+      expect((title.name, title.description, title.category), ('Team', 'The desk', 2));
+
+      await expectLater(alice.say(id, 'hello'), throwsA(isA<Gv2NotSendable>()));
+      await expectLater(bob.say(id, 'hello'), throwsA(isA<Gv2NotSendable>()));
+
+      await alice.groups.updateTitle(id, description: 'A new desk', category: 3);
+      await world.settle();
+      final after = (await bob.group(id))!;
+      title = gv2OpenValidTitle(after.masterKey, gv2Unhex(id), after.validTitlePayload!)!;
+      expect((title.name, title.description, title.category), ('Team', 'A new desk', 3));
+
+      expect(
+        () => alice.groups.create(title: 'Chat', description: 'no'),
+        throwsArgumentError,
+      );
+      final chat = await established();
+      await expectLater(
+        alice.groups.updateTitle(chat, category: 1),
+        throwsArgumentError,
+      );
+    });
+
+    test('a change notice carries the entry: the others follow it without '
+        'reading the log (design 2026-12-08 §3.11)', () async {
+      final id = await established(withCarol: true);
+      await world.settle();
+      final before = server.reads;
+      await alice.groups.setTitle(id, 'Winter');
+      await world.settle();
+      for (final d in [alice, bob, carol]) {
+        expect((await d.group(id))!.title, 'Winter', reason: d.name);
+        expect((await d.group(id))!.revision, server.logs[id]!.state.revision,
+            reason: d.name);
+      }
+      expect(server.reads - before, 0);
+    });
+
+    test('an INVITE and the ACCEPT after it are followed by the others from '
+        'their notices: nobody reads the log after the accept', () async {
+      final id = await established();
+      await world.settle();
+      carol.acceptsInvites = false;
+      await alice.groups.invite(id, carol.snowId);
+      await world.settle();
+      await carol.groups.accept(id);
+      final before = server.reads;
+      final readersBefore = server.readers.length;
+      await world.settle();
+      expect(server.reads - before, 0,
+          reason: 'read by ${server.readers.sublist(readersBefore)}');
+      for (final d in [alice, bob]) {
+        final member = await d.store.memberBySnowId(id, carol.snowId);
+        expect(member?.checkState, Gv2MemberCheckState.confirmed, reason: d.name);
+      }
+      // Confirmed by the others: carol may send, and everyone reads her.
+      expect(await carol.standing(id), Gv2Membership.active);
+      await carol.say(id, 'hi');
+      await world.settle();
+      expect(alice.sink.texts, contains('hi'));
+      expect(bob.sink.texts, contains('hi'));
+    });
+
+    test('an avatar is stored sealed and named by hash in the title; only '
+        'what the title names is shown', () async {
+      final id = await established();
+      final image = Uint8List.fromList(List.generate(3000, (i) => i % 251));
+      await refused(
+        bob.groups.setAvatar(id, Gv2Avatar(mime: Gv2AvatarMime.png, image: image)),
+        Gv2GroupFailure.notAllowed,
+      );
+      expect(server.avatars, isEmpty);
+
+      await alice.groups.setAvatar(id, Gv2Avatar(mime: Gv2AvatarMime.png, image: image));
+      await world.settle();
+      final stored = server.avatars[id]!;
+      expect(stored.length, 4096 + 40);
+      expect(stored.sublist(24 + 16, 24 + 16 + 100), isNot(image.sublist(0, 100)),
+          reason: 'the server holds it sealed');
+      final seen = (await bob.groups.avatarOf(id))!;
+      expect(seen.mime, Gv2AvatarMime.png);
+      expect(seen.image, image);
+
+      // Another blob on the server than the one the title names: not shown.
+      server.avatars[id] = Uint8List.fromList(stored)..[stored.length - 1] ^= 0x01;
+      expect(await bob.groups.avatarOf(id), isNull);
+      server.avatars[id] = stored;
+      expect(await bob.groups.avatarOf(id), isNotNull);
+
+      // Taken away: the title names none.
+      await alice.groups.setAvatar(id, null);
+      await world.settle();
+      expect(await bob.groups.avatarOf(id), isNull);
+      // Too large for the largest size: refused before anything is sent.
+      expect(
+        () => alice.groups.setAvatar(
+            id, Gv2Avatar(mime: Gv2AvatarMime.jpeg, image: Uint8List(70000))),
+        throwsArgumentError,
+      );
+    });
+
+    test('a group is made with a chat-kind master key and a valid v2 title',
+        () async {
+      final id = await established();
+      for (final d in [alice, bob]) {
+        final row = (await d.group(id))!;
+        expect(gv2GroupKindOf(row.masterKey, gv2Unhex(id)), Gv2GroupKind.chat);
+        final title = gv2OpenValidTitle(row.masterKey, gv2Unhex(id), row.validTitlePayload!)!;
+        expect(title.name, 'Snow', reason: d.name);
+        expect(title.description, '');
+        expect(title.revoked, isEmpty);
+      }
+    });
+
+    test('a rename keeps what the valid title holds besides the name, and '
+        'leaves out revoked links that have expired', () async {
+      final id = await established();
+      final row = (await alice.group(id))!;
+      final groupId = gv2Unhex(id);
+      final before = gv2OpenValidTitle(row.masterKey, groupId, row.validTitlePayload!)!;
+      final live = Gv2RevokedLink(
+          linkId: Uint8List.fromList(List.filled(12, 2)), expiresAtMs: world.now + 1000000);
+      final expired = Gv2RevokedLink(
+          linkId: Uint8List.fromList(List.filled(12, 1)), expiresAtMs: world.now - 1);
+      final richer = gv2SealTitleV2(
+        gv2DeriveStateKey(row.masterKey, groupId),
+        Gv2TitleV2(
+          groupKind: before.groupKind,
+          serverKeyHash: before.serverKeyHash,
+          name: 'Snow',
+          description: 'Desk',
+          category: 3,
+          avatarHash: Uint8List.fromList(List.filled(32, 5)),
+          linkEpoch: 42,
+          revoked: [expired, live],
+        ),
+      );
+      // What another admin's change would have left on this device.
+      await alice.db.customUpdate(
+        'UPDATE gv2_groups SET valid_title_payload = ? WHERE group_id = ?',
+        variables: [Variable.withBlob(richer), Variable.withString(id)],
+        updates: {alice.db.gv2Groups},
+      );
+
+      await alice.groups.setTitle(id, 'Winter');
+      final logged = gv2OpenValidTitle(
+          row.masterKey, groupId, server.logs[id]!.state.titlePayload)!;
+      expect(logged.name, 'Winter');
+      expect(logged.description, 'Desk');
+      expect(logged.category, 3);
+      expect(logged.avatarHash, List.filled(32, 5));
+      expect(logged.linkEpoch, 42);
+      expect(logged.revoked.map((r) => r.linkId), [live.linkId]);
+      await world.settle();
+      expect((await bob.group(id))!.title, 'Winter');
+    });
+
+    test('without a valid title a rename is refused; starting the title over '
+        'is what the owner or an admin may do then', () async {
+      final id = await established();
+      await alice.db.customUpdate(
+        'UPDATE gv2_groups SET valid_title_payload = NULL, title = NULL '
+        'WHERE group_id = ?',
+        variables: [Variable.withString(id)],
+        updates: {alice.db.gv2Groups},
+      );
+      await refused(alice.groups.setTitle(id, 'Winter'), Gv2GroupFailure.noValidTitle);
+      // Bob holds a valid title: he renames, he does not start it over.
+      await refused(bob.groups.resetTitle(id, 'Mine'), Gv2GroupFailure.notAllowed);
+
+      await alice.groups.resetTitle(id, 'Fresh');
+      final row = (await alice.group(id))!;
+      final logged = gv2OpenValidTitle(
+          row.masterKey, gv2Unhex(id), server.logs[id]!.state.titlePayload)!;
+      expect(logged.name, 'Fresh');
+      expect(logged.description, '');
+      expect(logged.revoked, isEmpty);
+      expect(row.title, 'Fresh');
+      await world.settle();
+      expect((await bob.group(id))!.title, 'Fresh');
     });
 
     test('an invite that was taken back cannot be accepted', () async {

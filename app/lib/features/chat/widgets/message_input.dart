@@ -3,7 +3,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-03-29
-/// @lastUpdated 2026-12-01 (SC-39 §2.1: with a LinkPreviewDraft the input follows the text for the link preview
+/// @lastUpdated 2026-12-08 (text fields ask the keyboard not to learn what is typed — enableIMEPersonalizedLearning: false, W-16). Earlier 2026-12-01 (SC-39 §2.1: with a LinkPreviewDraft the input follows the text for the link preview
 ///              and shows it above the field — LinkPreviewComposerBar). Earlier 2026-12-01 (the message field takes at most 8,192 UTF-16 code units — CodeUnitLengthFormatter, SC-40 D6).
 ///              Earlier 2026-11-22 (the input bar is one TextFieldTapRegion: its attach / record / send
 ///              buttons keep the keyboard up under the app-wide tap-outside dismissal). Earlier
@@ -203,6 +203,7 @@ class _MessageInputState extends State<MessageInput> {
                           ),
                         ),
                         child: TextField(
+                          enableIMEPersonalizedLearning: false,
                           controller: _controller,
                           onChanged: (text) {
                             setState(() => _hasText = text.trim().isNotEmpty);

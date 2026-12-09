@@ -13,7 +13,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-11-13
-/// @lastUpdated 2026-11-21 (before the backup was looked at, a row of no held group stays — groupsKnown). Earlier 2026-11-21 (a row holding its lane — holdsLane). Earlier 2026-11-21 (no Gv2InboxItem.afterSync: the stand-in handler counts syncs that ended; invite rows kept by the 1:1 queue). Earlier 2026-11-13
+/// @lastUpdated 2026-12-08 (change notice v2 — gv2OpenChangeNotice). Earlier 2026-11-21 (before the backup was looked at, a row of no held group stays — groupsKnown). Earlier 2026-11-21 (a row holding its lane — holdsLane). Earlier 2026-11-21 (no Gv2InboxItem.afterSync: the stand-in handler counts syncs that ended; invite rows kept by the 1:1 queue). Earlier 2026-11-13
 ///
 /// @functions
 ///  - main(): the test groups below.
@@ -123,7 +123,7 @@ class _Handler implements Gv2InboxHandler {
     Gv2InboxItem item,
   ) =>
       _track(groupId, () async {
-        final label = gv2ChangeNoticeRevision(envelope)!;
+        final label = gv2OpenChangeNotice(envelope)!.revision;
         log.add('${short(groupId)}:$label');
         return onGroup(groupId, label, item);
       });

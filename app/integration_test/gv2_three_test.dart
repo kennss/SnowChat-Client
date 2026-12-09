@@ -74,7 +74,7 @@ void main() {
       expect(id.length, 36, reason: 'GV3_OWNER / GV3_ADMIN / GV3_OUT');
     }
     expect(gv2GroupsAvailable, isTrue,
-        reason: 'a SERVER_ENV whose group server keys this build pins');
+        reason: 'a server profile whose group server keys this build pins');
 
     final title = 'gv3 $_tag';
     final renamed = 'gv3 $_tag b';

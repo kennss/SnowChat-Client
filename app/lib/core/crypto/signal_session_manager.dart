@@ -3,7 +3,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-03-29
-/// @lastUpdated 2026-12-01 (comments translated to English; SC-43 §2.5: archiveAndResetSession returns whether it ran and records the cooldown when it
+/// @lastUpdated 2026-12-08 (ensureFreshSession() replaces refreshPeerIdentity() + ensureSession(): the identity directory is asked once for a group invite or a contact notice, not twice — P5.5). Earlier 2026-12-01 (comments translated to English; SC-43 §2.5: archiveAndResetSession returns whether it ran and records the cooldown when it
 ///              starts; recoverAfterFailedDecrypt() — a reset only for a vouched account within a device-wide 6/min budget,
 ///              others archived locally; SC-08: no raw snowId in the missing-bundle exception; SC-38 §1.3: a server count of 0 one-time prekeys no longer deletes every session — it is
 ///              refilled; a new device row (hasIdentityBinding false AND count 0) archives the sessions once until the
@@ -23,6 +23,8 @@
 ///  - SignalSessionManager.handlePreKeysLow(): Replenish when prekeys are low
 ///  - SignalSessionManager.checkPreKeyCount(): Query remaining prekey count on server and replenish
 ///  - SignalSessionManager.ensureSession(): Ensure a session exists with the recipient (X3DH)
+///  - SignalSessionManager.ensureFreshSession(): admit the peer's current directory identity, put aside
+///    sessions that do not match it, then ensure a session — one directory lookup
 ///  - SignalSessionManager.encrypt(): Encrypt a message
 ///  - SignalSessionManager.decrypt(): Decrypt a message
 ///  - SignalSessionManager.getPeerEd25519PublicKey(): Peer Signal Ed25519 key — bound record first, verified identity-directory fallback (call fingerprint check)
@@ -895,14 +897,7 @@ class SignalSessionManager {
     );
 
     // Check local session store first (fast path)
-    final cachedDeviceId = _recipientDeviceIds[recipientSnowchatId];
-    if (cachedDeviceId != null) {
-      final hasNativeSession =
-          await _signal.hasSession(recipientSnowchatId, cachedDeviceId);
-      if (hasNativeSession) {
-        return; // Session already active
-      }
-    }
+    if (await _hasActiveSession(recipientSnowchatId)) return;
 
     // B-2: fail fast — without a network call or OPK consumption — for a
     // peer we just hard-rejected.
@@ -913,14 +908,35 @@ class SignalSessionManager {
     // here, before the bundle endpoint pops a one-time prekey. Null → the
     // directory knows no such user (404): the bundle path decides (it retries
     // a 404 while the peer is still uploading keys).
-    final String? preAdmittedDevice;
+    final preAdmittedDevice = await _admitFromDirectory(recipientSnowchatId);
+    await _sessionFromBundle(recipientSnowchatId, preAdmittedDevice);
+  }
+
+  /// Whether a session with [snowId] is active on the device this manager
+  /// last used for it.
+  Future<bool> _hasActiveSession(String snowId) async {
+    final cachedDeviceId = _recipientDeviceIds[snowId];
+    return cachedDeviceId != null &&
+        await _signal.hasSession(snowId, cachedDeviceId);
+  }
+
+  /// [_preAdmit], remembering a refused identity for the cooldown.
+  Future<String?> _admitFromDirectory(String snowId) async {
     try {
-      preAdmittedDevice = await _preAdmit(recipientSnowchatId);
+      return await _preAdmit(snowId);
     } on IdentityBindingInvalidException catch (e) {
-      _identityRejections[recipientSnowchatId] = (at: DateTime.now(), error: e);
+      _identityRejections[snowId] = (at: DateTime.now(), error: e);
       rethrow;
     }
+  }
 
+  /// Fetch [recipientSnowchatId]'s pre-key bundle and set up a session with
+  /// the device the directory admitted ([preAdmittedDevice]), else the best
+  /// validly bound one.
+  Future<void> _sessionFromBundle(
+    String recipientSnowchatId,
+    String? preAdmittedDevice,
+  ) async {
     // Fetch recipient's pre-key bundle from server — retry on 404
     // (recipient may still be uploading prekeys after DB reset/restore)
     for (var attempt = 0; attempt <= _ensureSessionMaxRetries; attempt++) {
@@ -1040,22 +1056,31 @@ class SignalSessionManager {
   /// to an identity the peer no longer has cannot be opened, and the peer
   /// cannot even tell who sent it (so no retry can be asked for).
   ///
+  /// Then make sure a session with that identity exists ([ensureSession]),
+  /// with the same directory answer: the directory is asked once (before,
+  /// a group invite asked it twice — P5.5).
+  ///
   /// For a first message after a long while that must not be lost (a group
-  /// invite). Throws like [ensureSession] does: an identity that is refused
-  /// or awaits re-verification, or a directory that cannot be reached.
-  Future<void> refreshPeerIdentity(String snowId) async {
+  /// invite, a contact notice). Throws like [ensureSession] does: an
+  /// identity that is refused or awaits re-verification, or a directory that
+  /// cannot be reached.
+  Future<void> ensureFreshSession(String snowId) async {
     await _throwIfIdentityBlocked(snowId);
-    try {
-      await _preAdmit(snowId);
-    } on IdentityBindingInvalidException catch (e) {
-      _identityRejections[snowId] = (at: DateTime.now(), error: e);
-      rethrow;
-    }
+    final admittedDevice = await _admitFromDirectory(snowId);
     final purged = await _signal.enforceBoundSessions(snowId);
     if (purged > 0) {
       _recipientDeviceIds.remove(snowId);
       if (_initialized) await _saveSessionStore();
     }
+    if (await _hasActiveSession(snowId)) return;
+    // A session with the device the directory admitted is the one the
+    // bundle path would pick (it prefers that device): no bundle is fetched.
+    if (admittedDevice != null &&
+        await _signal.hasSession(snowId, admittedDevice)) {
+      _recipientDeviceIds[snowId] = admittedDevice;
+      return;
+    }
+    await _sessionFromBundle(snowId, admittedDevice);
   }
 
   /// Clear the hard-rejection memo for [snowId] (verify screen re-check).

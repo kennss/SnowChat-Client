@@ -4,16 +4,17 @@
 ///              2026-11-20-community-roster-v1-removal §3.3, and the friend
 ///              list on the device of 2026-11-22-friend-graph-off-server): a
 ///              friend request and its acceptance as sealed contact notices
-///              (each side's own list), a community joined by
-///              application and approval and opened expanded on the
-///              Communities tab, a 1:1 started from the roster and talked in
+///              (each side's own list), a community (a group protocol v2
+///              roster — design 2026-12-08-enterprise-admin-hidden-communities
+///              §4) the guest is invited to and accepts on the Communities
+///              tab, opened expanded there, a 1:1 started from the roster and talked in
 ///              both ways — each message stored in its SENDER's room, the
 ///              peer's snowId, and nowhere else — and a 1:1 the peer deletes
 ///              leaving this device too.
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-11-21
-/// @lastUpdated 2026-11-22 (friend graph off the server: no find-or-create gate — anyone may start
+/// @lastUpdated 2026-12-09 (the guest accepts the Accept of this run's invite tile — invites left by other runs may be listed too; the host scrolls to the 1:1 — below the group chats when there are many). Earlier 2026-12-08 (the community is a v2 roster: created with the guest invited, accepted on the tab, the guest removed, the community ended — no server community routes). Earlier 2026-11-22 (friend graph off the server: no find-or-create gate — anyone may start
 ///              a 1:1; friends are each device's list (ContactNotifier request / accept, the labels of
 ///              ContactEntry)). Earlier 2026-11-21 (acceptFriendRequest takes the request). Earlier 2026-11-21 (texts carry the run's tag)
 ///
@@ -29,8 +30,8 @@
 ///  - `--dart-define=S2_ROLE=host|guest`, `S2_PEER=<the other account's
 ///    snowId>`, `S2_TAG=<a name for the run>` (the same on both devices).
 ///    Start the guest first.
-///  - The host owns the community; the guest applies, talks, is kicked,
-///    asks to be friends. The host deletes the 1:1 at the end.
+///  - The host owns the community and invites the guest; the guest accepts,
+///    talks, is removed, asks to be friends. The host deletes the 1:1 at the end.
 ///  - The two accounts must not be friends when it starts: each removes the
 ///    other from its own list first.
 ///  - It prints steps only: no keys, no message content beyond its own
@@ -42,9 +43,10 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
 import 'package:snowchat/app/providers.dart';
 import 'package:snowchat/core/contacts/contact_store.dart';
-import 'package:snowchat/core/network/api_endpoints.dart';
+import 'package:snowchat/core/group_v2/gv2_keys.dart' show Gv2GroupKind;
 import 'package:snowchat/core/storage/database.dart';
-import 'package:snowchat/features/channels/providers/channel_provider.dart';
+import 'package:snowchat/core/storage/tables/gv2_tables.dart';
+import 'package:snowchat/features/group/widgets/gv2_invite_tile.dart';
 import 'package:snowchat/features/chat/providers/chat_provider.dart';
 import 'package:snowchat/features/chat/screens/chat_screen.dart';
 import 'package:snowchat/features/chat/widgets/conversation_tile.dart';
@@ -94,8 +96,8 @@ void main() {
     final me = d.me;
     expect(_peer, isNot(me));
     final db = d.db;
-    final api = container.read(apiClientProvider);
-    final channels = container.read(channelActionsProvider);
+    final groups = container.read(gv2RuntimeProvider)!.groups;
+    final store = db.gv2Store;
     final contacts = container.read(contactStoreProvider);
     final until = d.until;
     final see = d.see;
@@ -127,47 +129,42 @@ void main() {
       await contacts.forget(_peer);
       _say('the guest is not in the list');
 
-      // ---- A community the guest has to apply to ----
-      final created = await channels.createChannel(
-        name: community,
-        isPublic: true,
-        joinPolicy: 'APPROVAL',
+      // ---- A community the guest is invited to ----
+      final communityId = await groups.create(
+        title: community,
+        kind: Gv2GroupKind.roster,
+        invite: [_peer],
       );
-      final channelId = created?['channelId'] as String?;
-      expect(channelId, isNotNull, reason: 'the community is created');
-      expect(created!.containsKey('defaultRoomId'), isFalse,
-          reason: 'a community has no room');
-      _say('community created');
-
-      final guestUserId = await until('the guest\'s application', () async {
-        final r = await api.get<dynamic>('/channels/$channelId');
-        final pending = (r.data['pendingMembers'] as List?) ?? const [];
-        for (final m in pending) {
-          if ((m as Map)['user']?['snowchatId'] == _peer) {
-            return m['userId'] as String;
-          }
-        }
-        return null;
+      await until('the community is created', () async {
+        final row = await store.group(communityId);
+        return row?.membership == Gv2Membership.active ? true : null;
       });
-      expect(await channels.approveApplication(channelId!, guestUserId), isTrue);
-      _say('application approved');
+      _say('community created, guest invited');
+      expect(await db.conversationDao.getConversation(communityId), isNull,
+          reason: 'a community has no chat');
+
+      await until('the guest joined and is confirmed', () async {
+        final member = await store.memberBySnowId(communityId, _peer);
+        return member?.checkState == Gv2MemberCheckState.confirmed ? true : null;
+      });
+      _say('guest joined');
 
       // ---- The guest's 1:1, started from the roster ----
       await storedInPeerRoom(hello, _peer);
       d.router().go('/chat');
       await see('the Chats tab', find.text('SnowChat'));
-      await tap(
-        'the 1:1 with the guest',
-        find.byWidgetPredicate(
-            (w) => w is ConversationTile && w.conversation.id == _peer),
-      );
+      // Below the group chats when there are many: scrolled into view first.
+      final oneToOne = find.byWidgetPredicate(
+          (w) => w is ConversationTile && w.conversation.id == _peer);
+      await d.scrollTo('the 1:1 with the guest', oneToOne);
+      await tap('the 1:1 with the guest', oneToOne);
       await see('"$hello" in the chat', find.text(hello));
       await d.write(reply);
       await storedInPeerRoom(reply, me);
 
-      // ---- Kicked: no longer a co-member ----
-      expect(await channels.kickMember(channelId, guestUserId), isTrue);
-      _say('guest kicked');
+      // ---- Removed: no longer a co-member ----
+      await groups.remove(communityId, _peer);
+      _say('guest removed');
 
       // ---- Friends ----
       await until('the guest\'s friend request', () async =>
@@ -182,7 +179,7 @@ void main() {
       _say('1:1 deleted');
       expect(await db.conversationDao.getConversation(_peer), isNull);
 
-      expect(await channels.deleteChannel(channelId), isTrue);
+      await groups.end(communityId);
       _say('community deleted');
       _say('PASS');
       return;
@@ -194,28 +191,37 @@ void main() {
     await contacts.forget(_peer);
     _say('the host is not in the list');
 
-    // ---- Apply to the host's community; approved ----
-    final channelId = await until('the community is found', () async {
-      final r = await api.get<dynamic>(
-          '${ApiEndpoints.channelSearch}?q=${Uri.encodeQueryComponent(community)}');
-      for (final c in (r.data['channels'] as List?) ?? const []) {
-        if ((c as Map)['name'] == community) return c['id'] as String;
+    // ---- The host's invite, accepted on the Communities tab ----
+    final communityId = await until('the community invite', () async {
+      for (final g in await store.groups()) {
+        if (g.membership == Gv2Membership.invited && g.title == community) {
+          return g.groupId;
+        }
       }
       return null;
     });
-    final applied = await channels.applyToChannel(channelId);
-    _say('applied: $applied');
-    await until('the application is approved', () async {
-      container.invalidate(myChannelsProvider);
-      final mine = await container.read(myChannelsProvider.future);
-      return mine.any((c) => c.id == channelId) ? true : null;
+    d.router().go('/contacts');
+    await see('the invite on the Communities tab', find.text(community));
+    // This run's invite: invites left by other runs may be listed too.
+    await tap(
+      'Accept',
+      find.descendant(
+        of: find.ancestor(of: find.text(community), matching: find.byType(Gv2InviteTile)),
+        matching: find.text('Accept'),
+      ),
+    );
+    await until('a member of the community', () async {
+      final row = await store.group(communityId);
+      return row?.membership == Gv2Membership.active ? true : null;
     });
+    expect(await db.conversationDao.getConversation(communityId), isNull,
+        reason: 'a community has no chat');
 
     // ---- The Communities tab, opened with it expanded ----
-    d.router().go('/contacts?expand=${Uri.encodeQueryComponent(channelId)}');
+    d.router().go('/contacts?expand=${Uri.encodeQueryComponent(communityId)}');
     final hostInRoster = find.ancestor(
       of: find.byWidgetPredicate((w) => w is SnowAvatar && w.snowId == _peer),
-      matching: find.byType(InkWell),
+      matching: find.byType(ListTile),
     );
     await see('the host in the expanded roster', hostInRoster);
     await tap('the host in the roster', hostInRoster.first);
@@ -235,13 +241,12 @@ void main() {
     await see('"$reply" in the chat', find.text(reply));
     await storedInPeerRoom(reply, _peer);
 
-    // ---- Kicked ----
-    await until('the community left the list', () async {
-      container.invalidate(myChannelsProvider);
-      final mine = await container.read(myChannelsProvider.future);
-      return mine.any((c) => c.id == channelId) ? null : true;
+    // ---- Removed ----
+    await until('no longer a member of the community', () async {
+      final row = await store.group(communityId);
+      return row?.membership == Gv2Membership.removed ? true : null;
     });
-    _say('kicked from the community');
+    _say('removed from the community');
 
     // ---- Friends: a request, then the host's acceptance ----
     await container.read(contactProvider.notifier).request(_peer);
@@ -249,7 +254,7 @@ void main() {
     _say('friend request sent');
     await until('the host accepted (guest side)', () async =>
         await peerLabel() == ContactLabel.friend ? true : null);
-    // Still in the 1:1 opened from the roster (the kick closed nothing).
+    // Still in the 1:1 opened from the roster (the removal closed nothing).
     await until(
       'the 1:1 with the host is still open',
       () => find

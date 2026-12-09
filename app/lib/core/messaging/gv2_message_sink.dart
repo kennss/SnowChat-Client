@@ -11,7 +11,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-11-13
-/// @lastUpdated 2026-12-01 (SC-39 §2.1: the payload may carry the sender-built link preview — top-level
+/// @lastUpdated 2026-12-09 (system lines and the moved line name an account as the screens do — the name this user knows it by (knownName: NameCertService.nameOf), else the name it joined with, else its nickname, else a short snowId; names are looked up before the transaction — I-8). Earlier 2026-12-09 (a moved notice of a chat group becomes a system line, not a message — design 2026-12-08 §6.6; mySnowId: this account's lines read "You" also after its own leave, when its member row is gone — they read its short snowId). Earlier 2026-12-08 (a roster — a community — gets no conversation row). Earlier 2026-12-01 (SC-39 §2.1: the payload may carry the sender-built link preview — top-level
 ///              `linkPreview`, the same fixed-size wire object as a 1:1 message; tryDecode keeps it only when it
 ///              passes LinkPreview.accept against the text (otherwise only the preview goes, never the message);
 ///              message() stores it in the row's metadata without `pad`, and a `linkPreview` key of the sender's
@@ -74,7 +74,9 @@ import 'package:drift/drift.dart';
 
 import '../group_v2/gv2_codec.dart';
 import '../group_v2/gv2_events.dart';
+import '../group_v2/gv2_keys.dart' show Gv2GroupKind;
 import '../group_v2/gv2_messaging.dart';
+import '../group_v2/gv2_moved.dart';
 import '../group_v2/gv2_store.dart';
 import '../link_preview/link_preview.dart';
 import '../storage/daos/attachment_dao.dart';
@@ -235,6 +237,10 @@ class Gv2AppMessageSink implements Gv2MessageSink {
   final void Function(String groupId, List<Gv2Entry> applied) _onGroupChanged;
   final int Function() _nowMs;
 
+  /// This account: its system lines read "You" — also once its member row is
+  /// gone (after its own leave the row was taken out before the line).
+  final String _mySnowId;
+
   /// What committed() announces, by local message id.
   final Map<String, Gv2StoredMessage> _stored = {};
 
@@ -246,6 +252,7 @@ class Gv2AppMessageSink implements Gv2MessageSink {
   /// the directory attachment paths are relative to. [onStored] /
   /// [onRemoved] / [onWaiting] / [onGroupChanged] run after the commit.
   Gv2AppMessageSink({
+    required String mySnowId,
     required Gv2Store groups,
     required MessageDao messages,
     required ConversationDao conversations,
@@ -257,7 +264,10 @@ class Gv2AppMessageSink implements Gv2MessageSink {
     void Function(String groupId)? onWaiting,
     void Function(String groupId, List<Gv2Entry> applied)? onGroupChanged,
     int Function()? nowMs,
-  }) : _groups = groups,
+    Future<String?> Function(String snowId)? knownName,
+  }) : _mySnowId = mySnowId,
+       _knownName = knownName,
+       _groups = groups,
        _messages = messages,
        _conversations = conversations,
        _attachments = attachments,
@@ -269,12 +279,43 @@ class Gv2AppMessageSink implements Gv2MessageSink {
        _onGroupChanged = onGroupChanged ?? ((_, _) {}),
        _nowMs = nowMs ?? (() => DateTime.now().millisecondsSinceEpoch);
 
+  /// The name this user knows an account by (the name it gives it, a contact's name, the name of its
+  /// certificate — NameCertService.nameOf); null when none.
+  final Future<String?> Function(String snowId)? _knownName;
+
+  /// A short form of [snowId], for an account nothing else names.
+  static String _short(String snowId) => snowId.length > 12
+      ? '${snowId.substring(0, 8)}…${snowId.substring(snowId.length - 4)}'
+      : snowId;
+
+  /// The name a system line gives [snowId]: the name this user knows it by, else the name it joined the
+  /// group with ([row]'s), else its nickname (I-8 — the order of gv2DisplayName); null when none (the line
+  /// then uses a short snowId).
+  Future<String?> _nameOf(String snowId, Gv2MemberRow? row) async {
+    String? known;
+    try {
+      known = await _knownName?.call(snowId);
+    } catch (_) {
+      known = null;
+    }
+    for (final n in [known, row?.joinName, row?.nickname]) {
+      if (n != null && n.isNotEmpty) return n;
+    }
+    return null;
+  }
+
   // ---------------------------------------------------------------------------
   // Inside the inbox transaction: the database only
   // ---------------------------------------------------------------------------
 
   @override
   Future<void> message(Gv2IncomingMessage message) async {
+    // The moved notice of a chat group (design 2026-12-08 §6.6): a line, not
+    // a message. (The group was marked moved by the messaging layer.)
+    if (gv2MovedKindOf(message.payload) == Gv2MovedKind.moved) {
+      await _movedLine(message);
+      return;
+    }
     final payload = Gv2AppMessagePayload.tryDecode(message.payload);
     if (payload == null) return; // not a payload this build reads
     final groupId = message.groupId;
@@ -473,6 +514,50 @@ class Gv2AppMessageSink implements Gv2MessageSink {
     }());
   }
 
+  /// The line of a moved notice: [message]'s sender started the group over.
+  /// Written once (its id is the message's), only while the conversation
+  /// exists; it names the sender by the name it joined with, else its
+  /// nickname, else a short snowId.
+  Future<void> _movedLine(Gv2IncomingMessage message) async {
+    final groupId = message.groupId;
+    final sender = message.senderSnowId;
+    final name = await _nameOf(sender, await _groups.memberBySnowId(groupId, sender)) ?? _short(sender);
+    final text = '$name started this group over. Accept the new invite to go on; '
+        'this group is read-only now.';
+    final id = 'gv2moved_${message.localMessageId}';
+    await _messages.transaction(() async {
+      if (await _conversations.getConversation(groupId) == null) return;
+      if (await _messages.getMessageById(id) != null) return;
+      final now = _nowMs();
+      final dateSent = await _messages.freeDateSent(
+        conversationId: groupId,
+        sender: '',
+        dateSent: min(message.sentAtMs, message.receivedAtMs),
+        messageId: id,
+      );
+      await _messages.insertIncomingMessage(
+        message: LocalMessagesCompanion(
+          id: Value(id),
+          conversationId: Value(groupId),
+          senderSnowchatId: const Value(''),
+          plaintext: Value(text),
+          dateSent: Value(dateSent),
+          dateReceived: Value(now),
+          type: const Value('system'),
+          read: const Value(true),
+          outgoingStatus: const Value('delivered'),
+          metadata: Value(jsonEncode({'gv2Event': 'moved', 'by': sender})),
+        ),
+        conversationId: groupId,
+        snippetText: text,
+        receivedTimestamp: now,
+        senderId: '',
+        mentionsSelf: false,
+        isCurrentlyViewing: true,
+      );
+    });
+  }
+
   /// Write what [applied] did into the group's conversation, one system
   /// line per event (design §9.6: made here from the verified log — the
   /// server writes none). A line is written once (its id is the entry's
@@ -483,33 +568,44 @@ class Gv2AppMessageSink implements Gv2MessageSink {
     try {
       final group = await _groups.group(groupId);
       if (group == null) return;
-      final me = (await _groups.member(groupId, group.myCiphertext))?.snowId;
-      final names = <String, String?>{
+      final me = _mySnowId;
+      final described = [
+        for (final entry in applied)
+          (
+            entry,
+            gv2DescribeEntry(
+              masterKey: group.masterKey,
+              groupId: gv2Unhex(groupId),
+              entry: entry,
+            ),
+          ),
+      ];
+      // The names, looked up before the transaction (I-8): the name this
+      // user knows the account by, else the name it joined with, else its
+      // nickname, else a short snowId. A member that left has no row any
+      // more — only a name this device knows can name it then.
+      final rows = {
         for (final m in await _groups.memberRows(groupId))
-          if (m.snowId != null) m.snowId!: m.nickname,
+          if (m.snowId != null) m.snowId!: m,
       };
+      final names = <String, String?>{};
+      for (final (_, events) in described) {
+        for (final e in events) {
+          for (final account in [e.by, e.about]) {
+            if (account == null || account == me || names.containsKey(account)) continue;
+            names[account] = await _nameOf(account, rows[account]);
+          }
+        }
+      }
       String name(String? snowId) {
         if (snowId == null) return 'Someone';
         if (snowId == me) return 'You';
-        final known = names[snowId];
-        if (known != null && known.isNotEmpty) return known;
-        return snowId.length > 12
-            ? '${snowId.substring(0, 8)}…${snowId.substring(snowId.length - 4)}'
-            : snowId;
+        return names[snowId] ?? _short(snowId);
       }
 
-      // Whether the conversation exists and the lines written into it, in
-      // one transaction: a chat removed meanwhile (a leave that was made)
-      // got "You left" after its removal, a line of no conversation that
-      // showed again after a re-invite.
       await _messages.transaction(() async {
         if (await _conversations.getConversation(groupId) == null) return;
-        for (final entry in applied) {
-          final events = gv2DescribeEntry(
-            masterKey: group.masterKey,
-            groupId: gv2Unhex(groupId),
-            entry: entry,
-          );
+        for (final (entry, events) in described) {
           for (var i = 0; i < events.length; i++) {
             final event = events[i];
             final id =
@@ -540,6 +636,11 @@ class Gv2AppMessageSink implements Gv2MessageSink {
                     'revision': entry.revision,
                     'by': ?event.by,
                     'about': ?event.about,
+                    // The names this device knew when the line was written:
+                    // a screen that knows no better name (a member that left
+                    // has no row) uses them before a short snowId.
+                    'byName': ?names[event.by],
+                    'aboutName': ?names[event.about],
                     'title': ?switch (event) {
                       Gv2Created(:final title) => title,
                       Gv2Renamed(:final title) => title,
@@ -577,8 +678,8 @@ class Gv2AppMessageSink implements Gv2MessageSink {
       )!;
 
   /// Keep the conversation row of [groupId] in step with the group: it
-  /// exists (under the group id) while this account is a member, and
-  /// carries the group's name. A group this account only was invited to, or
+  /// exists (under the group id) while this account is a member of a chat
+  /// group, and carries the group's name. A group this account only was invited to, or
   /// is creating, has no conversation yet; one it left keeps its row and
   /// history.
   Future<void> _mirrorConversation(String groupId) async {
@@ -586,6 +687,9 @@ class Gv2AppMessageSink implements Gv2MessageSink {
       final group = await _groups.group(groupId);
       const member = {Gv2Membership.active, Gv2Membership.awaitingConfirm};
       if (group == null || !member.contains(group.membership)) return;
+      // A roster (a community) has no chat: it is shown on the Communities
+      // tab (design 2026-12-08 §3.1, §4).
+      if (gv2KindOfRow(group) == Gv2GroupKind.roster) return;
       final row = await _conversations.findOrCreate(
         id: groupId,
         type: 'group',

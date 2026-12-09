@@ -3,7 +3,9 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-03-29
-/// @lastUpdated 2026-12-06 (SC-61: the reset holds a token in memory, closes the TokenManager, wipes
+/// @lastUpdated 2026-12-09 (R-08: the reset logs out with the token on hand when no fresh one comes in 3 s). Earlier 2026-12-08 (Privacy: "Block third-party keyboards" — iOS only, off by default;
+///              App Store keyboards refused inside the app, keyboard_extensions.dart).
+///              Earlier 2026-12-06 (SC-61: the reset holds a token in memory, closes the TokenManager, wipes
 ///              the identity and only then logs out with the held token (postWithAccessToken) — a
 ///              request refused meanwhile could refresh, raise expiredHard and log in again while the
 ///              identity was still there; the providers are read once at the start and the restart
@@ -38,6 +40,7 @@ import 'package:go_router/go_router.dart';
 import '../../../core/call/call_permission_helper.dart';
 import '../../../core/network/account_deletion.dart';
 import '../../../core/notifications/notification_content.dart';
+import '../../../core/privacy/keyboard_extensions.dart';
 import '../../../core/storage/local_file_protection.dart';
 import '../../../shared/constants/colors.dart';
 import '../../../shared/constants/sizes.dart';
@@ -164,6 +167,23 @@ class SettingsScreen extends ConsumerWidget {
             onChanged: (v) =>
                 ref.read(settingsProvider.notifier).setCallShowCallerName(v),
           ),
+          // iOS only: App Store keyboards refused inside the app (Android has no
+          // app-level way — an MDM policy there). Off by default.
+          if (KeyboardExtensions.supported)
+            _buildSwitchTile(
+              icon: Icons.keyboard_hide_rounded,
+              title: 'Block third-party keyboards',
+              subtitle: 'Use only the iPhone\'s own keyboard in SnowChat. A '
+                  'keyboard from the App Store sees everything you type before '
+                  'it is encrypted. If one still shows, close and reopen '
+                  'SnowChat.',
+              value:
+                  ref.watch(thirdPartyKeyboardsBlockedProvider).valueOrNull ??
+                      false,
+              onChanged: (v) => ref
+                  .read(thirdPartyKeyboardsBlockedProvider.notifier)
+                  .set(v),
+            ),
           _buildNavTile(
             icon: Icons.block_rounded,
             title: 'Blocked Contacts',
@@ -887,7 +907,11 @@ class SettingsScreen extends ConsumerWidget {
           .ensureFresh(reason: 'reset-logout')
           .timeout(const Duration(seconds: 3));
       logoutToken = snap.access;
-    } catch (_) {}
+    } catch (_) {
+      // R-08: no fresh token in 3 s (offline, a slow refresh) — the token on
+      // hand may still be valid; an expired one only earns a 401.
+      logoutToken = tokenManager.snapshot?.access;
+    }
 
     // 1. Close the TokenManager, then wipe it (v2 envelope + legacy slots;
     //    emits logout so listeners — sealed sender, push — tear down). From

@@ -9,7 +9,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-11-13
-/// @lastUpdated 2026-11-21 (X1: an invite from a blocked account is dropped — isBlocked; P5.6: an invite to a group this account left replaces its record only once the server's log bears it out — checked first (inviteInLog); one that cannot be checked waits in the inbox; removeMember() / revokePending() by ciphertext — a member or invite whose ciphertext names no account can be taken out; the owner's successor is never a deleted account; the changes of one group are made one after the other — two at once cleared each other's mark of an unanswered change; an invite row is dropped as not in the log only when no change of this device is unanswered, not on a recent sync; remove() drains the group's lane first — design §7.4; P5.6: inviteMany — up to 64 invites in one change; a 429 is rateLimited, not unavailable; checkLeave(); P5.6: no automatic accept — every invite waits for the user; an invite holds only when the log names its sender as the inviter; a malformed answer no longer refutes an invite). Earlier 2026-11-21 (a group holds at most gv2GroupSizeLimit = 256 accounts in this build — create() and invite() refuse more with Gv2GroupFailure.full; a refusal read from the stored state that a newer log could lift — full, already there — is checked again once after catching up). Earlier 2026-11-20 (a change whose answer never came: marked before it is sent, settled from the log — _settleUnanswered()). Earlier 2026-11-20
+/// @lastUpdated 2026-12-09 (the member payload carries this account's organisation proof — §6.4). Earlier 2026-12-09 (debug-only step timing — gv2Trace, I-6; answering an invite found to hold less than gv2SyncFloor ago does not sync again — it waited out the floor, about three seconds after the invite was shown — _inviteCheckedAt, I-6). Earlier 2026-12-09 (part gv2_group_listings.dart — public listings, design 2026-12-08 §3.10; listings / listingKey). Earlier 2026-12-09 (part gv2_group_start_over.dart — start over, design 2026-12-08 §6.6). Earlier 2026-12-08 (title and member payload format v2 — design 2026-12-08-enterprise-admin-hidden-communities §3.2-3.3: create() draws a chat-kind master key and writes a fresh v2 title; setTitle() merges the name into the valid title inside the builder, on every attempt, and refuses with noValidTitle when there is none even after catching up; resetTitle() for a group without a valid title; the member payload carries the name certificate (nameCertificate); the successor of a leaving owner is the first confirmed admin, else the first confirmed member; gv2GroupSizeLimit 256 decided — D8; an INVITE sends a change notice like every other change, and the notices carry the entry — §3.11; setAvatar() / avatarOf() — §3.6; create() of either kind — a roster (community) with description and category, updateTitle()). Earlier 2026-11-21 (X1: an invite from a blocked account is dropped — isBlocked; P5.6: an invite to a group this account left replaces its record only once the server's log bears it out — checked first (inviteInLog); one that cannot be checked waits in the inbox; removeMember() / revokePending() by ciphertext — a member or invite whose ciphertext names no account can be taken out; the owner's successor is never a deleted account; the changes of one group are made one after the other — two at once cleared each other's mark of an unanswered change; an invite row is dropped as not in the log only when no change of this device is unanswered, not on a recent sync; remove() drains the group's lane first — design §7.4; P5.6: inviteMany — up to 64 invites in one change; a 429 is rateLimited, not unavailable; checkLeave(); P5.6: no automatic accept — every invite waits for the user; an invite holds only when the log names its sender as the inviter; a malformed answer no longer refutes an invite). Earlier 2026-11-21 (a group holds at most gv2GroupSizeLimit = 256 accounts in this build — create() and invite() refuse more with Gv2GroupFailure.full; a refusal read from the stored state that a newer log could lift — full, already there — is checked again once after catching up). Earlier 2026-11-20 (a change whose answer never came: marked before it is sent, settled from the log — _settleUnanswered()). Earlier 2026-11-20
 ///
 /// @functions
 ///  - Gv2GroupActions.create(): make a group (and invite accounts into it)
@@ -26,6 +26,11 @@
 ///  - Gv2GroupActions.accept() / decline(): answer an invite
 ///  - Gv2GroupActions.remove() / leave() / setRole() / transferOwner() /
 ///    setTitle() / revokeInvite() / end(): the other changes
+///  - Gv2GroupActions.updateTitle(): name, description and category of the title together
+///  - Gv2GroupActions.setAvatar() / avatarOf(): the group's avatar — stored sealed with the server,
+///    named by hash in the title (design 2026-12-08 §3.6)
+///  - Gv2GroupActions.resetTitle(): write a fresh title when no valid title was ever seen (owner
+///    or admin, after a warning on the screen)
 ///  - Gv2GroupActions.removeDeleted(): take out a member whose account
 ///    proved itself deleted
 ///  - Gv2GroupActions.leaveAll(): leave every group (before the account is
@@ -103,7 +108,8 @@
 ///    device tells the group that its Sender Keys are gone (member_reset):
 ///    the members give it their keys again and one of them confirms the
 ///    head — until then it sends nothing (design §9.8).
-///  - Nothing here logs: master keys, invite keys, groups and members.
+///  - Nothing here logs: master keys, invite keys, groups and members. Debug builds print step names with
+///    times (gv2Trace) — never a group, an account, a key or content.
 library;
 
 import 'dart:async';
@@ -111,11 +117,13 @@ import 'dart:math';
 import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart' as hash;
+import 'package:drift/drift.dart' show Value;
 import 'package:snowchat_zkgroup/snowchat_zkgroup.dart';
 
 import '../crypto/identity_binding.dart';
 import '../storage/database.dart';
 import '../storage/tables/gv2_tables.dart';
+import 'gv2_avatar_blob.dart';
 import 'gv2_codec.dart';
 import 'gv2_credentials.dart';
 import 'gv2_envelope.dart';
@@ -124,11 +132,20 @@ import 'gv2_invite.dart';
 import 'gv2_keys.dart';
 import 'gv2_messaging.dart';
 import 'gv2_outbox.dart';
-import 'gv2_payloads.dart';
+import 'gv2_payloads_v2.dart';
 import 'gv2_state_machine.dart';
 import 'gv2_store.dart';
 import 'gv2_sync.dart';
+import 'gv2_trace.dart';
+import 'gv2_link_store.dart';
+import 'gv2_listing.dart';
+import 'gv2_listing_store.dart';
+import 'gv2_roster_link.dart';
 import 'gv2_transport.dart';
+
+part 'gv2_group_links.dart';
+part 'gv2_group_start_over.dart';
+part 'gv2_group_listings.dart';
 
 /// Invite messages taken in from one sender, at most this many an hour.
 const int gv2InvitesPerSenderPerHour = 10;
@@ -147,9 +164,10 @@ const int gv2ChangeAttempts = 6;
 
 /// How many accounts a group holds in this build: members and pending
 /// invites, the creator counted. The protocol allows [gv2MaxGroupSize]
-/// (1,024), but at that size the per-invite identity and prekey lookups,
-/// the server's per-IP limits on v2 changes, the per-recipient inflow limit
-/// and the creation work on the UI thread are not measured yet (P5.5).
+/// (1,024); the product limit is 256 for both group kinds (owner decision
+/// D8, 2026-12-08, after the P5.5 measurements — design
+/// 2026-12-08-enterprise-admin-hidden-communities §3.1). 1,024 is measured
+/// again only when a need for it is shown.
 const int gv2GroupSizeLimit = 256;
 
 /// Why something could not be done.
@@ -179,6 +197,11 @@ enum Gv2GroupFailure {
 
   /// The server asks to slow down (too many changes in a while).
   rateLimited,
+
+  /// The group has no valid title on this device (none ever opened, decoded
+  /// and named the group's kind), so a rename has nothing to merge into;
+  /// resetTitle() writes a fresh one (design 2026-12-08 §3.2).
+  noValidTitle,
 
   /// The server could not be reached, or answered with an error.
   unavailable,
@@ -255,6 +278,22 @@ class Gv2GroupActions implements Gv2OutboxActions {
   final Future<Uint8List> Function(Uint8List groupId, int issuedAtMs)
   _memberCert;
   final Future<bool> Function(String recipient, Uint8List invite) _sendInvite;
+  final Future<Uint8List?> Function()? _nameCertificate;
+
+  /// Stage 4 (design 2026-12-08 §6.4): this account's organisation proof for
+  /// its member payload, or null (a public build, none kept).
+  final Future<Uint8List?> Function()? _orgProof;
+
+  /// Request links and join requests of communities (gv2_group_links.dart).
+  final Gv2LinkStore? _links;
+
+  /// Public listings of communities (gv2_group_listings.dart): this device's listings, and the key that signs
+  /// this account's listing of one community (IdentityManager.deriveListingKey).
+  final Gv2ListingStore? _listings;
+  final Future<Gv2SigningKey> Function(Uint8List groupId)? _listingKey;
+
+  /// The listing operations of this device, one after the other (Gv2GroupListings._serially).
+  Future<void> _listingQueue = Future<void>.value();
   final Gv2SendTokens? _tokens;
   final Gv2OutboxSend? _send;
   final Future<String> Function()? _myDeviceId;
@@ -268,6 +307,10 @@ class Gv2GroupActions implements Gv2OutboxActions {
   /// Groups taken from the backup that are not looked at again before the
   /// given time.
   final Map<String, int> _restoreRetryAtMs = {};
+
+  /// When an invite of a group (its seed) was last found to hold in the log — by a sync made after it was
+  /// taken in (_inviteHolds). An answer within [gv2SyncFloor] of that does not sync again (I-6).
+  final Map<String, ({Uint8List seed, int atMs})> _inviteCheckedAt = {};
 
   /// An invite that arrived while an earlier one to the same group was
   /// waiting, with its sender: looked at by [settleInvite].
@@ -299,6 +342,11 @@ class Gv2GroupActions implements Gv2OutboxActions {
     memberCert,
     required Future<bool> Function(String recipient, Uint8List invite)
     sendInvite,
+    Future<Uint8List?> Function()? nameCertificate,
+    Future<Uint8List?> Function()? orgProof,
+    Gv2LinkStore? links,
+    Gv2ListingStore? listings,
+    Future<Gv2SigningKey> Function(Uint8List groupId)? listingKey,
     Gv2SendTokens? tokens,
     Gv2OutboxSend? send,
     Future<String> Function()? myDeviceId,
@@ -320,6 +368,11 @@ class Gv2GroupActions implements Gv2OutboxActions {
        _memberKey = memberKey,
        _memberCert = memberCert,
        _sendInvite = sendInvite,
+       _nameCertificate = nameCertificate,
+       _orgProof = orgProof,
+       _links = links,
+       _listings = listings,
+       _listingKey = listingKey,
        _tokens = tokens,
        _send = send,
        _myDeviceId = myDeviceId,
@@ -342,13 +395,25 @@ class Gv2GroupActions implements Gv2OutboxActions {
   /// server is told by the outbox, and the group becomes usable
   /// (Gv2Membership.active) when the server has signed its head.
   ///
+  /// [kind] is fixed for good by the master key drawn here: a chat group, or
+  /// a roster (a community — no messages, design 2026-12-08 §3.1) with
+  /// [description] and [category].
+  ///
   /// Throws [Gv2GroupException]: `full` when the creator and [invite] are
   /// more than [gv2GroupSizeLimit]; `unavailable` when the server's keys
   /// cannot be fetched (the group's title commits to them).
   Future<String> create({
     required String title,
     List<String> invite = const [],
+    Gv2GroupKind kind = Gv2GroupKind.chat,
+    String description = '',
+    int category = 0,
   }) async {
+    // A chat group has no description and no category (design 2026-12-08
+    // §3.2 — a rule of the encoder side, so a later build may give them).
+    if (kind == Gv2GroupKind.chat && (description.isNotEmpty || category != 0)) {
+      throw ArgumentError('gv2 groups: a chat group has no description or category');
+    }
     final invitees = <String>{};
     for (final snowId in invite) {
       if (!IdentityBindingV1.isValidSnowId(snowId)) {
@@ -368,7 +433,11 @@ class Gv2GroupActions implements Gv2OutboxActions {
       throw const Gv2GroupException(Gv2GroupFailure.unavailable);
     }
 
-    final masterKey = gv2NewMasterKey();
+    // The kind is fixed by the master key (design 2026-12-08 §3.1, appendix A.1).
+    final masterKey = gv2NewMasterKeyOfKind(
+      kind,
+      (key) => ZkGroup.groupParams(key).groupId,
+    );
     final groupId = ZkGroup.groupParams(masterKey).groupId;
     final id = gv2Hex(groupId);
     final memberKey = await _memberKey(groupId);
@@ -390,15 +459,9 @@ class Gv2GroupActions implements Gv2OutboxActions {
             Gv2Invite(_ciphertext(masterKey, e.key), e.value.publicKey),
         ],
         memberPayload: await _memberPayload(masterKey, groupId),
-        titlePayload: gv2SealTitlePayload(
+        titlePayload: gv2SealTitleV2(
           gv2DeriveStateKey(masterKey, groupId),
-          Gv2TitlePayload(
-            name: title,
-            serverKeyHash: gv2ServerKeyHash(
-              serverPublicParams: keys.serverPublicParams,
-              headPublicKey: keys.headPublicKey,
-            ),
-          ),
+          _freshTitle(kind, title, keys, description: description, category: category),
         ),
       ),
       key: memberKey,
@@ -534,6 +597,16 @@ class Gv2GroupActions implements Gv2OutboxActions {
         await _outbox.release(e.value.$3);
       } else {
         await _outbox.remove(e.value.$3); // already there: no invite
+      }
+    }
+    if (invited.isNotEmpty) {
+      // Like every other change: the members follow the INVITE from the
+      // notice, so the ACCEPT that comes next is their next revision too —
+      // followed without reading the log (design 2026-12-08 §3.11).
+      try {
+        await _messaging.noticeChange(groupId);
+      } on Gv2NotSendable {
+        // Not in the group as this device has it.
       }
     }
     _queued();
@@ -740,6 +813,9 @@ class Gv2GroupActions implements Gv2OutboxActions {
 
   Future<void>? _resuming;
 
+  /// The finishStartOvers() run under way (gv2_group_start_over.dart).
+  Future<void>? _finishingStartOvers;
+
   Future<void> _resume() async {
     for (final row in await _groups.groups()) {
       if (row.resetPending) {
@@ -830,6 +906,7 @@ class Gv2GroupActions implements Gv2OutboxActions {
     final inviteKey = await _heldInvite(groupId);
     final groupIdBytes = gv2Unhex(groupId);
     final memberKey = await _memberKey(groupIdBytes);
+    gv2Trace('accept: submit');
     await _answering(groupId, (row, state) async {
       _stillInvited(row, state, inviteKey);
       return _Change(
@@ -845,9 +922,12 @@ class Gv2GroupActions implements Gv2OutboxActions {
           ),
         ],
         memberKey,
-        memberPayload: await _memberPayload(row.masterKey, groupIdBytes),
+        memberPayload: await _memberPayload(row.masterKey, groupIdBytes).whenComplete(
+          () => gv2Trace('accept: member payload made'),
+        ),
       );
     });
+    gv2Trace('accept: stored');
     // The members look at the log, see the ACCEPT and confirm the head.
     try {
       await _messaging.noticeChange(groupId);
@@ -888,6 +968,15 @@ class Gv2GroupActions implements Gv2OutboxActions {
     final seed = row?.inviteSeed;
     if (row == null || row.membership != Gv2Membership.invited || seed == null) {
       throw const Gv2GroupException(Gv2GroupFailure.notAllowed);
+    }
+    // This very invite was checked against the log moments ago (settleInvite, when it came — or a tap
+    // before): its answer stands without another sync, which would only wait out the sync floor (I-6). An
+    // invite taken back in between is refused by the server when it is answered.
+    final checked = _inviteCheckedAt[groupId];
+    if (checked != null &&
+        _same(checked.seed, seed) &&
+        _nowMs() - checked.atMs < gv2SyncFloor.inMilliseconds) {
+      return Gv2SigningKey.fromSeed(seed);
     }
     switch (await _inviteHolds(groupId)) {
       case true:
@@ -945,10 +1034,16 @@ class Gv2GroupActions implements Gv2OutboxActions {
     final pending = state?.pending[row.myCiphertext];
     final sender = row.invitedBySnowId;
     // Under the key of this invite, and made by the account that sent it.
-    return pending != null &&
+    final holds = pending != null &&
         sender != null &&
         _same(pending.invitePub, Gv2SigningKey.fromSeed(seed).publicKey) &&
         _same(pending.invitedBy, _ciphertext(row.masterKey, sender));
+    if (holds) {
+      _inviteCheckedAt[groupId] = (seed: Uint8List.fromList(seed), atMs: _nowMs());
+    } else {
+      _inviteCheckedAt.remove(groupId);
+    }
+    return holds;
   }
 
   /// Forget a group this account never took part in.
@@ -1157,41 +1252,248 @@ class Gv2GroupActions implements Gv2OutboxActions {
     await _announce(groupId);
   }
 
-  /// Rename [groupId] (owner or admin).
+  /// Rename [groupId] (owner or admin). The new name is merged into the
+  /// group's valid title — read again on every attempt, so a description,
+  /// avatar or link change made meanwhile by another admin is kept (design
+  /// 2026-12-08-enterprise-admin-hidden-communities §3.2).
   ///
-  /// Throws [Gv2GroupException]: `unavailable` when the server's keys
-  /// cannot be fetched (the title commits to them).
-  Future<void> setTitle(String groupId, String title) async {
+  /// Throws [Gv2GroupException]: `noValidTitle` when this device holds no
+  /// valid title to merge into (resetTitle()); `unavailable` when the
+  /// server's keys cannot be fetched (the title commits to them).
+  Future<void> setTitle(String groupId, String title) =>
+      updateTitle(groupId, name: title);
+
+  /// Change what [groupId]'s title holds besides its avatar and links (owner
+  /// or admin): [name], [description], [category] — the ones given. Merged
+  /// into the valid title like setTitle(). A chat group takes no description
+  /// or category.
+  ///
+  /// Throws as setTitle(); [ArgumentError] for a description or category of
+  /// a chat group.
+  Future<void> updateTitle(
+    String groupId, {
+    String? name,
+    String? description,
+    int? category,
+  }) async {
     final group = await _activeGroup(groupId);
     final groupIdBytes = gv2Unhex(groupId);
-    final Gv2ServerKeysRow keys;
+    if (gv2KindOfRow(group) == Gv2GroupKind.chat &&
+        ((description != null && description.isNotEmpty) ||
+            (category != null && category != 0))) {
+      throw ArgumentError('gv2 groups: a chat group has no description or category');
+    }
+    final keys = await _serverKeysForTitle();
+    final memberKey = await _memberKey(groupIdBytes);
+    await _submit(groupId, (row, state) async {
+      _stillActive(row);
+      final valid = _validTitleOf(row);
+      // A newer log may hold a valid title: caught up once before refusing.
+      if (valid == null) throw const _UnlessBehind(Gv2GroupFailure.noValidTitle);
+      return _Change(
+        const [Gv2SetTitle()],
+        memberKey,
+        titlePayload: gv2SealTitleV2(
+          gv2DeriveStateKey(row.masterKey, groupIdBytes),
+          _merged(valid, keys,
+              name: name, description: description, category: category),
+        ),
+      );
+    });
+    await _announce(groupId);
+  }
+
+  /// [valid] with what changes replaced: [name], [avatarHash]. Commits to
+  /// the server keys [keys]; appendix A.2: a revoked link that has expired
+  /// anyway is left out when the title is written.
+  Gv2TitleV2 _merged(
+    Gv2TitleV2 valid,
+    Gv2ServerKeysRow keys, {
+    String? name,
+    String? description,
+    int? category,
+    Uint8List? avatarHash,
+    int? linkEpoch,
+    List<Gv2RevokedLink>? revoked,
+  }) =>
+      Gv2TitleV2(
+        groupKind: valid.groupKind,
+        serverKeyHash: _serverKeyHash(keys),
+        name: name ?? valid.name,
+        description: description ?? valid.description,
+        category: category ?? valid.category,
+        avatarHash: avatarHash ?? valid.avatarHash,
+        linkEpoch: linkEpoch ?? valid.linkEpoch,
+        revoked: revoked ??
+            [
+              for (final r in valid.revoked)
+                if (r.expiresAtMs > _nowMs()) r,
+            ],
+      );
+
+  /// Set the avatar of [groupId] (owner or admin) to [avatar], or take it
+  /// away (null). The sealed image is stored with the server first, then a
+  /// SET_TITLE names its hash in the valid title — the title, not the
+  /// server's copy, decides what the members show (design 2026-12-08 §3.6).
+  /// Taking it away names no hash; the stored blob stays until the next one
+  /// replaces it or the group ends.
+  ///
+  /// Throws [ArgumentError] when the image does not fit the largest avatar
+  /// size (64 KiB); [Gv2GroupException]: `notAllowed` when the server does
+  /// not take it from this account, `noValidTitle` as for setTitle(),
+  /// `rateLimited`, `unavailable`.
+  Future<void> setAvatar(String groupId, Gv2Avatar? avatar) async {
+    final group = await _activeGroup(groupId);
+    final groupIdBytes = gv2Unhex(groupId);
+    var avatarHash = Uint8List(gv2HashLen);
+    if (avatar != null) {
+      final stored = gv2SealAvatar(
+        gv2DeriveAvatarKey(group.masterKey, groupIdBytes),
+        avatar,
+      );
+      await _avatarCall(() => _presented(
+            group.masterKey,
+            (p) => _transport.setAvatar(
+              groupId: groupIdBytes,
+              presentation: p,
+              blob: stored,
+            ),
+          ));
+      avatarHash = gv2AvatarHash(groupIdBytes, stored);
+    }
+    final keys = await _serverKeysForTitle();
+    final memberKey = await _memberKey(groupIdBytes);
+    await _submit(groupId, (row, state) async {
+      _stillActive(row);
+      final valid = _validTitleOf(row);
+      if (valid == null) throw const _UnlessBehind(Gv2GroupFailure.noValidTitle);
+      return _Change(
+        const [Gv2SetTitle()],
+        memberKey,
+        titlePayload: gv2SealTitleV2(
+          gv2DeriveStateKey(row.masterKey, groupIdBytes),
+          _merged(valid, keys, avatarHash: avatarHash),
+        ),
+      );
+    });
+    await _announce(groupId);
+  }
+
+  /// The avatar the valid title of [groupId] names, or null: it names none,
+  /// the server holds none, or what the server holds is not that one (its
+  /// hash differs — another upload not named by the title) or does not
+  /// open. Members and invitees.
+  ///
+  /// Throws [Gv2GroupException]: `notAllowed` when the server does not let
+  /// this account read it (no longer in the group), `rateLimited`,
+  /// `unavailable`.
+  Future<Gv2Avatar?> avatarOf(String groupId) async {
+    final group = await _groups.group(groupId);
+    if (group == null) return null;
+    final valid = _validTitleOf(group);
+    if (valid == null || valid.avatarHash.every((b) => b == 0)) return null;
+    final groupIdBytes = gv2Unhex(groupId);
+    final stored = await _avatarCall(() => _presented(
+          group.masterKey,
+          (p) => _transport.avatar(groupId: groupIdBytes, presentation: p),
+        ));
+    if (stored == null ||
+        !constantTimeEquals(gv2AvatarHash(groupIdBytes, stored), valid.avatarHash)) {
+      return null;
+    }
+    return gv2OpenAvatar(gv2DeriveAvatarKey(group.masterKey, groupIdBytes), stored);
+  }
+
+  /// [call] of an avatar route, its failures as [Gv2GroupException].
+  Future<T> _avatarCall<T>(Future<T> Function() call) async {
     try {
-      keys = await _credentials.serverKeys();
+      return await call();
+    } on Gv2ApiException catch (e) {
+      if (e.status == 403) throw const Gv2GroupException(Gv2GroupFailure.notAllowed);
+      if (e.status == 429) throw const Gv2GroupException(Gv2GroupFailure.rateLimited);
+      throw const Gv2GroupException(Gv2GroupFailure.unavailable);
+    } on Gv2NetworkException {
+      throw const Gv2GroupException(Gv2GroupFailure.unavailable);
+    } on Gv2CredentialException {
+      throw const Gv2GroupException(Gv2GroupFailure.unavailable);
+    } on Gv2ProtocolException {
+      throw const Gv2GroupException(Gv2GroupFailure.untrusted);
+    }
+  }
+
+  /// Write a fresh title for [groupId] named [title] (owner or admin), for a
+  /// group of which this device never saw a valid title — joined from a
+  /// state whose title did not open or named the other kind. Description,
+  /// category, avatar and revoked links start empty, and the link epoch is
+  /// new, so every link made before stops working (design 2026-12-08 §3.2).
+  /// The screen warns before it calls this.
+  ///
+  /// Throws [Gv2GroupException]: `notAllowed` when a valid title exists
+  /// (rename with setTitle()); `unavailable` as for setTitle().
+  Future<void> resetTitle(String groupId, String title) async {
+    await _activeGroup(groupId);
+    final groupIdBytes = gv2Unhex(groupId);
+    final keys = await _serverKeysForTitle();
+    final memberKey = await _memberKey(groupIdBytes);
+    await _submit(groupId, (row, state) async {
+      _stillActive(row);
+      if (_validTitleOf(row) != null) {
+        throw const Gv2GroupException(Gv2GroupFailure.notAllowed);
+      }
+      return _Change(
+        const [Gv2SetTitle()],
+        memberKey,
+        titlePayload: gv2SealTitleV2(
+          gv2DeriveStateKey(row.masterKey, groupIdBytes),
+          _freshTitle(gv2GroupKindOf(row.masterKey, groupIdBytes), title, keys),
+        ),
+      );
+    });
+    await _announce(groupId);
+  }
+
+  /// The server keys a title commits to. Throws [Gv2GroupException]
+  /// (`unavailable`) when they cannot be fetched.
+  Future<Gv2ServerKeysRow> _serverKeysForTitle() async {
+    try {
+      return await _credentials.serverKeys();
     } on Gv2NetworkException {
       throw const Gv2GroupException(Gv2GroupFailure.unavailable);
     } on Gv2ApiException {
       throw const Gv2GroupException(Gv2GroupFailure.unavailable);
     }
-    final titlePayload = gv2SealTitlePayload(
-      gv2DeriveStateKey(group.masterKey, groupIdBytes),
-      Gv2TitlePayload(
-        name: title,
-        serverKeyHash: gv2ServerKeyHash(
-          serverPublicParams: keys.serverPublicParams,
-          headPublicKey: keys.headPublicKey,
-        ),
-      ),
-    );
-    final memberKey = await _memberKey(groupIdBytes);
-    await _submit(groupId, (row, state) async {
-      _stillActive(row);
-      return _Change(
-        const [Gv2SetTitle()],
-        memberKey,
-        titlePayload: titlePayload,
+  }
+
+  static Uint8List _serverKeyHash(Gv2ServerKeysRow keys) => gv2ServerKeyHash(
+        serverPublicParams: keys.serverPublicParams,
+        headPublicKey: keys.headPublicKey,
       );
-    });
-    await _announce(groupId);
+
+  /// A new title of [kind] named [name], with [description] and [category]
+  /// (none by default): no avatar, no revoked links, a new random link epoch.
+  static Gv2TitleV2 _freshTitle(
+    Gv2GroupKind kind,
+    String name,
+    Gv2ServerKeysRow keys, {
+    String description = '',
+    int category = 0,
+  }) =>
+      Gv2TitleV2(
+        groupKind: kind,
+        serverKeyHash: _serverKeyHash(keys),
+        name: name,
+        description: description,
+        category: category,
+        avatarHash: Uint8List(gv2HashLen),
+        linkEpoch: gv2NewLinkEpoch(),
+        revoked: const [],
+      );
+
+  /// The last valid title this device accepted for [row], or null.
+  static Gv2TitleV2? _validTitleOf(Gv2GroupRow row) {
+    final payload = row.validTitlePayload;
+    if (payload == null) return null;
+    return gv2OpenValidTitle(row.masterKey, gv2Unhex(row.groupId), payload);
   }
 
   /// Take back the invite of [snowId] to [groupId] (owner, admin, or the
@@ -1344,9 +1646,11 @@ class Gv2GroupActions implements Gv2OutboxActions {
       if (m.reach != Gv2Reach.deleted) m.ciphertext,
   ];
 
-  /// Who an owner that leaves hands the group to: the confirmed member who
-  /// joined first (design §9.7) — never an account this device knows to be
-  /// deleted (nobody would hold the group then).
+  /// Who an owner that leaves hands the group to: the confirmed admin who
+  /// joined first, else the confirmed member who joined first (design §9.7;
+  /// admins first since 2026-12-08 — design 2026-12-08 §3.1) — never an
+  /// account this device knows to be deleted (nobody would hold the group
+  /// then).
   Future<String?> _successor(
     String groupId,
     String mine,
@@ -1359,6 +1663,9 @@ class Gv2GroupActions implements Gv2OutboxActions {
             state.members.containsKey(m.ciphertext))
           m,
     ]..sort((a, b) {
+      final aAdmin = state.members[a.ciphertext]!.role == gv2RoleAdmin;
+      final bAdmin = state.members[b.ciphertext]!.role == gv2RoleAdmin;
+      if (aAdmin != bAdmin) return aAdmin ? -1 : 1;
       final byJoin = a.joinedRevision.compareTo(b.joinedRevision);
       return byJoin != 0 ? byJoin : a.ciphertext.compareTo(b.ciphertext);
     });
@@ -1377,13 +1684,19 @@ class Gv2GroupActions implements Gv2OutboxActions {
   }
 
   /// Tell [ciphertexts] directly that the log has moved to [next], with the
-  /// endorsements held from before the change. Best effort: whoever is not
-  /// reached finds out from the log the next time it looks.
+  /// endorsements held from before the change. When the server's answer is
+  /// in, the notice carries [entry] (encoded) and the server's [headSig]
+  /// after it, so a member one revision behind follows at once (design
+  /// 2026-12-08 §3.11); a change whose answer was lost tells without. Best
+  /// effort: whoever
+  /// is not reached finds out from the log the next time it looks.
   Future<void> _tell(
     Gv2GroupRow row,
     Gv2GroupState next,
-    List<String> ciphertexts,
-  ) async {
+    List<String> ciphertexts, {
+    Uint8List? entry,
+    Uint8List? headSig,
+  }) async {
     final tokens = _tokens;
     final send = _send;
     final deviceId = _myDeviceId;
@@ -1407,6 +1720,8 @@ class Gv2GroupActions implements Gv2OutboxActions {
           chain: next.chain,
           timestampMs: _nowMs(),
         ),
+        entry: entry,
+        headSig: headSig,
       );
       await send([
         Gv2SendEntry(
@@ -1529,6 +1844,7 @@ class Gv2GroupActions implements Gv2OutboxActions {
       // the server took the change (the answer can be lost, the app can end
       // meanwhile). Marked first: while the mark stands a message syncs
       // before it goes, so a removal the server took is never missed.
+      gv2Trace('submit: signed');
       await _groups.markChangeSent(groupId, _nowMs());
       final Gv2Head head;
       try {
@@ -1540,6 +1856,7 @@ class Gv2GroupActions implements Gv2OutboxActions {
             entry: gv2EncodeEntry(signed.entry),
           ),
         );
+        gv2Trace('submit: server answered');
       } on Gv2ApiException catch (e) {
         // The server answered: it did not take the change.
         await _groups.clearChangeSent(groupId);
@@ -1592,7 +1909,13 @@ class Gv2GroupActions implements Gv2OutboxActions {
       }
       // Before the change is stored: storing it erases the endorsements of
       // whoever it takes out.
-      await _tell(row, signed.next, change.tell);
+      await _tell(
+        row,
+        signed.next,
+        change.tell,
+        entry: gv2EncodeEntry(signed.entry),
+        headSig: head.headSig,
+      );
       await _store(row, state, signed.entry, signed.next, head.headSig);
       await _groups.clearChangeSent(groupId);
       return;
@@ -1675,6 +1998,9 @@ class Gv2GroupActions implements Gv2OutboxActions {
         ),
         removalRevision: removes ? next.revision : null,
         points: [Gv2LogPoint(next.revision, next.chain)],
+        // Carried by this device's change notices (design 2026-12-08 §3.11).
+        headEntry: gv2EncodeEntry(entry),
+        removedByRemove: gv2RemovedBy([entry]),
       );
     } on Gv2StoreConflict {
       // A sync stored the entry first (it read it from the server's log):
@@ -1875,19 +2201,31 @@ class Gv2GroupActions implements Gv2OutboxActions {
         accountId: gv2AccountIdOfSnowId(snowId),
       );
 
-  /// This account's sealed member payload for a group: its account key and
-  /// the certificate that binds its member key to it, as of now.
+  /// This account's sealed member payload for a group (format v2): its
+  /// account key, the certificate that binds its member key to it, as of
+  /// now, and its name certificate when one can be had (the other members
+  /// show it as the name it joined with — design 2026-12-08 §3.3). No
+  /// organisation proof in this build.
   Future<Uint8List> _memberPayload(
     Uint8List masterKey,
     Uint8List groupId,
   ) async {
     final issuedAtMs = _nowMs();
-    return gv2SealMemberPayload(
+    final source = _nameCertificate;
+    var nameCertificate = source == null ? null : await source();
+    if (nameCertificate != null &&
+        (nameCertificate.length < gv2NameCertMinLen ||
+            nameCertificate.length > gv2NameCertMaxLen)) {
+      nameCertificate = null;
+    }
+    return gv2SealMemberPayloadV2(
       gv2DeriveStateKey(masterKey, groupId),
-      Gv2MemberPayload(
+      Gv2MemberPayloadV2(
         accountPublicKey: await _accountPublicKey(),
         issuedAtMs: issuedAtMs,
         certSignature: await _memberCert(groupId, issuedAtMs),
+        nameCertificate: nameCertificate,
+        orgProof: await _orgProof?.call(),
       ),
     );
   }
@@ -1897,7 +2235,9 @@ class Gv2GroupActions implements Gv2OutboxActions {
     Future<T> Function(Uint8List presentation) call,
   ) async {
     try {
-      return await call(await _credentials.presentation(masterKey));
+      final presentation = await _credentials.presentation(masterKey);
+      gv2Trace('presentation made');
+      return await call(presentation);
     } on Gv2ApiException catch (e) {
       if (e.status != 401 || e.code != 'presentation_invalid') rethrow;
       await _credentials.renew();

@@ -6,7 +6,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-03-31
-/// @lastUpdated 2026-11-21 (P5.6: groupDetailProvider is released when nothing watches it). Earlier 2026-11-20 (v1 groups removed: no server load, no GMK-encrypted name, no member
+/// @lastUpdated 2026-12-08 (a member's name falls back to the name it joined with before the server's nickname). Earlier 2026-11-21 (P5.6: groupDetailProvider is released when nothing watches it). Earlier 2026-11-20 (v1 groups removed: no server load, no GMK-encrypted name, no member
 ///              removal / admin toggle / leave / rename through the server — the provider
 ///              is the v2 view only; an id that is not a v2 group id is an empty detail).
 ///              Earlier same day (group protocol v2: read-only view of a v2 group from the
@@ -172,7 +172,10 @@ class GroupDetailNotifier extends StateNotifier<GroupDetail> {
         final snowId = m.snowId;
         if (snowId == null) continue;
         if (m.role == gv2RoleOwner) owner = snowId;
-        final name = known[snowId] ?? m.nickname;
+        // Contact name, then the name it joined with, then the server's
+        // nickname (gv2DisplayName's order).
+        final name = [known[snowId], m.joinName, m.nickname]
+            .firstWhere((n) => n != null && n.isNotEmpty, orElse: () => null);
         members.add(GroupMember(
           userId: snowId,
           snowchatId: snowId,

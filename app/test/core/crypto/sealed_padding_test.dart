@@ -10,7 +10,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-11-22
-/// @lastUpdated 2026-12-01 (SC-39: a message with a link preview travels in one envelope size whatever the
+/// @lastUpdated 2026-12-08 (the fake session manager has ensureFreshSession). Earlier 2026-12-01 (SC-39: a message with a link preview travels in one envelope size whatever the
 ///              preview's title language and with or without its image). Earlier 2026-12-01 (SC-40: the largest sealable message — a prekey message with the longest name certificate — stays under 176 KiB). Earlier 2026-11-29 (A-15: sendSealedMessage takes no wire id). Earlier 2026-11-29 (A-14: decrypt takes the sealed certificate's identity key — certifiedIdentityKey). Earlier 2026-11-22
 ///
 /// @functions
@@ -51,7 +51,7 @@ class _Sessions extends Fake implements SignalSessionManager {
   SignalProtocolService get signal => me.signal;
 
   @override
-  Future<void> refreshPeerIdentity(String snowId) async {}
+  Future<void> ensureFreshSession(String snowId) => ensureSession(snowId);
 
   @override
   Future<void> ensureSession(String recipientSnowchatId) async {

@@ -9,7 +9,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-11-13
-/// @lastUpdated 2026-12-01 (SC-39: a text's link preview travels as the fixed-size wire object, is stored without
+/// @lastUpdated 2026-12-09 (system lines name an account by the name this user knows it by — knownName — also when its member row is gone, I-8). Earlier 2026-12-09 (a moved notice becomes a system line, §6.6; this account's lines read "You" without its member row). Earlier 2026-12-08 (a community — a roster — gets no conversation row). Earlier 2026-12-01 (SC-39: a text's link preview travels as the fixed-size wire object, is stored without
 ///              `pad` only when it passes the receiver's rules — otherwise the message is stored without it — and
 ///              a sender's own metadata key of that name never survives). Earlier 2026-11-21 (the cap on "cannot be read" places; outgoing(): the status of this account's message). Earlier 2026-11-20
 ///
@@ -24,6 +24,7 @@ import 'package:drift/drift.dart' hide isNull, isNotNull;
 import 'package:drift/native.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:snowchat/core/group_v2/gv2_codec.dart';
+import 'package:snowchat/core/group_v2/gv2_keys.dart' show Gv2GroupKind;
 import 'package:snowchat/core/group_v2/gv2_messaging.dart';
 import 'package:snowchat/core/link_preview/link_preview.dart';
 import 'package:snowchat/core/messaging/gv2_message_sink.dart';
@@ -67,6 +68,7 @@ void main() {
     viewing = false;
     n = 0;
     sink = Gv2AppMessageSink(
+      mySnowId: g.person('alice').snowId,
       groups: db.gv2Store,
       messages: db.messageDao,
       conversations: db.conversationDao,
@@ -632,6 +634,42 @@ void main() {
       expect(await db.conversationDao.getConversation(invited.id), isNull);
       expect(await db.conversationDao.getConversation('f' * 64), isNull);
     });
+
+    test('a community (a roster) has none: it is shown on the Communities tab',
+        () async {
+      final roster = Gv2TestGroup('sink roster', Gv2GroupKind.roster);
+      roster.create(roster.person('alice'));
+      await db.gv2Store.insertCreated(
+        masterKey: roster.masterKey,
+        myCiphertext: roster.person('alice').ciphertext,
+        state: roster.state,
+        headSig: roster.headSig(0),
+        nowMs: _t0,
+      );
+      sink.groupChanged(roster.id, const []);
+      await pumpEventQueue();
+      expect(await db.conversationDao.getConversation(roster.id), isNull);
+      expect(changed, [roster.id], reason: 'the app is still told of the change');
+    });
+  });
+
+  group('the moved notice (design 2026-12-08 §6.6)', () {
+    test('becomes one line naming its sender, read, not a message — and once',
+        () async {
+      sink.groupChanged(g.id, const []);
+      await pumpEventQueue();
+      final notice = incoming({'type': 'gv2_moved', 'v': 1}, id: 'moved'.padRight(64, '0'));
+      await sink.message(notice);
+      await sink.message(notice);
+      final rows = await db.messageDao.getMessagesForConversation(g.id);
+      expect(rows, hasLength(1));
+      final line = rows.single;
+      expect(line.type, 'system');
+      expect(line.read, isTrue);
+      expect(line.plaintext, contains('started this group over'));
+      expect((jsonDecode(line.metadata!) as Map)['gv2Event'], 'moved');
+      expect(stored, isEmpty, reason: 'nothing to notify');
+    });
   });
 
   group('system lines', () {
@@ -668,6 +706,63 @@ void main() {
             .where((m) => m.type == 'system'),
         hasLength(2),
       );
+    });
+
+    test('this account reads "You" also when its member row is not there '
+        '(after its own leave the row goes before the line)', () async {
+      final bobPerson = g.person('bob');
+      g.invite(g.person('alice'), bobPerson);
+      g.accept(bobPerson);
+      // Bob's device, whose store holds no member row of bob at this point.
+      final bobs = Gv2AppMessageSink(
+        mySnowId: bobPerson.snowId,
+        groups: db.gv2Store,
+        messages: db.messageDao,
+        conversations: db.conversationDao,
+        attachments: db.attachmentDao,
+        viewing: (_) => false,
+        documentsDir: () async => dir.path,
+        onStored: stored.add,
+        onRemoved: removed.add,
+        nowMs: () => _t0 + 5000,
+      );
+      bobs.groupChanged(g.id, [g.log[2]]);
+      await pumpEventQueue();
+      final lines = (await db.messageDao.getMessagesForConversation(g.id))
+          .where((m) => m.type == 'system')
+          .map((m) => m.plaintext);
+      expect(lines, contains('You joined'));
+    });
+
+    test('an account is named by the name this user knows it by, also with no member row (I-8)', () async {
+      final bobPerson = g.person('bob');
+      g.invite(g.person('alice'), bobPerson);
+      g.accept(bobPerson);
+      // This store holds no member row of bob (a member that left has none either).
+      final named = Gv2AppMessageSink(
+        mySnowId: g.person('alice').snowId,
+        groups: db.gv2Store,
+        messages: db.messageDao,
+        conversations: db.conversationDao,
+        attachments: db.attachmentDao,
+        viewing: (_) => false,
+        documentsDir: () async => dir.path,
+        onStored: stored.add,
+        onRemoved: removed.add,
+        nowMs: () => _t0 + 5000,
+        knownName: (snowId) async => snowId == bobPerson.snowId ? 'Bobby' : null,
+      );
+      named.groupChanged(g.id, [g.log[1], g.log[2]]);
+      await pumpEventQueue();
+      final lines = (await db.messageDao.getMessagesForConversation(g.id))
+          .where((m) => m.type == 'system')
+          .map((m) => m.plaintext);
+      expect(lines, containsAll(['You invited Bobby', 'Bobby joined']));
+      final joined = (await db.messageDao.getMessagesForConversation(g.id))
+          .firstWhere((m) => m.plaintext == 'Bobby joined');
+      expect((jsonDecode(joined.metadata!) as Map)['byName'], 'Bobby');
+      // The snippet of the Chats list is the last line, with the same name.
+      expect((await db.conversationDao.getConversation(g.id))!.lastMessageText, 'Bobby joined');
     });
 
     test('a group without a conversation gets no lines', () async {

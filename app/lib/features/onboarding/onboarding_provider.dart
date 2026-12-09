@@ -3,7 +3,8 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-03-29
-/// @lastUpdated 2026-12-07 (setProfile keeps the name the server answers for PUT /users/profile — as stored,
+/// @lastUpdated 2026-12-09 (an organisation's refused or missing enrolment is told as such in createIdentity()
+///              and registerAndAuthenticate() — stage 3-2). Earlier 2026-12-07 (setProfile keeps the name the server answers for PUT /users/profile — as stored,
 ///              not as typed; a name claimed at registration is set from this account's own name
 ///              certificate — NameCertService.onOwnName; design 2026-12-07-nickname-rename-notice-alias
 ///              §2.2). Earlier 2026-12-06 (SC-60: _joinPendingInvite is gone — it read a 'pending_invite_code' key no
@@ -44,6 +45,7 @@ import '../../core/security/app_lock.dart';
 import '../../core/network/api_endpoints.dart';
 import '../../core/security/passcode.dart';
 import '../../core/diagnostics/log_ref.dart';
+import '../../core/org/org_enrollment.dart';
 
 // --- Onboarding state ---
 
@@ -171,6 +173,10 @@ class OnboardingNotifier extends StateNotifier<OnboardingState> {
     }
   }
 
+  /// Stage 3-2: an organisation build signs up only with an enrolment kept on this device.
+  static const String _enrollmentRequired =
+      'Joining this organisation needs an invite from your administrator. Go back and scan it.';
+
   /// Create a new identity, register with the server, and authenticate.
   Future<void> createIdentity({String? displayName}) async {
     debugPrint('[Onboarding] createIdentity called, '
@@ -215,6 +221,12 @@ class OnboardingNotifier extends StateNotifier<OnboardingState> {
       try {
         await authService.register(displayName: name);
         debugPrint('[Onboarding] Server registration successful');
+      } on OrgEnrollmentRefused catch (e) {
+        state = state.copyWith(isLoading: false, error: e.message);
+        return;
+      } on OrgEnrollmentRequired {
+        state = state.copyWith(isLoading: false, error: _enrollmentRequired);
+        return;
       } catch (e) {
         // Extract error message from DioException response body
         String errMsg = e.toString().toLowerCase();
@@ -430,6 +442,12 @@ class OnboardingNotifier extends StateNotifier<OnboardingState> {
       try {
         await authService.register(displayName: displayName);
         debugPrint('[Onboarding] Server registration successful');
+      } on OrgEnrollmentRefused catch (e) {
+        state = state.copyWith(isLoading: false, error: e.message);
+        return false;
+      } on OrgEnrollmentRequired {
+        state = state.copyWith(isLoading: false, error: _enrollmentRequired);
+        return false;
       } catch (e) {
         String errMsg = e.toString().toLowerCase();
         if (e is DioException && e.response?.data != null) {

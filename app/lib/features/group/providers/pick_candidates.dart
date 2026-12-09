@@ -1,10 +1,9 @@
 /// @file        pick_candidates.dart
 /// @description The accounts a group picker offers (new group from the
 ///              friend list and chosen 1:1 peers, or from a community
-///              roster; add members), each marked known or not. A roster is
-///              the server's word (it can hold an account the server made
-///              up), every name is, and an invite gives an account the
-///              group's master key for good (whether or not it joins, even
+///              roster; add members), each marked known or not. A name is
+///              not proof of who an account is, and an invite gives an
+///              account the group's master key for good (whether or not it joins, even
 ///              after it is removed). So "known" means this
 ///              user chose the account by an action of their own on this
 ///              device — VerifiedIdentityStore.isVouched (a friend request
@@ -15,7 +14,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-11-21
-/// @lastUpdated 2026-11-22 (description: the contact candidates are no server list — only a roster
+/// @lastUpdated 2026-12-09 (PickCandidate.note — a word after the id, e.g. not reachable). Earlier 2026-12-08 (a community's roster is the one on this device — group protocol v2 — not a server answer; only confirmed members). Earlier 2026-11-22 (description: the contact candidates are no server list — only a roster
 ///              and the names are the server's word). Earlier 2026-11-22 (friend graph off the server —
 ///              design §5.6: the contact candidates are
 ///              this user's list (friends and sent requests) and the 1:1 peers this user vouched
@@ -26,7 +25,7 @@
 ///
 /// @functions
 ///  - PickCandidate: one account (snowId, name, known)
-///  - rosterCandidates(): the roster of a community detail answer, without
+///  - rosterCandidates(): the confirmed members of a community on this device, without
 ///    this account, blocked accounts, duplicates and what is not a snowId
 ///  - contactCandidates(): the contacts, without this account, blocked
 ///    accounts, [exclude] (e.g. members already in the group), duplicates
@@ -55,10 +54,14 @@ class PickCandidate {
   /// notes).
   final bool known;
 
+  /// A word shown after the id (e.g. "not reachable"); null for none.
+  final String? note;
+
   const PickCandidate({
     required this.snowId,
     required this.name,
     required this.known,
+    this.note,
   });
 }
 
@@ -105,32 +108,25 @@ Future<List<PickCandidate>> _candidates(
   return out;
 }
 
-/// The candidates of [detail] (the answer of GET /channels/:id; its
-/// `members` are the accepted members) without [mySnowId] and the
-/// [blocked] accounts, each marked by [isKnown]. Throws [FormatException]
-/// when [detail] holds no member list.
+/// The candidates of a community's roster on this device ([members]: its
+/// accounts and the names shown for them) without [mySnowId] and the
+/// [blocked] accounts, each marked by [isKnown]. Only members whose account
+/// this device confirmed are offered.
 Future<List<PickCandidate>> rosterCandidates({
-  required Object? detail,
+  required List<({String snowId, String name, bool confirmed})> members,
   required String? mySnowId,
   required Set<String> blocked,
   required Future<bool> Function(String snowId) isKnown,
-}) {
-  final members = detail is Map ? detail['members'] : null;
-  if (members is! List) throw const FormatException('no member list');
-  return _candidates(
-    [
-      for (final m in members)
-        if (m is Map && m['user'] is Map)
-          (
-            (m['user'] as Map)['snowchatId'],
-            (m['user'] as Map)['displayName'],
-          ),
-    ],
-    mySnowId: mySnowId,
-    exclude: blocked,
-    isKnown: isKnown,
-  );
-}
+}) =>
+    _candidates(
+      [
+        for (final m in members)
+          if (m.confirmed) (m.snowId, m.name),
+      ],
+      mySnowId: mySnowId,
+      exclude: blocked,
+      isKnown: isKnown,
+    );
 
 /// The [contacts] that are not blocked, without [mySnowId] and [exclude],
 /// each marked by [isKnown].

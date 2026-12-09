@@ -1,7 +1,7 @@
 name: snowchat
 description: E2EE Messenger
 publish_to: 'none'
-version: 1.0.0+1019
+version: 1.0.0+1021
 
 environment:
   sdk: ^3.11.0

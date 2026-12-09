@@ -1,12 +1,16 @@
 /// @file        deeplink_handler.dart
-/// @description Handles SnowChat deeplinks (Phase 1 — custom URL scheme). Two
-///              first-contact forms are routed:
-///                - snowchat://invite/<code>  → /invite/<code>   (community join)
+/// @description Handles SnowChat deeplinks (Phase 1 — custom URL scheme). One
+///              first-contact form is routed:
+///                - snowchat://join/<link>    → /join?l=<link> (a community request
+///                  link — design 2026-12-08 §3.5; also https://…/join#<link>)
 ///                - snowchat://user/<id>      → /add-friend?id=<id> (friend first
 ///                  contact — A shares their OWN id via QR/link; B taps/scans and
 ///                  lands on the add-friend confirm pre-filled with that id).
+///              (Community invite links — snowchat://invite/<code> — went with the
+///              server's communities on 2026-12-08; a community's request link is
+///              snowchat://join/, design 2026-12-08 §3.5, stage 2-4b.)
 ///              Phase 2 will replace the custom scheme with Universal Link /
-///              App Link on https://snowchat.calidalab.ai/{invite,u}/... (AASA +
+///              App Link on https://snowchat.calidalab.ai/u/... (AASA +
 ///              assetlinks.json hosting + web fallback for not-yet-installed
 ///              users). Both phases route to the same internal GoRoutes.
 ///
@@ -17,7 +21,11 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-04-26
-/// @lastUpdated 2026-12-06 (SC-60: an invite link becomes a route only when its code is an invite code —
+/// @lastUpdated 2026-12-09 (the https link host comes from the server profile — stage 3-1). Earlier 2026-12-09 (a link tapped again opens again: no per-process set of links already
+///              taken — app_links hands on each delivery of the system once per engine, so the set only
+///              dropped the user's second tap; the one real re-delivery, a re-created Android Activity
+///              re-reading its last link intent, starts a new engine the set never covered and is
+///              stopped in MainActivity.onCreate). Earlier 2026-12-08 (community request links: snowchat://join/<link> and https://snowchat.calidalab.ai/join#<link> open /join after a strict check — joinPathFor; no community invite links: snowchat://invite/ and /invite/ open nothing — communities left the server). Earlier 2026-12-06 (SC-60: an invite link becomes a route only when its code is an invite code —
 ///              12 hex characters (normalizeInviteCode), encoded into the route; a decoded segment
 ///              carrying "../" or "?" opened other screens with chosen arguments. A user link needs a
 ///              canonical snowId (IdentityBindingV1.isValidSnowId)). Earlier 2026-12-01 (SC-37: started once per process from main(), never from a build — it
@@ -31,6 +39,7 @@
 ///
 /// @functions
 ///  - addFriendDeeplinkPath(): /add-friend route incl. optional inviter account key (B-2)
+///  - joinPathFor(): the /join route of a community request link (QR, paste, deep link)
 ///  - DeeplinkHandler.start(): once per process (main.dart) — listens to the app_links stream
 ///    (the launch link included) and hands each SnowChat link's internal path to the
 ///    navigation queue (PendingNavigation.submitExternal, push).
@@ -42,8 +51,9 @@ import 'dart:async';
 import 'package:app_links/app_links.dart';
 import 'package:flutter/foundation.dart';
 
+import '../core/config/server_profile.dart';
 import '../core/crypto/identity_binding.dart';
-import '../features/channels/invite_code.dart';
+import '../core/group_v2/gv2_roster_link.dart' show gv2RosterLinkFromText;
 import 'pending_navigation.dart';
 
 /// Internal /add-friend route for a first-contact deeplink. B-2: forwards the
@@ -56,6 +66,25 @@ String addFriendDeeplinkPath(String id, String? accountKeyHex) {
   return '/add-friend?id=${Uri.encodeComponent(id)}$k';
 }
 
+/// The /join route for a community request link in [raw]: snowchat://join/<text>,
+/// https://<link host>/join#<text> (the link host of the server profile; the value in the fragment, which
+/// never reaches a server) or the bare text — each only when the text is
+/// exactly one link (gv2RosterLinkFromText). Null otherwise.
+String? joinPathFor(String raw) {
+  final httpsJoin = 'https://${activeServerProfile.linkHost}/join#';
+  final s = raw.trim();
+  String? text;
+  if (s.startsWith('snowchat://join/')) {
+    text = s.substring('snowchat://join/'.length);
+  } else if (s.startsWith(httpsJoin)) {
+    text = s.substring(httpsJoin.length);
+  } else {
+    text = s;
+  }
+  if (gv2RosterLinkFromText(text) == null) return null;
+  return '/join?l=$text';
+}
+
 class DeeplinkHandler {
   DeeplinkHandler._();
   static final DeeplinkHandler instance = DeeplinkHandler._();
@@ -63,14 +92,12 @@ class DeeplinkHandler {
   final AppLinks _appLinks = AppLinks();
   StreamSubscription<Uri>? _sub;
 
-  /// Links already handed on in this process. app_links can deliver the
-  /// launch link again (Android re-reads the Activity's intent when the
-  /// Activity is attached again); the queue must not open it twice.
-  final Set<String> _delivered = {};
-
   /// Start listening, once per process. The stream carries the launch link
   /// once on the first listen and every later link; getInitialLink is not
-  /// read as well, so the launch link arrives once.
+  /// read as well, so the launch link arrives once. Each later delivery is a
+  /// link the system handed over again — a user tapping the same link twice
+  /// opens it twice. A re-created Android Activity would re-read its last link
+  /// intent in a new engine; MainActivity.onCreate drops that link.
   void start() {
     _sub ??= _appLinks.uriLinkStream.listen(
       _handleUri,
@@ -85,11 +112,7 @@ class DeeplinkHandler {
       debugPrint('[Deeplink] not a SnowChat deeplink — ignored');
       return;
     }
-    if (!_delivered.add(uri.toString())) {
-      debugPrint('[Deeplink] link delivered again — ignored');
-      return;
-    }
-    // No link content in the log: it names an account or an invite.
+    // No link content in the log: it names an account.
     debugPrint('[Deeplink] queued for navigation');
     PendingNavigation.submitExternal(
         PendingNavItem(path: path, mode: PendingNavMode.push));
@@ -98,24 +121,22 @@ class DeeplinkHandler {
   /// Maps a SnowChat deeplink URI to its internal GoRouter path, or null if it
   /// is not a recognised form. Accepts, in Phase 1 (custom scheme) and Phase 2
   /// (Universal Link) shapes:
-  ///  - snowchat://invite/<code>                       → /invite/<code>
-  ///  - https://snowchat.calidalab.ai/invite/<code>    → /invite/<code>
   ///  - snowchat://user/<id>                           → /add-friend?id=<id>
-  ///  - https://snowchat.calidalab.ai/u/<id>           → /add-friend?id=<id>
+  ///  - https://<link host>/u/<id>                   → /add-friend?id=<id>
   @visibleForTesting
   String? internalPathFor(Uri uri) => _extractInternalPath(uri);
 
   ///
   /// SC-60: the token is a decoded path segment ("..%2F" is "../", "%3F" is
-  /// "?"), so it never goes into a route as it is: an invite code must be an
-  /// invite code and a user id a canonical snowId — anything else is no
-  /// SnowChat link.
+  /// "?"), so it never goes into a route as it is: a user id must be a
+  /// canonical snowId — anything else is no SnowChat link.
   String? _extractInternalPath(Uri uri) {
-    final rawCode =
-        _extractSegment(uri, snowchatHost: 'invite', httpsSeg: 'invite');
-    if (rawCode != null) {
-      final code = normalizeInviteCode(rawCode);
-      return code == null ? null : invitePath(code);
+    // A community request link (design 2026-12-08 §3.5).
+    if ((uri.scheme == 'snowchat' && uri.host == 'join') ||
+        (uri.scheme == 'https' &&
+            uri.host == activeServerProfile.linkHost &&
+            uri.path == '/join')) {
+      return joinPathFor(uri.toString());
     }
     final id = _extractSegment(uri, snowchatHost: 'user', httpsSeg: 'u');
     if (id != null) {
@@ -141,7 +162,7 @@ class DeeplinkHandler {
       return cleaned.isEmpty ? null : cleaned;
     }
     if (uri.scheme == 'https' &&
-        uri.host == 'snowchat.calidalab.ai' &&
+        uri.host == activeServerProfile.linkHost &&
         uri.pathSegments.length >= 2 &&
         uri.pathSegments.first == httpsSeg) {
       return uri.pathSegments[1];

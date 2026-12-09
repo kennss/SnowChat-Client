@@ -3,7 +3,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-03-29
-/// @lastUpdated 2026-05-11 (Removed per-screen ScreenProtector wiring — now
+/// @lastUpdated 2026-12-08 (text fields ask the keyboard not to learn what is typed — enableIMEPersonalizedLearning: false, W-16). Earlier 2026-05-11 (Removed per-screen ScreenProtector wiring — now
 ///              applied app-wide in main.dart. Earlier 2026-04-26 header +
 ///              inline English translation.)
 ///
@@ -145,6 +145,7 @@ class _VerifyPhraseScreenState extends ConsumerState<VerifyPhraseScreen> {
                       const SizedBox(width: 12),
                       Expanded(
                         child: TextField(
+                          enableIMEPersonalizedLearning: false,
                           controller: _controllers[idx],
                           onChanged: (v) => _checkWord(idx, v),
                           style: const TextStyle(

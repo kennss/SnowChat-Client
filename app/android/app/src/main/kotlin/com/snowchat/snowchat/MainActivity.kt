@@ -29,7 +29,12 @@
  * @author      Kennt Kim
  * @company     Calida Lab
  * @created     2026-03-29
- * @lastUpdated 2026-12-06 (the keyguard is watched with USER_PRESENT / SCREEN_OFF / SCREEN_ON broadcasts on every API
+ * @lastUpdated 2026-12-09 (a re-created Activity — savedInstanceState present — drops the link of its
+ *              intent before the engine attaches: onNewIntent keeps the last link intent with setIntent,
+ *              and app_links reads getIntent() on every attach, so a re-creation opened that link again;
+ *              call-accept extras stay). Earlier 2026-12-08 (snowchat/secure_clipboard — SecureClipboard copies with the sensitive mark and
+ *              clears a clip with a lifetime; onWindowFocusChanged gives it the focus it needs to check
+ *              the clip, W-18). Earlier 2026-12-06 (the keyguard is watched with USER_PRESENT / SCREEN_OFF / SCREEN_ON broadcasts on every API
  *              level: KeyguardManager.addKeyguardLockedStateListener needs SUBSCRIBE_TO_KEYGUARD_LOCKED_STATE, which no store
  *              app can hold — 1010 threw a SecurityException in onCreate and did not start on Android 13+).
  *              Earlier 2026-12-01 (SC-08: the snowchat/diag_log channel is gone (it wrote Dart lines —
@@ -59,9 +64,11 @@
  *    English locale so every Resources.getConfiguration call from this
  *    Activity (and its child services that derive their context from
  *    here) resolves to English regardless of the device language setting.
- *  - MainActivity.configureFlutterEngine(): registers the five
+ *  - MainActivity.configureFlutterEngine(): registers the six
  *    SnowChat-owned MethodChannels — LiteRtLm, mlkit_translation,
- *    voip_decline_recovery, keyguard, device_capability.
+ *    voip_decline_recovery, keyguard, device_capability, secure_clipboard.
+ *  - MainActivity.onWindowFocusChanged(hasFocus): a clipboard expiry reached without focus is
+ *    checked when focus comes back (SecureClipboard).
  *  - MainActivity.cleanUpFlutterEngine(): detaches TranslationBridge and
  *    closes its ML Kit translators when the engine goes away.
  *  - MainActivity.applyCallAccept(intent): a recorded user accept for the intent's call id turns
@@ -105,6 +112,10 @@ class MainActivity : FlutterFragmentActivity() {
     // SC-37: the snowchat/keyguard channel, kept to send keyguardOverlay.
     private var keyguardChannel: MethodChannel? = null
 
+    // W-18: snowchat/secure_clipboard (sensitive mark, lifetime).
+    private var secureClipboard: SecureClipboard? = null
+    private var secureClipboardChannel: MethodChannel? = null
+
     /** KeyguardCallGrant changed (an accept, Dart, the call ended). */
     private val grantListener: (Boolean) -> Unit = {
         applyShowWhenLocked()
@@ -127,6 +138,14 @@ class MainActivity : FlutterFragmentActivity() {
     private var keyguardReceiverRegistered = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        // A re-created Activity (the system destroyed it and restores it) still
+        // holds the last intent it was given — onNewIntent keeps link intents
+        // with setIntent — and app_links reads getIntent() when the new engine
+        // attaches in super.onCreate. That link was handled already: drop its
+        // data so it is not opened again. Extras (a call accept) stay.
+        if (savedInstanceState != null && intent?.data != null) {
+            setIntent(Intent(intent).setData(null))
+        }
         // Before the window is shown (onResume): a cold start through Accept
         // is shown over the keyguard only when this process recorded that
         // accept.
@@ -330,6 +349,17 @@ class MainActivity : FlutterFragmentActivity() {
             }
         }
 
+        // [SnowChat 2026-12-08, W-18] Secure clipboard — the sensitive mark and a lifetime
+        // for what the user copies (recovery phrase, messages). The text is never logged.
+        val clipboard = SecureClipboard(applicationContext) { hasWindowFocus() }
+        secureClipboard = clipboard
+        val clipboardChannel = MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            "snowchat/secure_clipboard",
+        )
+        secureClipboardChannel = clipboardChannel
+        clipboardChannel.setMethodCallHandler { call, result -> clipboard.handle(call, result) }
+
         // [SnowChat 2026-05-06] Device capability channel — RAM gate for
         // the SnowChat AI tile. Dart's DeviceCapability.totalRamMB()
         // applies the 7000 MB cutoff and decides whether to show the
@@ -368,9 +398,16 @@ class MainActivity : FlutterFragmentActivity() {
         }
     }
 
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) secureClipboard?.onFocus()
+    }
+
     override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
         keyguardChannel?.setMethodCallHandler(null)
         keyguardChannel = null
+        secureClipboardChannel?.setMethodCallHandler(null)
+        secureClipboardChannel = null
         translationBridge?.detach()
         translationBridge = null
         super.cleanUpFlutterEngine(flutterEngine)

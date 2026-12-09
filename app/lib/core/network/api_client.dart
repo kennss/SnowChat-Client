@@ -11,7 +11,8 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-03-29
-/// @lastUpdated 2026-12-06 (postWithAccessToken: a request that carries a token the caller holds — no
+/// @lastUpdated 2026-12-09 (WorkProofInterceptor — a sign-up or login past a prefix ceiling brings work, R-06; /org/keys is
+///              read without a login — stage 3-5). Earlier 2026-12-06 (postWithAccessToken: a request that carries a token the caller holds — no
 ///              pre-flight ensureFresh, no 401 refresh; the app reset logs out with it after the
 ///              TokenManager is closed and the identity wiped — SC-61). Earlier 2026-12-01 (a 401 forces one refresh of the refused token — SC-07 / SC-45). Earlier 2026-11-30 (ClientBuildInterceptor first: every request carries X-SnowChat-Build, a 426 CLIENT_UPGRADE_REQUIRED shows the update screen — client_build.dart; once refused, requests fail at once instead of refreshing and asking again). Earlier 2026-11-22 (/auth/server-key left the auth-exempt set — the app pins the Sealed key and never calls it). Earlier 2026-11-12 (the logging interceptor printed every request and response body and header in ALL build modes — tokens included; replaced by a debug-only method/path/status trace). Earlier 2026-05-03 (Phase 11 — onTokenRefresh callback removed; pre-flight + 401 retry both go through TokenManager.ensureFresh)
 ///
@@ -33,6 +34,7 @@ import 'package:flutter/foundation.dart';
 import 'api_endpoints.dart';
 import 'client_build.dart';
 import 'token_manager.dart';
+import 'work_proof.dart';
 
 /// Dio-based HTTP client for SnowChat API.
 class ApiClient {
@@ -56,6 +58,8 @@ class ApiClient {
     '/auth/challenge',
     '/auth/verify',
     '/auth/refresh',
+    // Stage 3-5: the organisation's key statements — read before sign-up too.
+    '/org/keys',
   };
 
   ApiClient({String? baseUrl}) {
@@ -94,6 +98,10 @@ class ApiClient {
         },
       ));
     }
+
+    // R-06: past a prefix ceiling the server asks for work (429 WORK_REQUIRED)
+    // instead of refusing — solved off the main isolate, sent once more.
+    _dio.interceptors.add(WorkProofInterceptor(_dio));
 
     // Phase 11: pre-flight + 401 retry, both via TokenManager.ensureFresh.
     // The interceptor uses `extra['_retried']` to clamp retries to a single

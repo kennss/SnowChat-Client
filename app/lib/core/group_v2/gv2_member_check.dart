@@ -10,11 +10,15 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-11-13
-/// @lastUpdated 2026-11-13
+/// @lastUpdated 2026-12-09 (a confirmed member carries its payload's organisation proof — §6.4). Earlier 2026-12-08 (member payload format v2 — gv2_payloads_v2.dart; the name certificate inside it is
+///              judged here and gives the member's "name when joining" — gv2JoinNameOf(); a bad certificate costs the name,
+///              never the confirmation). Earlier 2026-11-13
 ///
 /// @functions
 ///  - gv2SnowIdOfAccountId(): the snowId of a 16-byte account id
 ///  - gv2CheckMember(): open the member payload and confirm the account
+///  - gv2JoinNameOf(): the name in a member's name certificate, when the server signed it for that account
+///    around the time of the member certificate (design 2026-12-08-enterprise-admin-hidden-communities §3.3)
 ///  - Gv2ConfirmedMember / Gv2MemberCheck / Gv2MemberCheckFailure: its result
 ///  - gv2JudgeDeletion(): is a deletion proof about this member, and still in
 ///    force — Gv2DeletionVerdict
@@ -31,6 +35,10 @@
 ///                   for that snowId (Identity Binding v1)
 ///      certificate  the account key did not sign (groupId, memberPub,
 ///                   issuedAtMs)
+///  - The name certificate (when there is one) is judged after the account is confirmed: signed by a
+///    key of [nameCertKeys], naming the snowId of the payload's own account key (nobody can carry
+///    another account's certificate), issued within [gv2JoinNameBefore] before and [gv2JoinNameAfter]
+///    after the member certificate. Anything else drops the name only.
 ///  - A failed check never rejects a change-log entry (the server cannot see
 ///    any of this). The member stays in the state, shown as unconfirmed, and
 ///    receives nothing.
@@ -45,12 +53,19 @@ import 'dart:typed_data';
 import '../crypto/account_deletion_proof.dart';
 import '../crypto/identity_binding.dart' show constantTimeEquals;
 import '../crypto/key_derivation.dart';
+import '../contacts/name_certificate.dart';
 import 'gv2_codec.dart';
 import 'gv2_keys.dart';
-import 'gv2_payloads.dart';
+import 'gv2_payloads_v2.dart';
 
 /// Length of an account id (the first 16 bytes of the account public key).
 const int gv2AccountIdLen = 16;
+
+/// How long before its member certificate a member's name certificate may have been issued.
+const Duration gv2JoinNameBefore = Duration(days: 30);
+
+/// How long after its member certificate a member's name certificate may have been issued.
+const Duration gv2JoinNameAfter = Duration(minutes: 5);
 
 /// Why a member could not be confirmed.
 enum Gv2MemberCheckFailure { payload, accountId, pinnedKey, certificate }
@@ -63,10 +78,20 @@ class Gv2ConfirmedMember {
   /// When the member certificate was made, Unix milliseconds.
   final int issuedAtMs;
 
+  /// The member's name when it joined, from its name certificate (gv2JoinNameOf); null when it
+  /// carried none, the certificate did not hold, or the account had no name.
+  final String? joinName;
+
+  /// The member's organisation account proof from its payload (design 2026-12-08 §6.4), unchecked here —
+  /// OrgProofService checks it for [accountPublicKey] with the organisation keys in force.
+  final Uint8List? orgProof;
+
   const Gv2ConfirmedMember({
     required this.snowId,
     required this.accountPublicKey,
     required this.issuedAtMs,
+    this.joinName,
+    this.orgProof,
   });
 }
 
@@ -95,15 +120,18 @@ String gv2SnowIdOfAccountId(Uint8List accountId) {
 ///
 /// [accountId] is what the member's ciphertext decrypts to under the master
 /// key. [pinnedAccountKey] is the account key this device has already
-/// confirmed for that snowId, or null when it has none. Never throws.
+/// confirmed for that snowId, or null when it has none. [nameCertKeys] are the
+/// server keys this build trusts for name certificates (none: no join names).
+/// Never throws.
 Gv2MemberCheck gv2CheckMember({
   required Uint8List stateKey,
   required Uint8List groupId,
   required Uint8List accountId,
   required Gv2MemberState member,
   Uint8List? pinnedAccountKey,
+  List<Uint8List> nameCertKeys = const [],
 }) {
-  final payload = gv2OpenMemberPayload(stateKey, member.memberPayload);
+  final payload = gv2OpenMemberPayloadV2(stateKey, member.memberPayload).value;
   if (payload == null) {
     return const Gv2MemberCheck.failed(Gv2MemberCheckFailure.payload);
   }
@@ -126,11 +154,46 @@ Gv2MemberCheck gv2CheckMember({
   if (!certified) {
     return const Gv2MemberCheck.failed(Gv2MemberCheckFailure.certificate);
   }
+  final snowId = KeyDerivation.deriveSnowChatId(accountKey);
   return Gv2MemberCheck.confirmed(Gv2ConfirmedMember(
-    snowId: KeyDerivation.deriveSnowChatId(accountKey),
+    snowId: snowId,
     accountPublicKey: accountKey,
     issuedAtMs: payload.issuedAtMs,
+    joinName: gv2JoinNameOf(
+      certificate: payload.nameCertificate,
+      snowId: snowId,
+      memberCertIssuedAtMs: payload.issuedAtMs,
+      trustedKeys: nameCertKeys,
+    ),
+    orgProof: payload.orgProof,
   ));
+}
+
+/// The name in [certificate] when a key of [trustedKeys] signed it for [snowId] (the account of the
+/// payload that carries it) and it was issued between [gv2JoinNameBefore] before and
+/// [gv2JoinNameAfter] after [memberCertIssuedAtMs]; null otherwise, and for a certificate that names
+/// no name. Never throws.
+String? gv2JoinNameOf({
+  required Uint8List? certificate,
+  required String snowId,
+  required int memberCertIssuedAtMs,
+  required List<Uint8List> trustedKeys,
+}) {
+  if (certificate == null || trustedKeys.isEmpty) return null;
+  try {
+    final cert = NameCertificate.parse(certificate);
+    cert.verifyOrigin(trustedKeys: trustedKeys, expectedSnowId: snowId);
+    if (cert.issuedAtMs < memberCertIssuedAtMs - gv2JoinNameBefore.inMilliseconds ||
+        cert.issuedAtMs > memberCertIssuedAtMs + gv2JoinNameAfter.inMilliseconds) {
+      return null;
+    }
+    final name = cert.name;
+    return (name == null || name.isEmpty) ? null : name;
+  } on FormatException {
+    return null;
+  } on NameCertException {
+    return null;
+  }
 }
 
 /// What a deletion proof means for one confirmed member.

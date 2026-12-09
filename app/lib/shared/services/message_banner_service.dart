@@ -10,7 +10,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-04-26
-/// @lastUpdated 2026-12-01 (SC-37: no banner while the app lock covers the app or the app is over the
+/// @lastUpdated 2026-12-09 (R-02: the banner opens only a well-formed room id — chatRoutePath). Earlier 2026-12-01 (SC-37: no banner while the app lock covers the app or the app is over the
 ///              keyguard (AppLockView — the message queue posts the OS notification instead); a
 ///              tap goes to the navigation queue (PendingNavigation, push), which opens the chat only
 ///              while the app may show it). Earlier 2026-11-22 (showFriendRequest is gone: a friend request is a sealed contact notice
@@ -26,6 +26,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 
+import '../../app/chat_route.dart';
 import '../../app/pending_navigation.dart';
 import '../../app/router.dart' show rootNavigatorKey;
 import '../../core/security/app_lock.dart';
@@ -96,8 +97,11 @@ class MessageBannerService {
 
   void _navigateTo(String conversationId) {
     _dismissCurrent();
+    // R-02: only a well-formed room id becomes a path (chat_route.dart).
+    final path = chatRoutePath(conversationId);
+    if (path == null) return;
     PendingNavigation.submitExternal(PendingNavItem(
-      path: '/chat/$conversationId',
+      path: path,
       mode: PendingNavMode.push,
     ));
   }

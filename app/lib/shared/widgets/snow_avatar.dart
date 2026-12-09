@@ -3,7 +3,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-03-29
-/// @lastUpdated 2026-12-07 (initialsFor(): a name is split on runs of whitespace and empty parts are skipped, and
+/// @lastUpdated 2026-12-08 (comment: the image a caller gives is a group avatar now). Earlier 2026-12-07 (initialsFor(): a name is split on runs of whitespace and empty parts are skipped, and
 ///              an initial is a character (grapheme), not a UTF-16 unit — "al  ice" threw a RangeError,
 ///              which a release build draws as a grey box, and an emoji first gave half a surrogate).
 ///              Earlier 2026-11-22 (imageBytes replaces avatarUrl / authHeader: the image is fetched by the
@@ -22,8 +22,8 @@ import '../constants/colors.dart';
 /// Generates a deterministic color avatar from a SnowChat ID,
 /// similar to Session's public-key-based colored avatars.
 ///
-/// [imageBytes] (an uploaded image the caller fetched — e.g. a community's,
-/// communityAvatarBytesProvider) is shown when given; while it is missing or
+/// [imageBytes] (an image the caller has — e.g. a group's avatar,
+/// Gv2GroupAvatar) is shown when given; while it is missing or
 /// when it does not decode, the same initials.
 class SnowAvatar extends StatelessWidget {
   final String snowId;

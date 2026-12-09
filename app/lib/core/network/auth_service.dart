@@ -7,7 +7,10 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-03-29
-/// @lastUpdated 2026-12-01 (register() sends the registration proof — SC-46 §3.3-2). Earlier 2026-11-30 (deviceInfo carries no appVersion — the server stores no build number (the build travels in the X-SnowChat-Build header)). Earlier 2026-11-29 (A-10: isRegistered() answers false only on 404 — any other failure,
+/// @lastUpdated 2026-12-09 (authenticate(): 403 ACCOUNT_SUSPENDED → accountSuspended + AccountSuspended — stage 3-3).
+///              Earlier 2026-12-09 (register() on an organisation build: proof v2 with the kept enrolment; the invite key
+///              goes and the account proof stays once the server took it; ENROLLMENT_REFUSED → OrgEnrollmentRefused —
+///              stage 3-2). Earlier 2026-12-01 (register() sends the registration proof — SC-46 §3.3-2). Earlier 2026-11-30 (deviceInfo carries no appVersion — the server stores no build number (the build travels in the X-SnowChat-Build header)). Earlier 2026-11-29 (A-10: isRegistered() answers false only on 404 — any other failure,
 ///              e.g. a spent challenge budget (429) or a server without its challenge store (503), is
 ///              rethrown instead of sending an existing account to the new-profile screen). Earlier
 ///              2026-11-22 (no logout(): its only caller ran when the session had already ended
@@ -27,7 +30,7 @@
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:dio/dio.dart' show DioException;
+import 'package:dio/dio.dart' show DioException, Response;
 import 'package:flutter/foundation.dart';
 import 'package:uuid/uuid.dart';
 
@@ -35,7 +38,11 @@ import 'api_client.dart';
 import 'api_endpoints.dart';
 import 'token_manager.dart';
 import '../crypto/identity_binding.dart';
+import '../config/server_profile.dart';
 import '../crypto/identity_manager.dart';
+import '../org/org_enrollment.dart';
+import '../org/org_keys_sync.dart';
+import 'account_suspension.dart';
 import '../storage/secure_storage.dart';
 
 /// Challenge-response authentication service.
@@ -71,20 +78,71 @@ class AuthService {
     }
 
     // SC-46 §3.3-2: the account key proves it registers itself, with this
-    // nickname, now (the server allows ±24 h of clock difference).
-    final proof = await identityManager.signRegistration(
-      registeredAtMs: DateTime.now().millisecondsSinceEpoch,
-      nickname: displayName ?? '',
-    );
-    final response = await apiClient.post(
-      ApiEndpoints.authRegister,
-      data: {
-        'publicKey': publicKeyHex,
-        'snowchatId': snowId,
-        if (displayName != null) 'displayName': displayName,
-        'registrationProof': proof.toWireJson(),
-      },
-    );
+    // nickname, now (the server allows ±24 h of clock difference). On an
+    // organisation's server (stage 3-2) the proof is version 2 and carries the
+    // enrolment kept on this device — none kept, no sign-up.
+    final registeredAtMs = DateTime.now().millisecondsSinceEpoch;
+    // Stage 3-5: the keys in force — the statements the server has applied first
+    // (an invite signed with a key rotated in verifies only then).
+    if (activeServerProfile.isOrganisation) {
+      try {
+        await syncOrgKeys(apiClient, secureStorage);
+      } on Object catch (e) {
+        debugPrint('[AuthService] organisation keys not refreshed: ${e.runtimeType}');
+      }
+    }
+    final pins = await OrgPins.current(secureStorage);
+    final Map<String, Object> wireProof;
+    EnrollmentRequest? enrollment;
+    final store = OrgEnrollmentStore(secureStorage);
+    if (pins == null) {
+      final proof = await identityManager.signRegistration(
+        registeredAtMs: registeredAtMs,
+        nickname: displayName ?? '',
+      );
+      wireProof = Map<String, Object>.from(proof.toWireJson());
+    } else {
+      final pending = await store.pending();
+      final accountPub = await identityManager.getPublicKey();
+      if (pending == null || accountPub == null) throw const OrgEnrollmentRequired();
+      enrollment = pending.request(pins, accountPub);
+      final proof = await identityManager.signRegistrationV2(
+        registeredAtMs: registeredAtMs,
+        nickname: displayName ?? '',
+        orgId: pins.orgId,
+        enrollKind: enrollment.kind,
+        enrollKey: enrollment.enrollKey,
+      );
+      wireProof = {
+        'v': 2,
+        ...proof.toWireJson(),
+        'orgId': base64Encode(pins.orgId),
+        'enroll': enrollment.enroll,
+      };
+    }
+    final Response<dynamic> response;
+    try {
+      response = await apiClient.post(
+        ApiEndpoints.authRegister,
+        data: {
+          'publicKey': publicKeyHex,
+          'snowchatId': snowId,
+          if (displayName != null) 'displayName': displayName,
+          'registrationProof': wireProof,
+        },
+      );
+    } on DioException catch (e) {
+      final error = e.response?.data is Map ? (e.response!.data as Map)['error'] : null;
+      if (error is Map && error['code'] == 'ENROLLMENT_REFUSED') {
+        final reason = error['reason'] is String ? error['reason'] as String : '';
+        // An enrolment the server refused for itself cannot succeed again.
+        if (reason != 'version') await store.discard();
+        throw OrgEnrollmentRefused(reason);
+      }
+      rethrow;
+    }
+    // The server took it: the invite key goes, the account proof stays.
+    if (enrollment != null) await store.finish(enrollment.proof);
 
     debugPrint('[AuthService] Registered: ${response.data}');
     return Map<String, dynamic>.from(response.data as Map);
@@ -125,6 +183,22 @@ class AuthService {
   /// 3. POST /auth/verify { snowchatId, nonce, signature, deviceInfo }
   /// 4. Decode JWT exp claim and return TokenSnapshot
   Future<TokenSnapshot> authenticate() async {
+    try {
+      final snapshot = await _authenticateOrRebind();
+      accountSuspended.value = false;
+      return snapshot;
+    } on DioException catch (e) {
+      // Stage 3-3: the organisation suspended this account — the app covers
+      // itself (AccountSuspendedGate) and keeps everything.
+      if (isAccountSuspendedResponse(e)) {
+        accountSuspended.value = true;
+        throw const AccountSuspended();
+      }
+      rethrow;
+    }
+  }
+
+  Future<TokenSnapshot> _authenticateOrRebind() async {
     try {
       return await _authenticateWithConflictRetry();
     } on DioException catch (e) {

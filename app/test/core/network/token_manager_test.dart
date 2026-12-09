@@ -6,7 +6,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-05-03
-/// @lastUpdated 2026-12-06 (SC-61: close() — no refresh, no expiredHard, no login stored, a refresh in
+/// @lastUpdated 2026-12-09 (R-08: endRefusedSession). Earlier 2026-12-09 (hardExpired: set by expiredHard, cleared by a login). Earlier 2026-12-06 (SC-61: close() — no refresh, no expiredHard, no login stored, a refresh in
 ///              flight dropped, clear() still wipes). Earlier 2026-12-01 (a refused token forces one refresh — SC-45). Earlier 2026-11-29 (A-10: RefreshFn takes the attemptId; new group — the retries of one
 ///              refresh carry the same attemptId, the next refresh a new one, always 32 hex chars)
 ///
@@ -183,6 +183,10 @@ void main() {
           events.where((e) => e.type == TokenEventType.expiredHard).toList();
       expect(hardEvents.length, 1, reason: 'expiredHard must be emitted once');
       expect(tm.snapshot, isNull, reason: 'clear() must wipe the snapshot');
+      expect(tm.hardExpired, isTrue,
+          reason: 'a listener that comes later (the app after start-up) can still tell');
+      await tm.setFromLogin(_makeSnapshot(expInSeconds: 3600, version: 1));
+      expect(tm.hardExpired, isFalse, reason: 'a login ends it');
       tm.dispose();
     }, timeout: const Timeout(Duration(seconds: 30)));
 
@@ -361,6 +365,34 @@ void main() {
       await Future<void>.delayed(Duration.zero);
       expect(refreshCount, 0);
       expect(events.where((e) => e.type == TokenEventType.expiredHard), isEmpty);
+      tm.dispose();
+    });
+
+    test('R-08: a login refused after close is logged out with its own token', () async {
+      final ended = <TokenSnapshot>[];
+      final tm = TokenManager(
+        storage: _MemoryStorage(),
+        refreshFn: (_, _) async => throw StateError('should not be called'),
+        endRefusedSession: (s) async => ended.add(s),
+      );
+      tm.close();
+      final refused = _makeSnapshot(version: 1);
+      await expectLater(tm.setFromLogin(refused), throwsA(isA<TokenManagerClosed>()));
+      await Future<void>.delayed(Duration.zero);
+      expect(ended.map((s) => s.access), [refused.access]);
+      expect(tm.snapshot, isNull);
+      tm.dispose();
+    });
+
+    test('R-08: a failing logout of a refused login does not escape', () async {
+      final tm = TokenManager(
+        storage: _MemoryStorage(),
+        refreshFn: (_, _) async => throw StateError('should not be called'),
+        endRefusedSession: (_) async => throw StateError('offline'),
+      );
+      tm.close();
+      await expectLater(tm.setFromLogin(_makeSnapshot(version: 1)), throwsA(isA<TokenManagerClosed>()));
+      await Future<void>.delayed(Duration.zero);
       tm.dispose();
     });
 

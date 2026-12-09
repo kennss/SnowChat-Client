@@ -8,7 +8,8 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-04-07
-/// @lastUpdated 2026-12-06 (a queued VoIP signal goes to injectVoipEnvelope with its row's
+/// @lastUpdated 2026-12-09 (F-14: a prekey message its base key's state cannot open leaves a placeholder unless it is a
+///              copy of one seen before). Earlier 2026-12-08 (a community join request — sealed control roster_join_request — is kept for the group actions before it is acknowledged: onJoinRequest / onJoinRequestKept; its name certificate names the requester). Earlier 2026-12-06 (a queued VoIP signal goes to injectVoipEnvelope with its row's
 ///              serverTimestamp — the missed-call row shows when the server took the call_end in, not
 ///              when this device got to it; §3.5-1 of the 1130 fixes design).
 ///              Earlier 2026-12-01 (comments translated to English; SC-38 §1.3-5: a duplicate prekey message is acknowledged and dropped — no retry, placeholder
@@ -105,6 +106,7 @@ import '../crypto/file_encryptor.dart';
 import '../crypto/identity_binding_exception.dart';
 import '../crypto/signal_session_manager.dart';
 import '../group_v2/gv2_codec.dart' show gv2IsGroupId;
+import '../group_v2/gv2_roster_link.dart' show gv2RosterLinkFromText;
 import 'delivery_receipts.dart';
 import '../network/api_client.dart';
 import '../network/api_endpoints.dart';
@@ -200,6 +202,17 @@ class MessageQueue {
   /// Group protocol v2: an invite was kept (wired by the group runtime: it
   /// drains). Null while the runtime is not up: it drains when it starts.
   void Function()? onGv2InviteKept;
+
+  /// A community join request (design 2026-12-08 §3.5): kept on disk for the
+  /// group actions with the authenticated sender as the requester and the
+  /// 1:1 message id; returns once it is stored, and only then is the message
+  /// acknowledged. Wired by providers when the queue is made.
+  Future<void> Function(String senderSnowId, Uint8List link, String messageId)?
+  onJoinRequest;
+
+  /// A join request was kept (wired by the group runtime: it handles them on
+  /// a pump). Null while the runtime is not up: it handles them when it starts.
+  void Function()? onJoinRequestKept;
 
   /// Group protocol v2: a group changed on this device (wired by the
   /// conversation list to ConversationListNotifier.syncGv2Group).
@@ -588,12 +601,26 @@ class MessageQueue {
           _enqueueAck(messageId);
         } catch (e, st) {
           // SC-38 §1.3-5: a prekey message whose base key already made a state
-          // that cannot open it — a replay, or a copy after the ratchet moved
-          // on. Dropped for good: acknowledged, no retry, no placeholder, no
-          // session reset (a replayer must not be able to drive our sessions).
+          // that cannot open it. Never retried, never a session reset (a
+          // replayer must not be able to drive our sessions); acknowledged.
+          // F-14 (R-09): a copy of a message seen before is dropped silently;
+          // a message nobody read (out of order past the skipped-key window, a
+          // state kept only as its hash) leaves the placeholder in the sender's
+          // chat — once: the service remembers it.
           if (e is SealedDecryptException && e.cause is DuplicatePreKeyMessageException) {
             _deadLetters.add(messageId);
-            debugPrint('[DIAG:Queue] $messageId duplicate prekey message — ACK, dropped');
+            final dup = e.cause as DuplicatePreKeyMessageException;
+            if (dup.alreadySeen) {
+              debugPrint('[DIAG:Queue] $messageId copy of a prekey message seen before — ACK, dropped');
+            } else {
+              debugPrint('[DIAG:Queue] $messageId prekey message its state cannot open — placeholder, ACK');
+              await _insertDecryptionFailedPlaceholder(
+                item.envelope,
+                messageId,
+                'DUPLICATE_PREKEY',
+                authedSender: e.senderSnowchatId,
+              );
+            }
             _enqueueAck(messageId);
             continue;
           }
@@ -819,6 +846,8 @@ class MessageQueue {
         await _applyDeleteChat(decrypted.senderSnowchatId);
       } else if (decrypted.metadata?['_isContactNotice'] == true) {
         await _applyContactNotice(decrypted, messageId);
+      } else if (decrypted.metadata?['_isRosterJoinRequest'] == true) {
+        await _applyJoinRequest(decrypted);
       } else if (decrypted.metadata?['_isUnknownType'] == true) {
         // A type this build does not know: consumed, nothing shown.
         debugPrint('[DIAG:SealedControl] $messageId consumed (no row)');
@@ -956,6 +985,24 @@ class MessageQueue {
       await keep(decrypted.senderSnowchatId, invite, decrypted.id);
     } catch (e) {
       debugPrint('[Queue] gv2 invite not kept: ${e.runtimeType}');
+    }
+  }
+
+  /// A community join request: kept for the group actions (onJoinRequest),
+  /// and its name certificate names the requester. A request whose link is
+  /// not even base64url is consumed and dropped.
+  Future<void> _applyJoinRequest(Message decrypted) async {
+    final cert = decrypted.peerNameCert;
+    if (cert != null) await _applyNameCert(decrypted.senderSnowchatId, cert);
+    final keep = onJoinRequest;
+    final encoded = decrypted.metadata?['link'];
+    if (keep == null || encoded is! String) return;
+    final link = gv2RosterLinkFromText(encoded);
+    if (link == null) return;
+    try {
+      await keep(decrypted.senderSnowchatId, link, decrypted.id);
+    } catch (e) {
+      debugPrint('[Queue] join request not kept: ${e.runtimeType}');
     }
   }
 

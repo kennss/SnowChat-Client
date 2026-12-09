@@ -6,7 +6,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-12-07
-/// @lastUpdated 2026-12-07
+/// @lastUpdated 2026-12-09 (F-23: an older safety number version is not verified). Earlier 2026-12-07
 ///
 /// @functions
 ///  - main(): the cases above
@@ -44,6 +44,19 @@ void main() {
 
   Future<PeerTrust> trustOf(String peer) async =>
       peerTrustOf(await db.identityVerificationDao.getByPeer(peer));
+
+  test('F-23: a verification over an older safety number version does not count', () async {
+    await db.identityVerificationDao.upsertVerification(
+      snowchatId: _carol,
+      ed25519Key: Uint8List(32),
+      safetyNumber: '0' * 60,
+      algorithmVersion: 1,
+    );
+    await db.identityVerificationDao.markVerified(_carol);
+    final row = (await db.identityVerificationDao.getByPeer(_carol))!;
+    expect(row.verified, isTrue, reason: 'the row says verified');
+    expect(await trustOf(_carol), PeerTrust.unverified, reason: 'but the shield is grey');
+  });
 
   group('the record', () {
     test('a refused key of a verified peer: the mark stays, the warning comes '

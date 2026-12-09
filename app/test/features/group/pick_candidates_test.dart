@@ -2,15 +2,15 @@
 /// @description The accounts a group picker offers: rosterCandidates() and
 ///              contactCandidates() leave out this account, blocked
 ///              accounts, the excluded ones, duplicates and what is not a
-///              snowId, mark each known by the given check, and order known
-///              first, then by name (unnamed last); a detail without a
-///              member list is an error. PickSelection: at most max picked,
+///              snowId (and, of a roster, members whose account this device
+///              did not confirm), mark each known by the given check, and
+///              order known first, then by name (unnamed last). PickSelection: at most max picked,
 ///              "select all" takes the known ones as far as they fit and
 ///              clears them when they are all taken (or the group is full).
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-11-21
-/// @lastUpdated 2026-11-21 (from roster_candidates_test.dart: contactCandidates and PickSelection)
+/// @lastUpdated 2026-12-08 (a roster is the community's members on this device — confirmed ones only). Earlier 2026-11-21 (from roster_candidates_test.dart: contactCandidates and PickSelection)
 ///
 /// @functions
 ///  - main(): the cases above
@@ -22,11 +22,9 @@ import 'package:snowchat/features/group/providers/pick_candidates.dart';
 
 String _snow(int i) => 'snow${i.toRadixString(16).padLeft(32, '0')}';
 
-Map<String, Object?> _member(String snowId, Object? name) => {
-      'userId': 'u-$snowId',
-      'role': 'MEMBER',
-      'user': {'snowchatId': snowId, 'displayName': name},
-    };
+({String snowId, String name, bool confirmed}) _member(String snowId, String name,
+        {bool confirmed = true}) =>
+    (snowId: snowId, name: name, confirmed: confirmed);
 
 PickCandidate _c(int i, {bool known = true}) =>
     PickCandidate(snowId: _snow(i), name: 'P$i', known: known);
@@ -37,22 +35,19 @@ void main() {
       'unnamed last', () async {
     final asked = <String>[];
     final out = await rosterCandidates(
-      detail: {
-        'members': [
-          _member(_snow(1), 'Zoe'),
-          _member(_snow(2), 'adam'),
-          _member(_snow(3), null),
-          _member(_snow(4), '   '),
-          _member(_snow(5), 'Bea'),
-          _member(_snow(6), 'Blocked'),
-          _member(_snow(9), 'Me'),
-          _member(_snow(2), 'adam again'),
-          _member('snowNOTHEX', 'Bad'),
-          _member('', 'Empty'),
-          {'user': null},
-          'junk',
-        ],
-      },
+      members: [
+        _member(_snow(1), 'Zoe'),
+        _member(_snow(2), 'adam'),
+        _member(_snow(3), ''),
+        _member(_snow(4), '   '),
+        _member(_snow(5), 'Bea'),
+        _member(_snow(6), 'Blocked'),
+        _member(_snow(7), 'Not confirmed', confirmed: false),
+        _member(_snow(9), 'Me'),
+        _member(_snow(2), 'adam again'),
+        _member('snowNOTHEX', 'Bad'),
+        _member('', 'Empty'),
+      ],
       mySnowId: _snow(9),
       blocked: {_snow(6)},
       isKnown: (id) async {
@@ -67,24 +62,9 @@ void main() {
       (_snow(5), 'Bea', false),
       (_snow(4), null, false),
     ]);
-    // Asked once per account, never for this account, a blocked one or a
-    // non-snowId.
+    // Asked once per account, never for this account, a blocked one, an
+    // unconfirmed member or a non-snowId.
     expect(asked, [_snow(1), _snow(2), _snow(3), _snow(4), _snow(5)]);
-  });
-
-  test('roster: an answer without a member list is an error', () async {
-    for (final detail in [null, 'x', <String, Object?>{}, {'members': 'x'}]) {
-      await expectLater(
-        () => rosterCandidates(
-          detail: detail,
-          mySnowId: null,
-          blocked: const {},
-          isKnown: (_) async => true,
-        ),
-        throwsFormatException,
-        reason: '$detail',
-      );
-    }
   });
 
   test('contacts: without blocked, excluded and this account; known first',

@@ -1,6 +1,6 @@
 /// @file        my_qr_screen.dart
 /// @description "My code" first-contact hub. Shows my SnowChat first-contact link
-///              as a QR (encodes https://snowchat.calidalab.ai/u/<id> — the
+///              as a QR (encodes https://<link host>/u/<id> — the link host of the server profile; the
 ///              permanent Universal-Link form our in-app scanner + deeplink
 ///              handler already parse), with Copy / Share, plus a "Scan a code"
 ///              action that reads a friend's QR and opens the add-friend confirm
@@ -17,7 +17,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-03-29
-/// @lastUpdated 2026-11-10 (B-2: the link/QR carries the account public
+/// @lastUpdated 2026-12-09 (the https link host comes from the server profile — stage 3-1). Earlier 2026-12-08 (a scanned community request link opens its join screen; the scanner is QrScanScreen, shared with the Communities tab). Earlier 2026-11-10 (B-2: the link/QR carries the account public
 ///              key as ?k=<64 hex> so a first contact made through it is
 ///              pinned + latched (no unbound downgrade). Earlier 2026-08-05 (Part C: QR/link now carries the /u/<id> first-contact
 ///              deeplink + in-app scan-to-add; scrollable body with full-width
@@ -30,7 +30,7 @@
 ///  - MyQrScreen.extractAccountKeyHex(): parse the inviter account key (?k=) (B-2)
 ///  - _shareLink()/_copyLink(): share/copy the first-contact link
 ///  - _scanCode(): open the scanner, route the scanned id to /add-friend
-///  - _UserQrScanScreen: mobile_scanner camera sheet returning the raw QR string
+///  - QrScanScreen: mobile_scanner camera sheet returning the raw QR string
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -39,7 +39,8 @@ import 'package:go_router/go_router.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 import 'package:share_plus/share_plus.dart';
-import '../../../app/deeplink_handler.dart' show addFriendDeeplinkPath;
+import '../../../app/deeplink_handler.dart' show addFriendDeeplinkPath, joinPathFor;
+import '../../../core/config/server_profile.dart';
 import '../../../core/crypto/identity_binding.dart';
 import '../../../core/crypto/key_derivation.dart';
 import '../../../shared/constants/colors.dart';
@@ -61,7 +62,7 @@ class MyQrScreen extends ConsumerWidget {
   /// B-2: [accountKeyHex] (my ACCOUNT public key, 64 lowercase hex) is
   /// appended as `?k=` so the scanner can pin it; older apps ignore it.
   static String firstContactLink(String snowId, {String? accountKeyHex}) {
-    final base = 'https://snowchat.calidalab.ai/u/$snowId';
+    final base = 'https://${activeServerProfile.linkHost}/u/$snowId';
     return (accountKeyHex == null || accountKeyHex.isEmpty)
         ? base
         : '$base?k=$accountKeyHex';
@@ -78,7 +79,7 @@ class MyQrScreen extends ConsumerWidget {
   /// form, the custom-scheme form, and a bare id — returns null if none matches.
   static String? extractUserId(String raw) {
     final s = raw.trim();
-    const httpsPrefix = 'https://snowchat.calidalab.ai/u/';
+    final httpsPrefix = 'https://${activeServerProfile.linkHost}/u/';
     const customPrefix = 'snowchat://user/';
     String? candidate;
     if (s.startsWith(httpsPrefix)) {
@@ -238,9 +239,15 @@ class MyQrScreen extends ConsumerWidget {
   /// Open the camera, and route a valid scanned id to the add-friend confirm.
   Future<void> _scanCode(BuildContext context) async {
     final raw = await Navigator.of(context).push<String>(
-      MaterialPageRoute(builder: (_) => const _UserQrScanScreen()),
+      MaterialPageRoute(builder: (_) => const QrScanScreen()),
     );
     if (raw == null || !context.mounted) return;
+    // A community request link scanned here opens its join screen.
+    final join = joinPathFor(raw);
+    if (join != null) {
+      context.push(join);
+      return;
+    }
     final id = extractUserId(raw);
     if (id == null) {
       SnowToast.show(
@@ -265,16 +272,18 @@ final _myAccountKeyHexProvider = FutureProvider<String?>((ref) async {
   return bytesToHexLower(key);
 });
 
-/// Full-screen camera that returns the first scanned QR string to the caller
+/// Full-screen camera that pops the first QR string it reads ([title] on top). Also used to scan a
+/// community's request link (CommunityListScreen). Returns it to the caller
 /// (the caller extracts/validates the id, keeping that logic in one place).
-class _UserQrScanScreen extends StatefulWidget {
-  const _UserQrScanScreen();
+class QrScanScreen extends StatefulWidget {
+  final String title;
+  const QrScanScreen({super.key, this.title = 'Scan Contact QR'});
 
   @override
-  State<_UserQrScanScreen> createState() => _UserQrScanScreenState();
+  State<QrScanScreen> createState() => _QrScanScreenState();
 }
 
-class _UserQrScanScreenState extends State<_UserQrScanScreen> {
+class _QrScanScreenState extends State<QrScanScreen> {
   final MobileScannerController _controller = MobileScannerController(
     detectionSpeed: DetectionSpeed.normal,
     formats: const [BarcodeFormat.qrCode],
@@ -305,7 +314,7 @@ class _UserQrScanScreenState extends State<_UserQrScanScreen> {
       appBar: AppBar(
         backgroundColor: Colors.black,
         elevation: 0,
-        title: const Text('Scan Contact QR',
+        title: Text(widget.title,
             style: TextStyle(color: Colors.white, fontWeight: FontWeight.w600)),
         leading: IconButton(
           icon: const Icon(Icons.close, color: Colors.white),

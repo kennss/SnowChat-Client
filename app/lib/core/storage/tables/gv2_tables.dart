@@ -21,7 +21,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-11-13
-/// @lastUpdated 2026-11-21 (gv2_heads.stored_at_ms, gv2_groups.my_key_at_ms; P5.6: gv2_backup_state.write_due_at_ms — the delayed backup write). Earlier 2026-11-21 (Gv2InboxKind.invite — an invite kept before its 1:1 message is acknowledged). Earlier 2026-11-20 (schema v13: Gv2Groups.changeSentAtMs)
+/// @lastUpdated 2026-12-09 (schema v23: gv2_listings, gv2_hidden_listings and gv2_links.listing — public listings, design 2026-12-08 §3.10). Earlier 2026-12-09 (gv2_groups.moved_by_snow_id — the member that started the group over — and moving_to — the group this account started it over into, §6.6). Earlier 2026-12-08 (schema v21: gv2_links, gv2_join_requests, gv2_removed_accounts — request links and join requests, §3.5; gv2_groups.head_entry and endorsements_response / endorsements_revision — what a change notice carries, §3.11; gv2_groups.valid_title_payload — the last valid title a rename merges into; gv2_members.join_name). Earlier 2026-11-21 (gv2_heads.stored_at_ms, gv2_groups.my_key_at_ms; P5.6: gv2_backup_state.write_due_at_ms — the delayed backup write). Earlier 2026-11-21 (Gv2InboxKind.invite — an invite kept before its 1:1 message is acknowledged). Earlier 2026-11-20 (schema v13: Gv2Groups.changeSentAtMs)
 ///
 /// @functions
 ///  - Gv2Groups: one row per group (data class Gv2GroupRow)
@@ -214,6 +214,98 @@ enum Gv2OutboxKind {
   invite,
 }
 
+/// Where a join request (design 2026-12-08-enterprise-admin-hidden-communities
+/// §3.5) is on this admin's device.
+enum Gv2JoinRequestState {
+  /// Kept as it came; not looked at yet (Gv2GroupActions.handleJoinRequests).
+  received,
+
+  /// Checked and waiting for an admin of this device to approve or decline.
+  waitingApproval,
+
+  /// The requester was invited from this device; the row stays while the
+  /// invite waits, and the invite is taken back after a week unanswered.
+  invited,
+}
+
+/// A request link of a community this device knows of: one it made (with
+/// the encoded link, to share again), or one a request named — for the
+/// automatic invites counted against it and for a revocation remembered
+/// until the link would have expired anyway (§3.2, §3.5). Schema v21.
+@DataClassName('Gv2LinkRow')
+class Gv2Links extends Table {
+  TextColumn get groupId => text().withLength(min: 64, max: 64)();
+
+  /// 12-byte link id.
+  BlobColumn get linkId => blob()();
+
+  /// The whole link (appendix A.4) when this device made it; null otherwise.
+  BlobColumn get link => blob().nullable()();
+
+  /// Whether a request through it is invited at once (else approved first).
+  BoolColumn get automatic => boolean().withDefault(const Constant(false))();
+
+  IntColumn get expiresAtMs => integer()();
+
+  /// When this device made it; null for another admin's link.
+  IntColumn get createdAtMs => integer().nullable()();
+
+  /// Invites this device made at once through it (gv2LinkAutoInviteCap).
+  IntColumn get autoInvites => integer().withDefault(const Constant(0))();
+
+  /// Revoked: remembered until [expiresAtMs], also once the title's list of
+  /// revoked links has no room for it any more.
+  BoolColumn get revoked => boolean().withDefault(const Constant(false))();
+
+  /// Made for this device's public listing of the community (§3.10, schema v23): withdrawing the listing turns it
+  /// off.
+  BoolColumn get listing => boolean().withDefault(const Constant(false))();
+
+  @override
+  Set<Column> get primaryKey => {groupId, linkId};
+}
+
+/// A join request that came to this admin's device over the sealed 1:1 path
+/// (roster_join_request, appendix A.9). Stored before its message is
+/// acknowledged. Schema v21.
+@DataClassName('Gv2JoinRequestRow')
+class Gv2JoinRequests extends Table {
+  IntColumn get id => integer().autoIncrement()();
+
+  /// The 1:1 message it came in: a request delivered twice is kept once.
+  TextColumn get serverRowId => text().unique()();
+
+  /// The requester — the authenticated sender of the sealed message.
+  TextColumn get requester => text().withLength(min: 36, max: 36)();
+
+  /// The link it named, as sent.
+  BlobColumn get link => blob()();
+
+  IntColumn get receivedAtMs => integer()();
+
+  TextColumn get state => textEnum<Gv2JoinRequestState>()();
+
+  /// The community the link opened for, once checked.
+  TextColumn get groupId => text().withLength(min: 64, max: 64).nullable()();
+
+  BlobColumn get linkId => blob().nullable()();
+
+  /// When the requester was invited from this device.
+  IntColumn get invitedAtMs => integer().nullable()();
+}
+
+/// An account this device saw taken out of a group by a REMOVE (not a
+/// leave): a request link of that group does not invite it at once again —
+/// it waits for an admin (design §3.5). Schema v21.
+@DataClassName('Gv2RemovedAccountRow')
+class Gv2RemovedAccounts extends Table {
+  TextColumn get groupId => text().withLength(min: 64, max: 64)();
+  TextColumn get snowId => text().withLength(min: 36, max: 36)();
+
+  @override
+  Set<Column> get primaryKey => {groupId, snowId};
+}
+
 @DataClassName('Gv2GroupRow')
 class Gv2Groups extends Table {
   /// Lowercase hex of the 32-byte group id; also the conversation id.
@@ -253,6 +345,13 @@ class Gv2Groups extends Table {
   /// fetched yet.
   BlobColumn get headSig => blob().nullable()();
 
+  /// The encoded entry that made [revision], when this device has it (its own
+  /// change, or a log page / change notice it followed); null after a jump
+  /// by snapshot. A change notice of this device carries it with [headSig]
+  /// (design 2026-12-08-enterprise-admin-hidden-communities §3.11; schema
+  /// v21). Read only when it decodes to [revision].
+  BlobColumn get headEntry => blob().nullable()();
+
   /// False while the member and pending rows do not yet hold the state that
   /// [stateHash] commits to (a fresh invite, a restore, or a repair).
   BoolColumn get stateLoaded => boolean()();
@@ -266,8 +365,21 @@ class Gv2Groups extends Table {
   /// until the state is loaded.
   BlobColumn get titlePayload => blob()();
 
-  /// Group name decoded from [titlePayload]; null when it does not open.
+  /// The server's endorsement response as received for the members at
+  /// [endorsementsRevision] — carried in this device's change notices so the
+  /// other members need not ask the server (schema v21). The endorsements
+  /// themselves are in Gv2Endorsements.
+  BlobColumn get endorsementsResponse => blob().nullable()();
+  IntColumn get endorsementsRevision => integer().nullable()();
+
+  /// Group name of the last VALID title this device accepted (design 2026-12-08-enterprise-admin-hidden-
+  /// communities §3.2): kept when a later title does not open or names another group kind. Null until a
+  /// valid title was seen.
   TextColumn get title => text().nullable()();
+
+  /// The sealed title payload [title] was read from — the "valid title" a rename merges into (schema v21).
+  /// Null until a valid title was seen.
+  BlobColumn get validTitlePayload => blob().nullable()();
 
   // --- This account in the group. ---
 
@@ -276,6 +388,19 @@ class Gv2Groups extends Table {
 
   /// snowId of whoever sent the 1:1 invite.
   TextColumn get invitedBySnowId => text().nullable()();
+
+  /// The confirmed member whose "moved" notice this device took last (design
+  /// 2026-12-08 §6.6, appendix A.9): that member started the group over —
+  /// nothing is written here any more, and a waiting invite of the same
+  /// sender and kind is the group it moved to. Null otherwise. Never cleared:
+  /// the way out is leaving.
+  TextColumn get movedBySnowId => text().nullable()();
+
+  /// This account started the group over into the group with this id
+  /// (design 2026-12-08 §6.6): once the server has that group, its picture
+  /// is copied and the moved notice goes into this group
+  /// (Gv2GroupActions.finishStartOvers); then this is cleared. Null otherwise.
+  TextColumn get movingTo => text().nullable()();
 
   /// Revision at which this device's current Sender Key was made; null when
   /// it has none. A removal after this revision forces a new key before the
@@ -357,6 +482,10 @@ class Gv2Members extends Table {
 
   TextColumn get reach =>
       textEnum<Gv2Reach>().withDefault(Constant(Gv2Reach.ok.name))();
+
+  /// The member's name when it joined, from the name certificate in its member payload
+  /// (gv2JoinNameOf — server-signed for that account); set only when confirmed (schema v21).
+  TextColumn get joinName => text().nullable()();
 
   /// Nickname looked up from the server (display only, never identity).
   TextColumn get nickname => text().nullable()();
@@ -693,4 +822,64 @@ class Gv2BackupStates extends Table {
 
   @override
   Set<Column> get primaryKey => {slot};
+}
+
+/// Where this device's public listing of a community stands (design 2026-12-08 §3.10, 2-4d).
+enum Gv2ListingState {
+  /// Listed, or being listed: [Gv2Listings.record] is a publish, sent again until the server takes it.
+  listed,
+
+  /// Being withdrawn: [Gv2Listings.record] is a withdrawal, sent again until the server takes it; the row goes then.
+  withdrawing,
+
+  /// The server's operator took the listing key down (403 listing_blocked): nothing more is sent.
+  blocked,
+}
+
+/// This device's public listing of a community (design 2026-12-08 §3.10, 2-4d): what it published — kept to renew
+/// the listing before its link expires, to publish it again when the title changes, and to withdraw it. Local only;
+/// a reinstall takes the listing over from the server (Gv2GroupListings.refreshListing). Schema v23.
+@DataClassName('Gv2ListingRow')
+class Gv2Listings extends Table {
+  TextColumn get groupId => text().withLength(min: 64, max: 64)();
+
+  TextColumn get state => textEnum<Gv2ListingState>()();
+
+  /// The version of [record] (u64 below 2^63): every new record is greater.
+  IntColumn get version => integer()();
+
+  /// Whether the listing's links invite at once (else an admin approves).
+  BoolColumn get automatic => boolean()();
+
+  /// The link the listing carries: its id, expiry and link epoch (a link of another epoch admits no one).
+  BlobColumn get linkId => blob().nullable()();
+  IntColumn get linkExpiresAtMs => integer().withDefault(const Constant(0))();
+  IntColumn get linkEpoch => integer().withDefault(const Constant(0))();
+
+  /// What the listing says, as published (the valid title's name, description and category at the time).
+  TextColumn get name => text().withDefault(const Constant(''))();
+  TextColumn get description => text().withDefault(const Constant(''))();
+  IntColumn get category => integer().withDefault(const Constant(0))();
+
+  /// The signed record last made (appendix A.12) — sent again until [confirmedAtMs] is set.
+  BlobColumn get record => blob()();
+
+  /// When the server took [record]; null while it has not.
+  IntColumn get confirmedAtMs => integer().nullable()();
+
+  @override
+  Set<Column> get primaryKey => {groupId};
+}
+
+/// Public listings this user hid on this device (design 2026-12-08 §3.10, 2-4d): left out of every search.
+/// Schema v23.
+@DataClassName('Gv2HiddenListingRow')
+class Gv2HiddenListings extends Table {
+  /// 32-byte listing key.
+  BlobColumn get listingPub => blob()();
+
+  IntColumn get hiddenAtMs => integer()();
+
+  @override
+  Set<Column> get primaryKey => {listingPub};
 }

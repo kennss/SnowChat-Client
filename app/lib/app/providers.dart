@@ -3,7 +3,10 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-03-29
-/// @lastUpdated 2026-12-07 (nameCertServiceProvider: a peer's changed name writes a rename line in its 1:1 room
+/// @lastUpdated 2026-12-09 (the call notifier marks callers the organisation has not confirmed — §6.4; TokenManager ends a
+///              session refused after close() — R-08). Earlier 2026-12-09 (start-up of an organisation build syncs the organisation's key state — stage 3-5; a
+///              suspended account starts as offline under the suspension screen — stage 3-3).
+///              Earlier 2026-12-09 (B-1: sealedSenderServiceProvider is derived — present while an account is signed in and this build pins the server's keys; nothing writes it. sealedSenderAutoInitProvider is gone: it wrote that provider while it was being built (a Riverpod debug assert since the keys were pinned, 7a882d0); start-up no longer awaits it; the idle call notifier no longer invalidates it. Design 2026-12-09-sealed-sender-provider-design). Earlier 2026-12-08 (community join requests are kept by the queue and handled by the runtime — onJoinRequest / onJoinRequestKept; communityAvatarBytesProvider is gone — a community's picture is its group avatar; gv2RuntimeProvider: the name certificate for the member payload and the keys join names are read with). Earlier 2026-12-07 (nameCertServiceProvider: a peer's changed name writes a rename line in its 1:1 room
 ///              — not for a blocked account, not where there is no room; this account's own certificate
 ///              sets the name this device shows for itself (the server's, as others see it); a changed
 ///              alias makes the contact backup due soon — design 2026-12-07-nickname-rename-notice-alias).
@@ -151,6 +154,10 @@ import '../core/network/gv2_backup_client.dart';
 import '../core/network/link_preview_service.dart';
 import '../core/network/socket_manager.dart';
 import '../core/network/auth_service.dart';
+import '../core/network/account_suspension.dart';
+import '../core/org/org_keys_sync.dart';
+import '../core/org/org_proof_service.dart';
+import '../core/config/server_profile.dart';
 import '../core/network/token_manager.dart';
 import '../core/storage/database.dart';
 import '../core/storage/daos/message_dao.dart';
@@ -319,8 +326,8 @@ final appStartupProvider = FutureProvider<AppStartupOutcome>((ref) async {
   // on the existing-identity branch (line moved here), so a fresh install
   // returned with the bridge inert → tokenManager.setFromLogin() during
   // onboarding updated tokenSnapshotProvider but the bridge never propagated
-  // to authTokenProvider → sealedSenderAutoInitProvider's
-  // `ref.watch(authTokenProvider)` stayed null → SealedSenderService never
+  // to authTokenProvider → the sealed sender service (then made by an
+  // auto-init provider watching authTokenProvider; now derived from it) never
   // activated → callSignalingProvider null → callServiceProvider null →
   // callProvider became `_IdleCallNotifier` → `_UnavailableCallService`
   // throws on startCall: "VoIP not initialized — SealedSender service
@@ -373,6 +380,10 @@ final appStartupProvider = FutureProvider<AppStartupOutcome>((ref) async {
       final snap = await authService.authenticate();
       await tokenManager.setFromLogin(snap);
       debugPrint('[AppStartup] Auth restored');
+    } on AccountSuspended {
+      // Stage 3-3: AccountSuspendedGate covers the app; the app state is set
+      // as for an offline start, so a resumed account opens where it stopped.
+      debugPrint('[AppStartup] Account suspended — the suspension screen covers the app');
     } catch (e) {
       debugPrint('[AppStartup] Auth restore failed: $e');
       final statusCode = e is DioException ? e.response?.statusCode : null;
@@ -435,25 +446,37 @@ final appStartupProvider = FutureProvider<AppStartupOutcome>((ref) async {
     // path triggers on cold-boot with a restored session (mirrors sealedSender below).
     ref.read(pushTokenAutoSyncProvider);
 
-    // Step 5 — SealedSender is handled by a separate auto-init provider
-    // (sealedSenderAutoInitProvider) that watches authTokenProvider changes. Calling
-    // it once here as fallthrough triggers it immediately on the existing-session
-    // startup path too.
-    ref.read(sealedSenderAutoInitProvider);
+    // Step 5 — Sealed Sender needs nothing here: sealedSenderServiceProvider
+    // is derived from authTokenProvider (hydrated above) and made where it is
+    // first read.
+
+    // Stage 3-5 — an organisation build: the organisation's key statements,
+    // and a carry-over proof if this account's proof was signed by a key the
+    // organisation revoked. In the background; a failure waits for the next
+    // start.
+    if (activeServerProfile.isOrganisation) {
+      unawaited(() async {
+        try {
+          final replaced = await syncOrgKeys(ref.read(apiClientProvider), secureStorage,
+              accountPub: await identityManager.getPublicKey());
+          // Statuses are judged again with the keys in force (§6.4).
+          ref.read(orgProofServiceProvider).keysChanged();
+          // A carry-over proof replaced this account's own: every peer gets it
+          // again with the name certificate (which is announced anew).
+          if (replaced) ref.read(nameCertServiceProvider).invalidateOwn();
+        } on Object catch (e) {
+          debugPrint('[AppStartup] organisation keys not refreshed: ${e.runtimeType}');
+        }
+      }());
+    }
   }
 
   // Step 6 (SC-37 / §1.2-6): make the call notifier here, at the end of
   // startup, not in SnowChatApp.build — a rebuild needs a frame, and behind
   // the keyguard none comes, so the cold decline recovery
   // (_consumePendingVoipDecline in the CallNotifier constructor) never ran.
-  // Reading the sealed sender init first runs it with the token hydrated
-  // above, so the notifier made here is the real one when an account is
-  // signed in (it reads the sealed sender service).
-  try {
-    await ref.read(sealedSenderAutoInitProvider.future);
-  } catch (e) {
-    debugPrint('[AppStartup] sealed sender init failed: ${e.runtimeType}');
-  }
+  // The sealed sender service is derived from the token hydrated above, so
+  // the notifier made here is the real one when an account is signed in.
   ref.read(callProvider);
 
   return AppStartupOutcome.ready;
@@ -552,6 +575,16 @@ final tokenManagerProvider = Provider<TokenManager>((ref) {
   late final TokenManager mgr;
   mgr = TokenManager(
     storage: ref.read(secureStorageProvider),
+    // R-08: a login that lands after the app reset closed the manager is
+    // logged out with its own token (short, best effort — the reset goes on).
+    endRefusedSession: (refused) async {
+      await refreshDio
+          .post<dynamic>(
+            ApiEndpoints.authLogout,
+            options: Options(headers: {'Authorization': 'Bearer ${refused.access}'}),
+          )
+          .timeout(const Duration(seconds: 3));
+    },
     refreshFn: (refresh, attemptId) async {
       // 2026-05-07 — failure classification lives here so token_manager.dart
       // stays HTTP-library-agnostic. Transient (network unreachable / 5xx /
@@ -635,7 +668,7 @@ final tokenSnapshotProvider = StateProvider<TokenSnapshot?>((ref) => null);
 // --- Auth token (legacy compat alias) ---
 //
 // Phase 11: kept as a writable StateProvider<String?> so legacy watchers
-// (sealedSenderAutoInitProvider, pushTokenAutoSyncProvider, socketManager
+// (sealedSenderServiceProvider, pushTokenAutoSyncProvider, socketManager
 // listener, conversation_list_provider, contact_provider) keep functioning
 // without a sweeping rename. The init function seeds from tokenSnapshotProvider
 // and the bridge listener (set up in authTokenSyncProvider below) keeps the
@@ -858,42 +891,33 @@ final fileServiceProvider = Provider<FileService>((ref) {
 });
 
 // --- Phase 10.1: Sealed Sender Service ---
-// Null until sealedSenderAutoInitProvider populates it (after auth completes).
-// While null, 1:1 sends wait (no non-sealed fallback, A-4) and calls are unavailable.
-final sealedSenderServiceProvider = StateProvider<SealedSenderService?>((ref) {
-  return null;
-});
-
-// Activates SealedSender once an account is signed in (authToken set) and
-// clears it on logout. The server's verify keys are the ones pinned in this
-// build (sealed_trusted_keys.dart, SC-06 of the 2026-11-10 report) — no
+// Present while an account is signed in and this build pins the server's
+// verify keys (sealed_trusted_keys.dart, SC-06 of the 2026-11-10 report — no
 // /auth/server-key fetch: a key the server hands out at run time is never
-// trusted, and an app started offline has Sealed Sender at once (calls and
-// group protocol v2 stand on it). callSignalingProvider / callServiceProvider
-// / callProvider rebuild when the service appears, swapping
-// _IdleCallNotifier for the real CallNotifier — no app restart needed.
+// trusted, and an app started offline has Sealed Sender at once). Derived from
+// those two facts — nothing writes it (B-1, 2026-12-09: the auto-init provider
+// that wrote it did so while it was being built). While null, 1:1 sends wait
+// (no non-sealed fallback, A-4), calls are unavailable and group protocol v2
+// does not run. callSignalingProvider / callServiceProvider / callProvider and
+// gv2RuntimeProvider watch it: they rebuild when an account signs in or out —
+// swapping _IdleCallNotifier for the real CallNotifier without a restart.
 //
-// Must be watched somewhere to stay alive — both appStartupProvider and
-// app.dart ref.read/watch it.
-final sealedSenderAutoInitProvider = FutureProvider<void>((ref) async {
-  final token = ref.watch(authTokenProvider);
-  if (token == null) {
-    // Reset on logout
-    ref.read(sealedSenderServiceProvider.notifier).state = null;
-    return;
-  }
-  if (ref.read(sealedSenderServiceProvider) != null) return; // already active
+// Only signing in or out changes it, not a refreshed token
+// (authTokenProvider.select): the service — and everything built on it — keeps
+// its instance across token refreshes.
+final sealedSenderServiceProvider = Provider<SealedSenderService?>((ref) {
+  final signedIn = ref.watch(authTokenProvider.select((t) => t != null));
+  if (!signedIn) return null;
   final keys = sealedTrustedServerKeys;
   if (keys == null || keys.isEmpty) {
     // A build for an environment it pins no key for (the release scripts
     // refuse to build one — tool/require_server_keys.dart).
     debugPrint('[SealedSender] no server key pinned for this environment — '
         'Sealed Sender stays off');
-    return;
+    return null;
   }
-  ref.read(sealedSenderServiceProvider.notifier).state =
-      SealedSenderService(trustedServerKeys: keys);
   debugPrint('[SealedSender] activated (pinned server keys)');
+  return SealedSenderService(trustedServerKeys: keys);
 });
 
 // --- Phase 10.1: Sender Certificate Manager ---
@@ -902,21 +926,6 @@ final senderCertificateManagerProvider = Provider<SenderCertificateManager?>((re
     final apiClient = ref.read(apiClientProvider);
     return SenderCertificateManager(apiClient: apiClient);
   } catch (_) {
-    return null;
-  }
-});
-
-// --- Community avatars ---
-/// The image of a community's avatar (its uploaded file [fileId]), fetched
-/// once with the account's login — POST /files/fetch, the file id in the
-/// body, never in a URL — and kept for the run. Null when it cannot be
-/// fetched (the avatar shows initials).
-final communityAvatarBytesProvider =
-    FutureProvider.family<Uint8List?, String>((ref, fileId) async {
-  try {
-    return await ref.read(fileServiceProvider).downloadEncryptedFile(fileId);
-  } catch (e) {
-    debugPrint('[Avatar] community avatar not fetched: ${e.runtimeType}');
     return null;
   }
 });
@@ -1127,6 +1136,21 @@ String shortSnowId(String snowId) => snowId.length > 12
     ? '${snowId.substring(0, 8)}…${snowId.substring(snowId.length - 4)}'
     : snowId;
 
+// --- Organisation account proofs (design 2026-12-08 §6.4, stage 4) ---
+/// This account's proof to attach, the proofs other accounts sent, and their
+/// status with the organisation keys in force. Inert on a public build.
+final orgProofServiceProvider = Provider<OrgProofService>((ref) {
+  final service = OrgProofService(
+    db: ref.read(snowDatabaseProvider),
+    storage: ref.read(secureStorageProvider),
+    // The account key identity binding confirmed for a 1:1 peer.
+    confirmedAccountKey: (snowId) async =>
+        (await ref.read(verifiedIdentityStoreProvider).get(snowId))?.accountPublicKey,
+  );
+  ref.onDispose(service.dispose);
+  return service;
+});
+
 // --- Encrypted Message Handler ---
 final encryptedMessageHandlerProvider =
     Provider<EncryptedMessageHandler>((ref) {
@@ -1141,6 +1165,13 @@ final encryptedMessageHandlerProvider =
     // message from this account carries the name certificate again.
     onNewInboundSession: (peer) =>
         ref.read(nameCertServiceProvider).forgetAnnounced(peer),
+    // Stage 4 (§6.4): this account's organisation proof goes with its name
+    // certificate and its invites; a peer's is checked and kept.
+    ownOrgProof: () => ref.read(orgProofServiceProvider).ownProofB64(),
+    onPeerOrgProof: (peer, proof) =>
+        ref.read(orgProofServiceProvider).receive(peer, proof),
+    // ORG_UNPROVEN_POLICY block: what an unconfirmed account sends is dropped.
+    refuseUnconfirmed: (peer) => ref.read(orgProofServiceProvider).refuses(peer),
   );
   // B-2: instantiating the handler subscribes it to identity store events.
   ref.read(identityChangeHandlerProvider);
@@ -1149,9 +1180,9 @@ final encryptedMessageHandlerProvider =
   ref.read(signalSessionManagerProvider).sessionResetNotifier =
       handler.sendSealedSessionReset;
 
-  // Sealed Sender lazy-wire — sealedSenderServiceProvider is a
-  // StateProvider that flips from null to an activated service once an
-  // account is signed in (sealedSenderAutoInitProvider). The handler was built with
+  // Sealed Sender lazy-wire — sealedSenderServiceProvider flips from null
+  // to an activated service once an account is signed in (it is derived
+  // from authTokenProvider). The handler was built with
   // the still-null snapshot (read above), so without this listener
   // _sealedSenderService stayed null forever and isSealedSenderAvailable
   // returned false — observed 2026-05-13 +287: chat_provider's sealed
@@ -1211,6 +1242,17 @@ final messageQueueProvider = Provider<MessageQueue>((ref) {
       nowMs: DateTime.now().millisecondsSinceEpoch,
     );
     if (stored) queue.onGv2InviteKept?.call();
+  };
+  // Community join requests (design 2026-12-08 §3.5) likewise: kept before
+  // the message is acknowledged, handled by the group runtime on a pump.
+  queue.onJoinRequest = (sender, link, messageId) async {
+    final stored = await database.gv2LinkStore.storeRequest(
+      serverRowId: messageId,
+      requester: sender,
+      link: link,
+      nowMs: DateTime.now().millisecondsSinceEpoch,
+    );
+    if (stored) queue.onJoinRequestKept?.call();
   };
   // Contact notices go to the contact store (before the ack); a message's
   // name certificate names its sender (before it is stored and notified).
@@ -1325,6 +1367,7 @@ final gv2RuntimeProvider = Provider<Gv2Runtime?>((ref) {
   final e2ee = ref.read(encryptedMessageHandlerProvider);
 
   final sink = Gv2AppMessageSink(
+    mySnowId: snowId,
     groups: db.gv2Store,
     messages: ref.read(messageDaoProvider),
     conversations: ref.read(conversationDaoProvider),
@@ -1351,6 +1394,9 @@ final gv2RuntimeProvider = Provider<Gv2Runtime?>((ref) {
     // The Chats list follows a group that changed on this device (created,
     // joined, renamed, left); the open chat shows new rows by itself.
     onGroupChanged: (groupId, _) => queue.gv2GroupChanged(groupId),
+    // System lines name an account as the screens do (I-8): the name this
+    // user knows it by first.
+    knownName: ref.read(nameCertServiceProvider).nameOf,
   );
   final runtime = Gv2Runtime(
     db: db,
@@ -1366,6 +1412,7 @@ final gv2RuntimeProvider = Provider<Gv2Runtime?>((ref) {
     ),
     myDeviceId: sessions.getDeviceId,
     memberKey: identity.deriveGroupMemberKey,
+    listingKey: identity.deriveListingKey,
     memberCert: (groupId, issuedAtMs) => identity.signGroupMemberCert(
       groupId: groupId,
       issuedAtMs: issuedAtMs,
@@ -1398,6 +1445,21 @@ final gv2RuntimeProvider = Provider<Gv2Runtime?>((ref) {
     backupApi: Gv2BackupClient(api),
     backupKey: identity.deriveGroupBackupKey,
     trustedKeys: trustedKeys,
+    // The name certificate in this account's member payload, and the keys
+    // the other members' join names are read with (design
+    // 2026-12-08-enterprise-admin-hidden-communities §3.3).
+    nameCertificate: () async =>
+        (await ref.read(nameCertServiceProvider).ownCertificate())?.bytes,
+    nameCertKeys: sealedTrustedServerKeys ?? const [],
+    // Stage 4 (§6.4): this account's organisation proof in its member payload;
+    // a confirmed member's, checked for its confirmed key.
+    orgProof: () async {
+      final b64 = await ref.read(orgProofServiceProvider).ownProofB64();
+      return b64 == null ? null : base64Decode(b64);
+    },
+    memberOrgProof: (snowId, accountPub, proof) => ref
+        .read(orgProofServiceProvider)
+        .receive(snowId, base64Encode(proof), accountPub: accountPub),
     // X1: an invite from an account this user blocked is dropped.
     isBlocked: ref.read(blockListProvider).isBlocked,
   );
@@ -1405,6 +1467,8 @@ final gv2RuntimeProvider = Provider<Gv2Runtime?>((ref) {
   queue.onGv2Rows = runtime.receive;
   // An invite the 1:1 queue kept (an inbox row) is taken in on a drain.
   queue.onGv2InviteKept = () => unawaited(runtime.pump());
+  // A join request the 1:1 queue kept is handled on a pump.
+  queue.onJoinRequestKept = () => unawaited(runtime.pump());
   final rows = socket.onGv2Row.listen(
     (row) => unawaited(runtime.receive([row])),
   );
@@ -1592,6 +1656,10 @@ final callSignalingProvider = Provider<CallSignaling?>((ref) {
     // currentSnowIdProvider as a closure — a sync read, so BG isolate
     // safe.
     mySnowchatIdResolver: () => ref.read(currentSnowIdProvider),
+    // Stage 4 (§6.4): the organisation proof a call_invite carries.
+    onPeerOrgProof: (peer, proof) =>
+        ref.read(orgProofServiceProvider).receive(peer, proof),
+    refuseUnconfirmed: (peer) => ref.read(orgProofServiceProvider).refuses(peer),
     // X1: a blocked account's call signals go nowhere.
     isBlocked: ref.read(blockListProvider).isBlocked,
   );
@@ -1607,6 +1675,8 @@ final callServiceProvider = Provider<CallService?>((ref) {
   final service = CallService(
     signaling: signaling,
     turnManager: ref.read(turnCredentialManagerProvider),
+    // Stage 4 (§6.4): a call_invite carries this account's organisation proof.
+    ownOrgProof: () => ref.read(orgProofServiceProvider).ownProofB64(),
     // v204 (2026-05-03): inject CallKitManager so outbound startCall on iOS
     // can drive CXStartCallAction → didActivate (Apple-recommended pattern).
     // Pre-v204 outbound bypassed CallKit, leaving AURemoteIO without
@@ -1674,6 +1744,13 @@ final callProvider = StateNotifierProvider<CallNotifier, CallState>((ref) {
     // it cannot be read — a system call UI stays "SnowChat Call" then.
     showCallerNameOnSystemUi: () =>
         ref.read(settingsProvider.notifier).callShowCallerNameForCall(),
+    // Stage 4 (§6.4): "⚠ Unconfirmed" on the system call line under
+    // ORG_UNPROVEN_POLICY warn (under block such a call never rings).
+    orgUnconfirmed: (snowId) async {
+      final proofs = ref.read(orgProofServiceProvider);
+      return proofs.policy == OrgUnprovenPolicy.warn &&
+          await proofs.statusOf(snowId) != OrgPeerStatus.confirmed;
+    },
   );
 });
 
@@ -1685,28 +1762,23 @@ final callProvider = StateNotifierProvider<CallNotifier, CallState>((ref) {
 /// by the real CallNotifier later).
 class _IdleCallNotifier extends CallNotifier {
   _IdleCallNotifier(Ref ref)
-      : _ref = ref,
-        super(
+      : super(
           callService: _UnavailableCallService(),
           callKitManager: ref.read(callKitManagerProvider),
         );
 
-  final Ref _ref;
-
-  /// Bug D self-heal (2026-06-08): SealedSender wasn't ready when this notifier
-  /// was built (sealedSenderAutoInit's fetch failed, or it exhausted its retry
-  /// loop while the device was offline). Instead of the raw placeholder throw,
-  /// kick a re-init — the user is clearly online and interacting now — so the
-  /// next tap can succeed once sealedSenderServiceProvider flips and callProvider
-  /// rebuilds into the real CallNotifier. We intentionally do NOT transition to
-  /// `outgoing` (no phantom OutgoingCallScreen for a call that never started).
+  /// No call service: no account is signed in, or this build pins no server
+  /// keys — the sealed sender service is derived from those (B-1, 2026-12-09;
+  /// the Bug D self-heal that re-ran a failed key fetch is gone with the fetch:
+  /// nothing here can be retried). A clear error, not the placeholder's throw;
+  /// we intentionally do NOT transition to `outgoing` (no phantom
+  /// OutgoingCallScreen for a call that never started).
   @override
   Future<void> startCall({
     required String recipientSnowchatId,
     required bool alwaysRelay,
     String? remoteDisplayName,
   }) async {
-    _ref.invalidate(sealedSenderAutoInitProvider);
     throw StateError(
         'Call service is still starting up — please try again in a moment.');
   }

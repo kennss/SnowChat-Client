@@ -3,7 +3,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-03-29
-/// @lastUpdated 2026-05-11 (Removed per-screen ScreenProtector wiring — now
+/// @lastUpdated 2026-12-08 (copies go through SecureClipboard — marked sensitive, a recovery phrase cleared after 2 minutes, W-18). Earlier 2026-05-11 (Removed per-screen ScreenProtector wiring — now
 ///              applied app-wide in main.dart. Earlier Multi-Wallet Phase 1.5
 ///              2026-04-25 introduced screen_protector for mnemonic-exposing
 ///              screens (audit P1 A-7); 2026-04-26 header + inline English
@@ -13,9 +13,9 @@
 ///  - BackupPhraseScreen: recovery-phrase backup ConsumerStatefulWidget
 
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
+import '../../../core/privacy/secure_clipboard.dart';
 import '../../../shared/constants/colors.dart';
 import '../../../shared/constants/sizes.dart';
 import '../onboarding_provider.dart';
@@ -131,12 +131,20 @@ class _BackupPhraseScreenState extends ConsumerState<BackupPhraseScreen> {
                 // Copy All Words button
                 Center(
                   child: OutlinedButton.icon(
-                    onPressed: () {
+                    onPressed: () async {
                       final allWords = mnemonic.join(' ');
-                      Clipboard.setData(ClipboardData(text: allWords));
+                      final copied = await SecureClipboard.copy(
+                        allWords,
+                        sensitive: true,
+                        lifetime: SecureClipboard.recoveryPhraseLifetime,
+                      );
+                      if (!context.mounted) return;
                       ScaffoldMessenger.of(context).showSnackBar(
                         SnackBar(
-                          content: const Text('Recovery phrase copied!'),
+                          content: Text(copied
+                              ? 'Recovery phrase copied — it is cleared from '
+                                  'the clipboard in 2 minutes'
+                              : 'Could not copy the recovery phrase'),
                           backgroundColor: SnowColors.primaryBg,
                           behavior: SnackBarBehavior.floating,
                           margin: const EdgeInsets.only(

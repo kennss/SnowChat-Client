@@ -10,7 +10,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-11-13
-/// @lastUpdated 2026-11-21 (P5.6: a key request is spaced by half the time its message has waited; a pairwise message for a group the backup is about to bring back, or one still loading, waits for it — groupsKnown; an unknown sender, a head confirm ahead and a "behind" notice wait until a sync that started after them reached the head — a failed sync no longer drops them; earlier same day: head confirmers max(3, ⌈√N⌉) + the inviter). Earlier 2026-11-20 (a point held without a signature is proven by the signed anchor above it)
+/// @lastUpdated 2026-12-09 (debug-only step timing of head confirmations — gv2Trace, I-6). Earlier 2026-11-21 (P5.6: a key request is spaced by half the time its message has waited; a pairwise message for a group the backup is about to bring back, or one still loading, waits for it — groupsKnown; an unknown sender, a head confirm ahead and a "behind" notice wait until a sync that started after them reached the head — a failed sync no longer drops them; earlier same day: head confirmers max(3, ⌈√N⌉) + the inviter). Earlier 2026-11-20 (a point held without a signature is proven by the signed anchor above it)
 ///
 /// @functions
 ///  - Gv2PairwiseService.handle(): an inbox row of the pairwise kind
@@ -69,7 +69,8 @@
 ///    by anyone holding a group key, so asking is bounded per sender.
 ///  - No Sender Key is given while the group is on any hold (frozen,
 ///    update required, withheld): this device does not know the roster then.
-///  - Nothing here logs: messages, keys, groups and members.
+///  - Nothing here logs: messages, keys, groups and members. Debug builds print step names with
+///    times (gv2Trace) — never a group, an account, a key or content.
 library;
 
 import 'dart:convert';
@@ -89,6 +90,7 @@ import 'gv2_pairwise_crypto.dart';
 import 'gv2_sender_key_store.dart';
 import 'gv2_store.dart';
 import 'gv2_sync.dart';
+import 'gv2_trace.dart';
 
 /// The fewest members picked to confirm the head to a member who joined.
 const int gv2MinHeadConfirmers = 3;
@@ -301,6 +303,7 @@ class Gv2PairwiseService {
     if (group.membership != Gv2Membership.awaitingConfirm) {
       return const Gv2Handled();
     }
+    gv2Trace('confirm: received');
     final groupId = group.groupId;
     if (!await _signed(groupId, head)) return const Gv2Dropped();
     final mine = await _groups.member(groupId, group.myCiphertext);
@@ -319,6 +322,7 @@ class Gv2PairwiseService {
     final held = await _groups.head(groupId, head.revision);
     if (held == null) return const Gv2Dropped();
     if (_same(held.chain, head.chain)) {
+      gv2Trace('confirm: active');
       return Gv2Handled(
         write: () => _groups.setMembership(groupId, Gv2Membership.active),
         // Keys held back until now can go.
@@ -577,22 +581,32 @@ class Gv2PairwiseService {
         if (e.actions.any((a) => a is Gv2Accept)) gv2Hex(e.actor),
     };
     if (joiners.isEmpty) return;
+    gv2Trace('afterSync: ${joiners.length} joined');
     final group = await _usable(groupId);
-    if (group == null || group.membership != Gv2Membership.active) return;
+    if (group == null || group.membership != Gv2Membership.active) {
+      gv2Trace('afterSync: this device is not active');
+      return;
+    }
     final confirmed = {
       for (final m in await _groups.confirmedMembers(groupId)) m.ciphertext: m,
     };
     for (final joiner in joiners) {
       final row = confirmed[joiner];
-      if (row == null || joiner == group.myCiphertext) continue;
+      if (joiner == group.myCiphertext) continue;
+      if (row == null) {
+        gv2Trace('afterSync: joiner not confirmed yet');
+        continue;
+      }
       final inviter = result.invitedBy[joiner] == group.myCiphertext;
       if (!inviter &&
           !gv2HeadConfirmersFor(
             joiner,
             confirmed.keys,
           ).contains(group.myCiphertext)) {
+        gv2Trace('afterSync: not a confirmer');
         continue;
       }
+      gv2Trace('afterSync: confirm');
       await confirmHead(groupId, row.snowId!);
     }
   }

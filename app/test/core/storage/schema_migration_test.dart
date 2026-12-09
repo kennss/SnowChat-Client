@@ -9,7 +9,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-11-13
-/// @lastUpdated 2026-12-07 (v19 → v20: peer_aliases comes, empty; the contact rows stay). Earlier 2026-11-27 (v18 → v19: the four wallet tables and their indexes go, the other rows
+/// @lastUpdated 2026-12-09 (v23 → v24: org_peer_proofs — organisation account proofs, §6.4). Earlier 2026-12-09 (v22 → v23: gv2_listings, gv2_hidden_listings, gv2_links.listing — public listings). Earlier 2026-12-09 (v21 → v22: gv2_groups.moved_by_snow_id and moving_to — start over). Earlier 2026-12-08 (v21 also makes gv2_links, gv2_join_requests and gv2_removed_accounts; v20 → v21: the groups of format v1 go with their rows and chats, the 1:1 rooms stay; gv2_groups.valid_title_payload and gv2_members.join_name come). Earlier 2026-12-07 (v19 → v20: peer_aliases comes, empty; the contact rows stay). Earlier 2026-11-27 (v18 → v19: the four wallet tables and their indexes go, the other rows
 ///              stay; the fresh install makes seven hand-made indexes, not ten). Earlier 2026-11-22 (v17 → v18 marks the contact restore done with the block replace due — an
 ///              install upgraded in place has no backup). Earlier 2026-11-22 (v17 → v18: the contacts table goes; contact_list, peer_names and
 ///              contact_sync_state come; blocked_accounts.nickname). Earlier 2026-11-21 (v16 → v17: direct_outbox and local_messages.peer_client_id with its
@@ -174,6 +174,12 @@ void main() {
       'peer_names',
       'peer_aliases',
       'contact_sync_state',
+      'gv2_links',
+      'gv2_join_requests',
+      'gv2_removed_accounts',
+      'gv2_listings',
+      'gv2_hidden_listings',
+      'org_peer_proofs',
     });
     // v18 dropped the never-written contacts table, v19 the wallet tables.
     const dropped = {
@@ -245,7 +251,7 @@ void main() {
     expect(index, hasLength(1));
   });
 
-  test('v11 → current keeps the groups, adds the reset flag and the backup '
+  test('v11 → v20 keeps the groups, adds the reset flag and the backup '
       'state', () async {
     final schema = await verifier.schemaAt(11);
     final raw = schema.rawDatabase;
@@ -259,7 +265,7 @@ void main() {
 
     final db = SnowDatabase(schema.newConnection());
     addTearDown(db.close);
-    await verifier.migrateAndValidate(db, GeneratedHelper.versions.last);
+    await verifier.migrateAndValidate(db, 20);
 
     final group = (await db.gv2Store.groups()).single;
     expect(group.groupId, 'ab' * 32);
@@ -544,6 +550,109 @@ void main() {
     expect(alias, isNull);
     await db.contactDao.putAlias(peer, 'Mom', 3);
     expect((await db.contactDao.allRowsWithAliases()).single.$2, 'Mom');
+  });
+
+  // Upgraded to the current version, not v21: the v21 step makes gv2_links as the code defines it now (with
+  // the v23 column), as every real upgrade from v20 does.
+  test('v20 → now drops the groups of format v1 with everything on them and '
+      'their chats; 1:1 rooms stay; the new columns are there', () async {
+    final schema = await verifier.schemaAt(20);
+    final raw = schema.rawDatabase;
+    final group = 'ab' * 32;
+    const peer = 'snow0123456789abcdef0123456789abcdef';
+    raw.execute(
+      'INSERT INTO gv2_groups (group_id, master_key, my_ciphertext, '
+      'protocol_version, membership, revision, chain, state_hash, '
+      'state_loaded, title_payload) '
+      "VALUES ('$group', x'${'11' * 32}', '${'cd' * 65}', 1, 'active', "
+      "7, x'${'22' * 32}', x'${'33' * 32}', 1, x'')",
+    );
+    raw.execute(
+      'INSERT INTO gv2_members (group_id, ciphertext, role, member_pub, '
+      'joined_revision, member_payload) '
+      "VALUES ('$group', '${'cd' * 65}', 2, x'${'44' * 32}', 0, x'')",
+    );
+    raw.execute(
+      'INSERT INTO gv2_heads (group_id, revision, chain, head_sig, stored_at_ms) '
+      "VALUES ('$group', 7, x'${'22' * 32}', NULL, 1)",
+    );
+    for (final id in [group, peer]) {
+      raw.execute(
+        'INSERT INTO conversations (id, type, participant_ids, created_at, updated_at) '
+        "VALUES ('$id', '${id == peer ? 'direct' : 'group'}', '', 1, 2)",
+      );
+      raw.execute(
+        'INSERT INTO local_messages (id, conversation_id, sender_snowchat_id, '
+        'date_sent, date_received, plaintext) '
+        "VALUES ('m-$id', '$id', '$peer', 1, 2, 'hi')",
+      );
+      raw.execute(
+        'INSERT INTO local_attachments (id, message_id, content_type) '
+        "VALUES ('a-$id', 'm-$id', 'image/png')",
+      );
+    }
+
+    final db = SnowDatabase(schema.newConnection());
+    addTearDown(db.close);
+    await verifier.migrateAndValidate(db, db.schemaVersion, options: strict);
+
+    expect(await db.gv2Store.groups(), isEmpty);
+    expect(await db.select(db.gv2Members).get(), isEmpty);
+    expect(await db.select(db.gv2Heads).get(), isEmpty);
+    expect((await db.select(db.conversations).get()).map((c) => c.id), [peer]);
+    expect((await db.select(db.localMessages).get()).map((m) => m.id), ['m-$peer']);
+    expect((await db.select(db.localAttachments).get()).map((a) => a.id), ['a-$peer']);
+  });
+
+  test('v21 → v22: gv2_groups.moved_by_snow_id and moving_to come, empty; the '
+      'groups stay', () async {
+    final schema = await verifier.schemaAt(21);
+    final group = 'ab' * 32;
+    schema.rawDatabase.execute(
+      'INSERT INTO gv2_groups (group_id, master_key, my_ciphertext, '
+      'protocol_version, membership, revision, chain, state_hash, '
+      'state_loaded, title_payload) '
+      "VALUES ('$group', x'${'11' * 32}', '${'cd' * 65}', 1, 'active', "
+      "7, x'${'22' * 32}', x'${'33' * 32}', 1, x'')",
+    );
+    final db = SnowDatabase(schema.newConnection());
+    addTearDown(db.close);
+    await verifier.migrateAndValidate(db, 22, options: strict);
+    final row = (await db.gv2Store.groups()).single;
+    expect(row.groupId, group);
+    expect(row.movedBySnowId, isNull);
+    expect(row.movingTo, isNull);
+  });
+
+  test('v22 → v23: gv2_listings and gv2_hidden_listings come empty; gv2_links.listing comes false; the links '
+      'stay', () async {
+    final schema = await verifier.schemaAt(22);
+    final group = 'ab' * 32;
+    schema.rawDatabase.execute(
+      'INSERT INTO gv2_links (group_id, link_id, link, automatic, expires_at_ms, created_at_ms, auto_invites, revoked) '
+      "VALUES ('$group', x'${'44' * 12}', x'${'55' * 179}', 1, 99, 1, 0, 0)",
+    );
+    final db = SnowDatabase(schema.newConnection());
+    addTearDown(db.close);
+    await verifier.migrateAndValidate(db, 23, options: strict);
+    final link = (await db.gv2LinkStore.myLinks(group, 0)).single;
+    expect(link.listing, isFalse);
+    expect(await db.gv2ListingStore.allListings(), isEmpty);
+    expect(await db.gv2ListingStore.hiddenKeys(), isEmpty);
+  });
+
+  test('v23 → v24: org_peer_proofs comes empty; the links stay', () async {
+    final schema = await verifier.schemaAt(23);
+    final group = 'ab' * 32;
+    schema.rawDatabase.execute(
+      'INSERT INTO gv2_links (group_id, link_id, link, automatic, expires_at_ms, created_at_ms, auto_invites, revoked, listing) '
+      "VALUES ('$group', x'${'44' * 12}', x'${'55' * 179}', 1, 99, 1, 0, 0, 0)",
+    );
+    final db = SnowDatabase(schema.newConnection());
+    addTearDown(db.close);
+    await verifier.migrateAndValidate(db, 24, options: strict);
+    expect(await db.select(db.orgPeerProofs).get(), isEmpty);
+    expect(await db.gv2LinkStore.myLinks(group, 0), hasLength(1));
   });
 
   test('a new install (no upgrade) makes the sync state on first use: not '

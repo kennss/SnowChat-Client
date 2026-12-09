@@ -3,8 +3,9 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-03-29
-/// @lastUpdated 2026-12-01 (signRegistration(): the registration proof of SC-46 §3.3-2).
-///              Earlier 2026-11-22 (createIdentity() refuses to overwrite an existing identity — IdentityExistsException; deriveContactBackupKey(): the key of the sealed contact backup). Earlier 2026-11-21 (snowIdStorageKey made public: the database key manager's readability probe). Earlier 2026-11-20 (matchesRecoveryPhrase(): local proof of the recovery phrase, for resetting a forgotten PIN). Earlier 2026-11-20 (group protocol v2: purpose-bound uses of the account key — deriveGroupMemberKey(), signGroupMemberCert(), signAccountDeleted(), deriveGroupBackupKey()). Earlier 2026-11-10 (B-2 Identity Binding v1: account-key signing is purpose-bound — signAuthChallenge() with a strict nonce regex and signIdentityBinding(); the generic sign()/signString() are private (signing-oracle fix §3.1). currentIdentityBinding() mints/reuses the local binding with a monotonic epoch, re-signed whenever the X25519 IK, the Signal Ed25519 key or the deviceId changes). Earlier 2026-04-26 (header English translation)
+/// @lastUpdated 2026-12-09 (signRegistrationV2(): the registration proof on an organisation's server — stage 3-2).
+///              Earlier 2026-12-09 (deriveListingKey(): the key of a public community listing, design 2026-12-08 §3.10).
+///              Earlier 2026-12-01 (signRegistration(): the registration proof of SC-46 §3.3-2). Earlier 2026-11-22 (createIdentity() refuses to overwrite an existing identity — IdentityExistsException; deriveContactBackupKey(): the key of the sealed contact backup). Earlier 2026-11-21 (snowIdStorageKey made public: the database key manager's readability probe). Earlier 2026-11-20 (matchesRecoveryPhrase(): local proof of the recovery phrase, for resetting a forgotten PIN). Earlier 2026-11-20 (group protocol v2: purpose-bound uses of the account key — deriveGroupMemberKey(), signGroupMemberCert(), signAccountDeleted(), deriveGroupBackupKey()). Earlier 2026-11-10 (B-2 Identity Binding v1: account-key signing is purpose-bound — signAuthChallenge() with a strict nonce regex and signIdentityBinding(); the generic sign()/signString() are private (signing-oracle fix §3.1). currentIdentityBinding() mints/reuses the local binding with a monotonic epoch, re-signed whenever the X25519 IK, the Signal Ed25519 key or the deviceId changes). Earlier 2026-04-26 (header English translation)
 ///
 /// @functions
 ///  - IdentityManager: User ID keypair and Signal key management class
@@ -29,6 +30,8 @@
 ///  - IdentityManager._sign(): Private Ed25519 detached signing with the account key
 ///  - IdentityManager.deriveGroupMemberKey(): This account's member signing key in one v2 group
 ///  - IdentityManager.deriveGroupBackupKey(): The key sealing this account's backup of its v2 group keys
+///  - IdentityManager.signRegistrationV2(): The registration proof on an organisation's server (with its enrolment)
+///  - IdentityManager.deriveListingKey(): The key signing this account's public listing of one community
 ///  - IdentityManager.deriveContactBackupKey(): The key sealing this account's contact backup
 ///  - IdentityManager.signGroupMemberCert(): Account key vouches for that member key
 ///  - IdentityManager.signAccountDeleted(): Account deletion proof for this account
@@ -296,6 +299,19 @@ class IdentityManager {
     return Gv2SigningKey.fromSeed(gv2DeriveMemberSeed(accountSeed, groupId));
   }
 
+  /// The key that signs this account's public listing of the community
+  /// [groupId] (design 2026-12-08 §3.10, appendix A.12): derived from the
+  /// account seed and the group id, so a reinstall from the recovery phrase
+  /// can still update or withdraw it, and the listings of two communities
+  /// cannot be linked by their keys. Only the derived key leaves this class.
+  Future<Gv2SigningKey> deriveListingKey(Uint8List groupId) async {
+    final accountSeed = await getPrivateKey();
+    if (accountSeed == null) {
+      throw StateError('No identity key available');
+    }
+    return Gv2SigningKey.fromSeed(gv2DeriveListingSeed(accountSeed, groupId));
+  }
+
   /// Group protocol v2: the key that seals this account's backup of its
   /// group keys (design §9.8). Derived from the account seed, so the same
   /// recovery phrase opens the backup on a new install. Only the derived
@@ -341,6 +357,35 @@ class IdentityManager {
   /// [nickname] (exactly as the request carries it; '' for none) at
   /// [registeredAtMs]. Signs for the stored snowId only; the message starts
   /// with 0xFF and its own label.
+  /// Stage 3-2 (design 2026-12-08 §6.3, appendix A.7): the registration proof of version 2 — this account on the
+  /// organisation [orgId], enrolled by an invite ([enrollKind] 1, [enrollKey] the invite key) or directly (2, 32
+  /// zero bytes).
+  Future<RegistrationProof> signRegistrationV2({
+    required int registeredAtMs,
+    required String nickname,
+    required Uint8List orgId,
+    required int enrollKind,
+    required Uint8List enrollKey,
+  }) async {
+    final snowId = await getSnowChatId();
+    final accountPub = await getPublicKey();
+    if (snowId == null || accountPub == null) {
+      throw StateError('No identity available for a registration proof');
+    }
+    if (KeyDerivation.deriveSnowChatId(accountPub) != snowId) {
+      throw StateError('Stored account key does not derive the stored snowId');
+    }
+    final signature = await _sign(RegistrationProofV2.buildMessage(
+      snowId: snowId,
+      registeredAtMs: registeredAtMs,
+      orgId: orgId,
+      enrollKind: enrollKind,
+      enrollKey: enrollKey,
+      nickname: nickname,
+    ));
+    return RegistrationProof(registeredAtMs: registeredAtMs, signature: signature);
+  }
+
   Future<RegistrationProof> signRegistration({
     required int registeredAtMs,
     required String nickname,

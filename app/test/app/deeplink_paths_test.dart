@@ -1,21 +1,39 @@
 /// @file        deeplink_paths_test.dart
 /// @description SC-60: a SnowChat link becomes an internal route only when its token is what it
-///              claims to be — an invite code (12 hex characters, encoded into /invite/<code>) or a
-///              canonical snowId (/add-friend) — so a decoded "../" or "?" in a link can no longer
-///              open other screens with chosen arguments (e.g. a safety-number screen under a chosen
-///              name). The join-with-code screen uses the same check.
+///              claims to be — a canonical snowId (/add-friend) — so a decoded "../" or "?" in a link
+///              can no longer open other screens with chosen arguments (e.g. a safety-number screen
+///              under a chosen name). Community invite links (snowchat://invite/) open nothing since
+///              the server's communities went (2026-12-08).
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-12-06
-/// @lastUpdated 2026-12-06
+/// @lastUpdated 2026-12-08 (community request links open /join only as exactly one link — joinPathFor; community invite links open nothing — the invite code and its route are gone)
 ///
 /// @functions
-///  - main(): normalizeInviteCode / invitePath, DeeplinkHandler.internalPathFor
+///  - main(): DeeplinkHandler.internalPathFor, joinPathFor, the link text form
+///  - _link(): a well-formed request link
 library;
+
+import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:snowchat/app/deeplink_handler.dart';
-import 'package:snowchat/features/channels/invite_code.dart';
+import 'package:snowchat/core/group_v2/gv2_keys.dart';
+import 'package:snowchat/core/group_v2/gv2_roster_link.dart';
+
+/// A well-formed community request link (its content does not matter here).
+Uint8List _link() => gv2CreateRosterLink(
+      header: Gv2RosterLinkHeader(
+        linkId: Uint8List(12)..[0] = 7,
+        expiresAtMs: 1800000000000,
+        mode: Gv2LinkMode.automatic,
+        adminAccountIds: [Uint8List(16)..[0] = 1],
+      ),
+      groupId: Uint8List(32),
+      linkKey: Uint8List(32),
+      linkEpoch: 5,
+      signer: Gv2SigningKey.fromSeed(Uint8List(32)..[0] = 9),
+    );
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -24,47 +42,50 @@ void main() {
 
   const snowId = 'snow0123456789abcdef0123456789abcdef';
 
-  group('invite codes', () {
-    test('12 hex characters, trimmed and lower-cased', () {
-      expect(normalizeInviteCode('b8b18145f3f4'), 'b8b18145f3f4');
-      expect(normalizeInviteCode('  B8B18145F3F4 '), 'b8b18145f3f4');
-      expect(invitePath('b8b18145f3f4'), '/invite/b8b18145f3f4');
-    });
-
-    test('anything else is not a code', () {
-      for (final bad in [
-        '',
-        'b8b18145f3f',
-        'b8b18145f3f45',
-        'g8b18145f3f4',
-        '../settings',
-        'b8b18145f3f4?x=1',
-        'b8b18145f3f4/..',
-      ]) {
-        expect(normalizeInviteCode(bad), isNull, reason: bad);
-      }
-      expect(() => invitePath('../safety'), throwsArgumentError);
-    });
-  });
-
   group('SC-60: deeplinks', () {
-    test('an invite link opens the invite preview of its code', () {
-      expect(pathOf('snowchat://invite/b8b18145f3f4'), '/invite/b8b18145f3f4');
-      expect(pathOf('https://snowchat.calidalab.ai/invite/B8B18145F3F4'),
-          '/invite/b8b18145f3f4');
-    });
-
-    test('a decoded "../" or "?" in an invite link opens nothing', () {
+    test('a community invite link of the server communities opens nothing', () {
       for (final link in [
+        'snowchat://invite/b8b18145f3f4',
+        'https://snowchat.calidalab.ai/invite/B8B18145F3F4',
         'snowchat://invite/..%2Fsafety%2F$snowId%3Fname%3DAlice',
-        'snowchat://invite/..%2Fsettings%2Fdevices',
-        'snowchat://invite/b8b18145f3f4%3Fname%3DAlice',
-        'snowchat://invite/b8b18145f3f4%2F..%2F..%2Fai-onboarding',
-        'https://snowchat.calidalab.ai/invite/..%2Fchat%2Fx',
         'snowchat://invite/',
       ]) {
         expect(pathOf(link), isNull, reason: link);
       }
+    });
+
+    test('a community request link opens /join, as snowchat://join/, as the '
+        'https fragment form or as its bare text', () {
+      final text = gv2RosterLinkText(_link());
+      expect(pathOf('snowchat://join/$text'), '/join?l=$text');
+      expect(pathOf('https://snowchat.calidalab.ai/join#$text'), '/join?l=$text');
+      expect(joinPathFor(text), '/join?l=$text');
+      expect(joinPathFor('  snowchat://join/$text '), '/join?l=$text');
+    });
+
+    test('anything that is not exactly one link opens nothing', () {
+      final text = gv2RosterLinkText(_link());
+      for (final bad in [
+        'snowchat://join/',
+        'snowchat://join/$text=',
+        'snowchat://join/${text}A',
+        'snowchat://join/${text.substring(1)}',
+        'snowchat://join/..%2Fsettings',
+        'snowchat://join/${text.replaceFirst(RegExp('.'), '+')}',
+      ]) {
+        expect(pathOf(bad), isNull, reason: bad);
+        expect(joinPathFor(bad), isNull, reason: bad);
+      }
+      expect(joinPathFor('https://example.com/join#$text'), isNull);
+    });
+
+    test('a link round-trips as text, one spelling only', () {
+      final link = _link();
+      final text = gv2RosterLinkText(link);
+      expect(text.contains('='), isFalse);
+      expect(gv2RosterLinkFromText(text), link);
+      expect(gv2RosterLinkUri(link), 'snowchat://join/$text');
+      expect(gv2RosterLinkFromText('$text=='), isNull);
     });
 
     test('a user link needs a canonical snowId; the key rides encoded', () {
@@ -84,7 +105,7 @@ void main() {
 
     test('other links are not SnowChat links', () {
       expect(pathOf('snowchat://safety/$snowId'), isNull);
-      expect(pathOf('https://example.com/invite/b8b18145f3f4'), isNull);
+      expect(pathOf('https://example.com/u/$snowId'), isNull);
     });
   });
 }

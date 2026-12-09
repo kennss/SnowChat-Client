@@ -9,24 +9,33 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-11-13
-/// @lastUpdated 2026-11-20
+/// @lastUpdated 2026-12-09 (gv2DeriveListingSeed — the public listing key of one account and group, appendix A.1 / A.12). Earlier 2026-12-08 (K_link, K_avatar and the group kind bit — design
+///              2026-12-08-enterprise-admin-hidden-communities appendix A.1; gv2NewMasterKeyOfKind). Earlier 2026-11-20
 ///
 /// @functions
 ///  - gv2NewMasterKey(): 32 random bytes, the root secret of a new group
 ///  - gv2DeriveStateKey / gv2DeriveEnvelopeKey / gv2DeriveHintKey: from the
 ///    master key and the group id
 ///  - gv2DeriveMemberSeed(): the member signing seed, from the account seed
+///  - gv2DeriveListingSeed(): the public listing key seed of one group, from the account seed
 ///  - Gv2SigningKey: an Ed25519 key that signs entries (member or invite key)
 ///  - gv2MemberCertMessage() / gv2VerifyMemberCert(): the member certificate
 ///  - gv2SignInviteAccept(): what an ACCEPT carries, made with the invite key
 ///  - gv2SignEntry(): complete a draft (state hash + signature) and check it
 ///  - gv2ServerKeyHash(): commitment to the server keys a group was made under
+///  - gv2DeriveLinkKey / gv2DeriveAvatarKey: seal request links / the group avatar
+///  - gv2GroupKindOf(): chat group or roster, fixed by the master key
+///  - gv2NewMasterKeyOfKind(): a fresh master key of the wanted kind
 ///
 /// Notes:
 ///  - Derivations (HKDF-SHA256, 32-byte output):
 ///      K_state    = HKDF(ikm = MK,  salt = groupId, info = "SnowChat_GV2_State_v1")
 ///      K_env      = HKDF(ikm = MK,  salt = groupId, info = "SnowChat_GV2_Envelope_v1")
 ///      K_hint     = HKDF(ikm = MK,  salt = groupId, info = "SnowChat_GV2_EnvelopeHint_v1")
+///      K_link     = HKDF(ikm = MK,  salt = groupId, info = "SnowChat_GV2_LinkKey_v1")
+///      K_avatar   = HKDF(ikm = MK,  salt = groupId, info = "SnowChat_GV2_AvatarKey_v1")
+///      kind bit   = HKDF(ikm = MK,  salt = groupId, info = "SnowChat_GV2_GroupKind_v1")[0] & 1
+///                   (0 chat group, 1 roster — nobody can change it, every member computes it)
 ///      memberSeed = HKDF(ikm = account seed, salt = "SnowChat_GV2_MemberKey_v1",
 ///                        info = groupId)
 ///      K_backup   = HKDF(ikm = account seed, salt = "SnowChat_GV2_Backup_v1",
@@ -77,6 +86,10 @@ final Uint8List _labelEnvelope = ascii.encode('SnowChat_GV2_Envelope_v1');
 final Uint8List _labelHint = ascii.encode('SnowChat_GV2_EnvelopeHint_v1');
 final Uint8List _labelServerKeys = ascii.encode('SnowChat_GV2_ServerKeys_v1');
 final Uint8List _labelBackup = ascii.encode('SnowChat_GV2_Backup_v1');
+final Uint8List _labelListing = ascii.encode('SnowChat_Listing_v1');
+final Uint8List _labelLinkKey = ascii.encode('SnowChat_GV2_LinkKey_v1');
+final Uint8List _labelAvatarKey = ascii.encode('SnowChat_GV2_AvatarKey_v1');
+final Uint8List _labelGroupKind = ascii.encode('SnowChat_GV2_GroupKind_v1');
 
 Uint8List _exact(Uint8List bytes, int length, String what) {
   if (bytes.length != length) {
@@ -118,6 +131,37 @@ Uint8List gv2DeriveEnvelopeKey(Uint8List masterKey, Uint8List groupId) =>
 Uint8List gv2DeriveHintKey(Uint8List masterKey, Uint8List groupId) =>
     _fromMasterKey(masterKey, groupId, _labelHint);
 
+/// K_link: seals the admin signature inside a roster request link, so that a
+/// link plus the server's data cannot be matched to a group.
+Uint8List gv2DeriveLinkKey(Uint8List masterKey, Uint8List groupId) =>
+    _fromMasterKey(masterKey, groupId, _labelLinkKey);
+
+/// K_avatar: seals the group avatar blob (kept apart from K_state).
+Uint8List gv2DeriveAvatarKey(Uint8List masterKey, Uint8List groupId) =>
+    _fromMasterKey(masterKey, groupId, _labelAvatarKey);
+
+/// What a group is. Fixed by its master key: the server never sees it and no
+/// member can change it.
+enum Gv2GroupKind { chat, roster }
+
+/// The kind of the group with [masterKey] and [groupId].
+Gv2GroupKind gv2GroupKindOf(Uint8List masterKey, Uint8List groupId) =>
+    (_fromMasterKey(masterKey, groupId, _labelGroupKind)[0] & 0x01) == 0
+        ? Gv2GroupKind.chat
+        : Gv2GroupKind.roster;
+
+/// A fresh master key whose group is of [kind]. [groupIdOf] derives the group
+/// id of a master key (zkgroup, native); about two draws are needed.
+Uint8List gv2NewMasterKeyOfKind(
+  Gv2GroupKind kind,
+  Uint8List Function(Uint8List masterKey) groupIdOf,
+) {
+  while (true) {
+    final masterKey = gv2NewMasterKey();
+    if (gv2GroupKindOf(masterKey, groupIdOf(masterKey)) == kind) return masterKey;
+  }
+}
+
 /// K_backup: seals the backup of an account's group keys (design §9.8). From
 /// the account seed alone, so a reinstall from the recovery phrase can open
 /// the backup the previous install wrote.
@@ -133,6 +177,16 @@ Uint8List gv2DeriveMemberSeed(Uint8List accountSeed, Uint8List groupId) =>
     hkdfDerive(
       ikm: _exact(accountSeed, gv2SeedLen, 'accountSeed'),
       salt: _labelMemberKey,
+      info: _exact(groupId, gv2GroupIdLen, 'groupId'),
+      length: gv2SeedLen,
+    );
+
+/// The seed of the key that signs this account's public listing of the community [groupId] (design 2026-12-08
+/// §3.10, appendix A.1): from the account seed, so a reinstall can update or withdraw it, and not from the master
+/// key, so no other member can.
+Uint8List gv2DeriveListingSeed(Uint8List accountSeed, Uint8List groupId) => hkdfDerive(
+      ikm: _exact(accountSeed, gv2SeedLen, 'accountSeed'),
+      salt: _labelListing,
       info: _exact(groupId, gv2GroupIdLen, 'groupId'),
       length: gv2SeedLen,
     );

@@ -11,12 +11,13 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-11-13
-/// @lastUpdated 2026-11-21 (P5.6: at most gv2KeyWaitRowsPerSender rows of a group wait for one claimed sender's key; key requests spaced by how long the message waited; Gv2MessageSink.outgoing — the status of a message of this account, written with its outbox row leaving; a member notice is acted on once — by its signed message id; a member's reset drops its sessions and confirms its head at most once in ten minutes; a change notice ahead and a header ahead hold their lane until the sync — holdsLane; invite rows go to the group actions — attachInvites). Earlier 2026-11-21 (rows waiting for the log are given up only after a sync that started after they arrived reached the head (Gv2InboxItem.syncReachedSince) — a failed sync no longer drops a new member's message; gv2NotAMember()). Earlier 2026-11-20
+/// @lastUpdated 2026-12-09 (debug-only step timing of notices and syncs — gv2Trace, I-6). Earlier 2026-12-09 (the moved notice, design 2026-12-08 §6.6 / A.9: sendMoved() sends it — also into a roster, the one content a roster carries — and marks the group moved here; one received from a confirmed member marks the group moved, a chat group's goes on to the sink for its line; one of a version this build does not read is dropped; a moved group takes no more content from this device). Earlier 2026-12-08 (a roster carries no messages: send() refuses, content is dropped; change notice v2: the next revision a notice carries is followed without asking the server — Gv2LogSync.applyNotice — and the endorsements it carries are taken; anything else is the hint to sync it was, design 2026-12-08 §3.11). Earlier 2026-11-21 (P5.6: at most gv2KeyWaitRowsPerSender rows of a group wait for one claimed sender's key; key requests spaced by how long the message waited; Gv2MessageSink.outgoing — the status of a message of this account, written with its outbox row leaving; a member notice is acted on once — by its signed message id; a member's reset drops its sessions and confirms its head at most once in ten minutes; a change notice ahead and a header ahead hold their lane until the sync — holdsLane; invite rows go to the group actions — attachInvites). Earlier 2026-11-21 (rows waiting for the log are given up only after a sync that started after they arrived reached the head (Gv2InboxItem.syncReachedSince) — a failed sync no longer drops a new member's message; gv2NotAMember()). Earlier 2026-11-20
 ///
 /// @functions
 ///  - Gv2Messaging.handleGroupEnvelope() / handlePairwise() / syncGroup():
 ///    the inbox handler
 ///  - Gv2Messaging.send(): queue a message of this account to a group
+///  - Gv2Messaging.sendMoved(): tell a group this account started it over (the moved notice)
 ///  - Gv2Messaging.noticeChange() / announceReset(): queue a notice
 ///  - Gv2Messaging.prepareSend(): what the outbox asks for before it sends
 ///    to a group
@@ -81,7 +82,8 @@
 ///  - After a sync: members are checked, Sender Keys and delivery records
 ///    of accounts no longer in the group are erased, a withheld hold is
 ///    settled, and the head is confirmed to members who joined.
-///  - Nothing here logs: messages, keys, groups and members.
+///  - Nothing here logs: messages, keys, groups and members. Debug builds print step names with
+///    times (gv2Trace) — never a group, an account, a key or content.
 library;
 
 import 'dart:async';
@@ -97,11 +99,15 @@ import 'gv2_credentials.dart';
 import 'gv2_envelope.dart';
 import 'gv2_inbox.dart';
 import 'gv2_inbox_store.dart';
+import 'gv2_keys.dart' show Gv2GroupKind;
+import 'gv2_moved.dart';
 import 'gv2_outbox.dart';
 import 'gv2_pairwise_service.dart';
 import 'gv2_sender_key_store.dart';
 import 'gv2_store.dart';
 import 'gv2_sync.dart';
+import 'gv2_trace.dart';
+import 'gv2_transport.dart' show Gv2LogEntry;
 
 /// Syncs of one group are at least this far apart.
 const Duration gv2SyncFloor = Duration(seconds: 5);
@@ -302,6 +308,11 @@ class Gv2Messaging implements Gv2InboxHandler {
   final Gv2OutboxStore _outbox;
   final Gv2PairwiseService _pairwise;
   final Gv2LogSync _sync;
+
+  /// Verifies and stores an endorsement response a change notice carried
+  /// (Gv2Credentials.acceptEndorsements); null: they are fetched when needed.
+  final Future<void> Function(String groupId, int revision, Uint8List response)?
+      _acceptEndorsements;
   final Gv2MessageSink _sink;
   final String _me;
   final void Function() _queued;
@@ -333,11 +344,14 @@ class Gv2Messaging implements Gv2InboxHandler {
     required Gv2LogSync sync,
     required Gv2MessageSink sink,
     required String mySnowId,
+    Future<void> Function(String groupId, int revision, Uint8List response)?
+    acceptEndorsements,
     void Function()? onQueued,
     int Function()? nowMs,
     Future<void> Function(Duration)? sleep,
     this.keyWaitRowsPerSender = gv2KeyWaitRowsPerSender,
   }) : _groups = groups,
+       _acceptEndorsements = acceptEndorsements,
        _keys = keys,
        _inboxStore = inboxStore,
        _outbox = outbox,
@@ -411,12 +425,29 @@ class Gv2Messaging implements Gv2InboxHandler {
     }
 
     if (envelope.kind == gv2KindChangeNotice) {
-      final revision = gv2ChangeNoticeRevision(envelope);
-      if (revision == null || revision != envelope.stamp.revision) {
-        return const Gv2Dropped();
+      final notice = gv2OpenChangeNotice(envelope);
+      if (notice == null) return const Gv2Dropped();
+      final revision = notice.revision;
+      // The next revision, with its entry and the server's signature: followed
+      // here when it passes the checks of a log page — no request to the
+      // server (design 2026-12-08 §3.11).
+      final entry = notice.entry;
+      if (entry != null && revision == group.revision + 1) {
+        final result = await _sync.applyNotice(
+          groupId,
+          Gv2LogEntry(revision: revision, entry: entry, headSig: notice.headSig!),
+        );
+        if (result != null) {
+          gv2Trace('notice: applied');
+          await _takeEndorsements(groupId, notice);
+          await _afterSync(groupId, result);
+          return const Gv2Handled();
+        }
       }
-      // Nothing vouches for it: it may only make this device look — until a
-      // sync that started after it arrived has looked.
+      gv2Trace('notice: not applied (${revision - group.revision} ahead)');
+      if (revision == group.revision) await _takeEndorsements(groupId, notice);
+      // Otherwise nothing vouches for it: it may only make this device look —
+      // until a sync that started after it arrived has looked.
       return revision > group.revision &&
               !item.syncReachedSince(group.lastSyncAtMs)
           ? const Gv2WaitForSync(holdsLane: true)
@@ -437,9 +468,12 @@ class Gv2Messaging implements Gv2InboxHandler {
           ? const Gv2Dropped()
           : const Gv2WaitForSync();
     }
-    return envelope.kind == gv2KindContent
-        ? _content(group, from, envelope, item)
-        : _memberNotice(group, from, envelope, item);
+    if (envelope.kind == gv2KindContent) {
+      // A roster (a community) carries no messages — only the moved notice
+      // (design 2026-12-08 §6.6); _content drops anything else.
+      return _content(group, from, envelope, item);
+    }
+    return _memberNotice(group, from, envelope, item);
   }
 
   Future<Gv2InboxOutcome> _content(
@@ -539,6 +573,17 @@ class Gv2Messaging implements Gv2InboxHandler {
     if (place.wait) return const Gv2WaitForSync(holdsLane: true);
 
     final content = Gv2Content.decode(plaintext);
+    // The moved notice (design 2026-12-08 §6.6, appendix A.9): the sender
+    // started this group over. It is the only content a roster carries; one
+    // of a version this build does not read is never shown as a message.
+    final moved = content is Gv2MessageContent
+        ? gv2MovedKindOf(content.payload)
+        : Gv2MovedKind.none;
+    final roster = gv2KindOfRow(group) == Gv2GroupKind.roster;
+    if (moved == Gv2MovedKind.unknown ||
+        (roster && moved != Gv2MovedKind.moved)) {
+      return const Gv2Dropped();
+    }
     final localId = gv2LocalMessageId(
       groupId: groupIdBytes,
       senderAccountId: stamp.senderAccountId,
@@ -547,7 +592,7 @@ class Gv2Messaging implements Gv2InboxHandler {
     final day = _day();
     Gv2SinkEvent? committed;
     return Gv2Handled(
-      conversationId: content is Gv2MessageContent ? groupId : null,
+      conversationId: content is Gv2MessageContent && !roster ? groupId : null,
       write: () async {
         committed = null;
         // The read that counts: the chain moves and the key of this message
@@ -560,6 +605,11 @@ class Gv2Messaging implements Gv2InboxHandler {
         if (!await _inboxStore.markMessage(localId, day: day)) return;
         switch (content) {
           case Gv2MessageContent(:final payload):
+            if (moved == Gv2MovedKind.moved) {
+              await _groups.markMoved(groupId, sender);
+              // A roster has no conversation; a chat group gets its line.
+              if (roster) return;
+            }
             final message = Gv2IncomingMessage(
               groupId: groupId,
               localMessageId: gv2Hex(localId),
@@ -681,6 +731,7 @@ class Gv2Messaging implements Gv2InboxHandler {
           confirmed,
         ).contains(group.myCiphertext)) {
           final confirm = await _pairwise.prepareConfirmHead(groupId, sender);
+          gv2Trace('reset notice: confirm ${confirm != null ? 'queued' : 'not possible'}');
           if (confirm != null) writes.add(confirm);
         }
       }
@@ -744,16 +795,41 @@ class Gv2Messaging implements Gv2InboxHandler {
     final last = _syncedAtMs[groupId];
     if (last != null) {
       final wait = gv2SyncFloor.inMilliseconds - (_nowMs() - last);
-      if (wait > 0) await _sleep(Duration(milliseconds: wait));
+      if (wait > 0) {
+        gv2Trace('sync: floor wait ${wait}ms');
+        await _sleep(Duration(milliseconds: wait));
+      }
     }
+    gv2Trace('sync: start');
     final Gv2SyncResult result;
     try {
       result = await _sync.sync(groupId);
     } finally {
       _syncedAtMs[groupId] = _nowMs();
     }
+    gv2Trace('sync: done ${result.status.name}, ${result.applied.length} applied');
     _lastSync[groupId] = result;
     await _afterSync(groupId, result);
+  }
+
+  /// The endorsement response [notice] carried, when this device holds none
+  /// for that revision: verified and stored like a fetched one (a response
+  /// that does not verify is dropped). Never throws.
+  Future<void> _takeEndorsements(String groupId, Gv2ChangeNotice notice) async {
+    final response = notice.endorsements;
+    final accept = _acceptEndorsements;
+    if (response == null || accept == null) return;
+    final group = await _groups.group(groupId);
+    if (group == null ||
+        group.revision != notice.revision ||
+        group.endorsementsRevision == notice.revision) {
+      return;
+    }
+    try {
+      await accept(groupId, notice.revision, response);
+    } catch (_) {
+      // The outbox fetches them when it needs them.
+    }
   }
 
   Future<void> _afterSync(String groupId, Gv2SyncResult result) async {
@@ -872,7 +948,7 @@ class Gv2Messaging implements Gv2InboxHandler {
       timestampMs: now,
     );
     await _groups.transaction(() async {
-      await _sendable(groupId);
+      await _sendable(groupId, content: true);
       await _outbox.enqueueContent(
         groupId: groupId,
         content: Gv2OutboxContent(
@@ -888,6 +964,32 @@ class Gv2Messaging implements Gv2InboxHandler {
     });
     _queued();
     return queued;
+  }
+
+  /// Tell [groupId] that this account started it over (design 2026-12-08
+  /// §6.6, appendix A.9): a silent content message {"type":"gv2_moved",
+  /// "v":1} to every member — the one content a roster carries — and the
+  /// group marked moved on this device too. Throws [Gv2NotSendable] unless
+  /// this account is in the group and it is not frozen.
+  Future<void> sendMoved(String groupId) async {
+    final messageId = gv2NewMessageId();
+    final now = _nowMs();
+    await _groups.transaction(() async {
+      await _sendable(groupId);
+      await _outbox.enqueueContent(
+        groupId: groupId,
+        content: Gv2OutboxContent(
+          messageId: messageId,
+          timestampMs: now,
+          expiresIn: 0,
+          silent: true,
+          plaintext: Gv2MessageContent(gv2MovedPayload()).encode(),
+        ),
+        nowMs: now,
+      );
+      await _groups.markMoved(groupId, _me);
+    });
+    _queued();
   }
 
   /// Tell the group that its change log has moved (after a change of this
@@ -920,12 +1022,20 @@ class Gv2Messaging implements Gv2InboxHandler {
     _queued();
   }
 
-  Future<void> _sendable(String groupId) async {
+  /// Throws [Gv2NotSendable] unless this account is in [groupId] and it is
+  /// not frozen; with [content], also for a roster — a community carries no
+  /// messages (design 2026-12-08 §3.1) — and for a group a member started
+  /// over (§6.6: a member not yet moved would hand a departed one a new
+  /// Sender Key).
+  Future<void> _sendable(String groupId, {bool content = false}) async {
     final group = await _groups.group(groupId);
     const inside = {Gv2Membership.active, Gv2Membership.awaitingConfirm};
     if (group == null ||
         group.hold == Gv2Hold.frozen ||
-        !inside.contains(group.membership)) {
+        !inside.contains(group.membership) ||
+        (content &&
+            (gv2KindOfRow(group) == Gv2GroupKind.roster ||
+                group.movedBySnowId != null))) {
       throw const Gv2NotSendable();
     }
   }

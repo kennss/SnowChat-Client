@@ -17,4 +17,6 @@ mixin _$Gv2StoreMixin on DatabaseAccessor<SnowDatabase> {
       attachedDatabase.gv2KeyDeliveries;
   $Gv2OutboxRowsTable get gv2OutboxRows => attachedDatabase.gv2OutboxRows;
   $Gv2BackupStatesTable get gv2BackupStates => attachedDatabase.gv2BackupStates;
+  $Gv2RemovedAccountsTable get gv2RemovedAccounts =>
+      attachedDatabase.gv2RemovedAccounts;
 }

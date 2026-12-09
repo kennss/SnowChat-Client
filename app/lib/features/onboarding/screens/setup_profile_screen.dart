@@ -3,7 +3,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-03-30
-/// @lastUpdated 2026-11-27 (wallet removed: the passcode line no longer speaks of transactions; no
+/// @lastUpdated 2026-12-08 (text fields ask the keyboard not to learn what is typed — enableIMEPersonalizedLearning: false, W-16). Earlier 2026-11-27 (wallet removed: the passcode line no longer speaks of transactions; no
 ///              AppConfig). Earlier 2026-11-22 (the Next / Done bar is in the fields' TextFieldTapRegion — the app-wide
 ///              tap-outside dismissal removed it on pointer-down and Next never fired). Earlier 2026-11-22 (passcode kinds — "Passcode options": 6 digits / custom numeric / custom
 ///              alphanumeric, validated by kind, stored by PasscodeStore; the wallet is named only when
@@ -385,6 +385,7 @@ class _SetupProfileScreenState extends ConsumerState<SetupProfileScreen> {
 
                       // Nickname field
                       TextField(
+                      enableIMEPersonalizedLearning: false,
                       controller: _nicknameController,
                       focusNode: _nicknameFocus,
                       onChanged: (_) => _validate(),
@@ -475,6 +476,7 @@ class _SetupProfileScreenState extends ConsumerState<SetupProfileScreen> {
 
                     // PIN field
                     TextField(
+                      enableIMEPersonalizedLearning: false,
                       controller: _pinController,
                       focusNode: _pinFocus,
                       onChanged: (_) => _validate(),
@@ -540,6 +542,7 @@ class _SetupProfileScreenState extends ConsumerState<SetupProfileScreen> {
 
                     // PIN confirm field
                     TextField(
+                      enableIMEPersonalizedLearning: false,
                       controller: _pinConfirmController,
                       focusNode: _pinConfirmFocus,
                       onChanged: (_) => _validate(),

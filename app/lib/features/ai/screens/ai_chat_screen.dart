@@ -4,7 +4,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-04-10
-/// @lastUpdated 2026-04-26 (header + inline English translation; AI dedicated conversation screen)
+/// @lastUpdated 2026-12-08 (text fields ask the keyboard not to learn what is typed — enableIMEPersonalizedLearning: false, W-16). Earlier 2026-04-26 (header + inline English translation; AI dedicated conversation screen)
 ///
 /// @functions
 ///  - AiChatScreen: AI dedicated conversation ConsumerStatefulWidget
@@ -447,6 +447,7 @@ class _AiChatScreenState extends ConsumerState<AiChatScreen> {
         children: [
           Expanded(
             child: TextField(
+              enableIMEPersonalizedLearning: false,
               controller: _inputController,
               style: const TextStyle(color: SnowColors.textPrimary),
               maxLines: 4,

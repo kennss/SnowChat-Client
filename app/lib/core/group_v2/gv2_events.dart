@@ -8,7 +8,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-11-13
-/// @lastUpdated 2026-11-20
+/// @lastUpdated 2026-12-08 (title format v2: an event names the group only from a valid title). Earlier 2026-11-20
 ///
 /// @functions
 ///  - gv2EventText(): the English wording of an event, by its name
@@ -33,9 +33,8 @@ import 'dart:typed_data';
 import 'package:snowchat_zkgroup/snowchat_zkgroup.dart';
 
 import 'gv2_codec.dart';
-import 'gv2_keys.dart';
 import 'gv2_member_check.dart';
-import 'gv2_payloads.dart';
+import 'gv2_payloads_v2.dart';
 
 /// Something that happened in a group. [by] is the account that did it
 /// (null when its ciphertext does not decrypt to an account).
@@ -156,10 +155,8 @@ List<Gv2GroupEvent> gv2DescribeEntry({
 
   String? title() {
     if (entry.titlePayload.isEmpty) return null;
-    return gv2OpenTitlePayload(
-      gv2DeriveStateKey(masterKey, groupId),
-      entry.titlePayload,
-    )?.name;
+    // Only a valid title names the group (design 2026-12-08 §3.2).
+    return gv2OpenValidTitle(masterKey, groupId, entry.titlePayload)?.name;
   }
 
   final by = account(entry.actor);

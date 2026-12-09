@@ -3,7 +3,8 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-03-29
-/// @lastUpdated 2026-12-01 (SC-37: no /pin-login or /pin-reset — the app lock is AppLockGate alone,
+/// @lastUpdated 2026-12-09 (/org-enroll[?restore=true]: joining an organisation — OrgEnrollScreen, stage 3-2).
+///              Earlier 2026-12-09 (/discover-communities: public listings — DiscoverCommunitiesScreen, design 2026-12-08 §3.10). Earlier 2026-12-09 (/create-group?startOver=<groupId>: start a group over, design 2026-12-08 §6.6). Earlier 2026-12-08 (/join?l=<link>: a community request link — JoinCommunityScreen; communities are group protocol v2 rosters: /contacts is CommunityListScreen (?expand=<groupId>), /create-community, /create-group?roster=<groupId>; the server community routes — /add-channel, /create-channel, /channel-info, /channel-admin, /invite, /join-with-code, /invite-link — are gone; the friend screens live in features/contacts). Earlier 2026-12-01 (SC-37: no /pin-login or /pin-reset — the app lock is AppLockGate alone,
 ///              over every route, the cold start included; the start route is /chat (or onboarding /
 ///              passcode setup); no deeplink rewrite in redirect / errorBuilder — Flutter's own deep
 ///              linking is off and app_links delivers links to the navigation queue; the root
@@ -47,6 +48,7 @@ import '../features/onboarding/screens/backup_phrase_screen.dart';
 import '../features/onboarding/screens/verify_phrase_screen.dart';
 import '../features/onboarding/screens/restore_screen.dart';
 import '../features/onboarding/screens/setup_profile_screen.dart';
+import '../features/onboarding/screens/org_enroll_screen.dart';
 import '../features/chat/screens/conversation_list_screen.dart';
 import '../features/chat/screens/chat_screen.dart';
 import '../features/chat/screens/message_search_screen.dart';
@@ -54,16 +56,11 @@ import '../features/chat/screens/new_chat_screen.dart';
 import '../features/chat/screens/create_group_screen.dart';
 import '../features/group/screens/gv2_group_info_screen.dart';
 import '../features/group/screens/add_group_members_screen.dart';
-import '../features/channels/screens/channel_list_screen.dart';
-import '../features/channels/screens/friend_list_screen.dart';
-import '../features/channels/screens/add_channel_screen.dart';
-import '../features/channels/screens/add_friend_screen.dart';
-import '../features/channels/screens/create_channel_screen.dart';
-import '../features/channels/screens/channel_info_screen.dart';
-import '../features/channels/screens/invite_link_screen.dart';
-import '../features/channels/screens/invite_preview_screen.dart';
-import '../features/channels/screens/join_with_code_screen.dart';
-import '../features/channels/screens/channel_admin_screen.dart';
+import '../features/community/screens/community_list_screen.dart';
+import '../features/community/screens/join_community_screen.dart';
+import '../features/community/screens/discover_communities_screen.dart';
+import '../features/contacts/screens/friend_list_screen.dart';
+import '../features/contacts/screens/add_friend_screen.dart';
 import '../features/contacts/screens/blocked_contacts_screen.dart';
 import '../features/contacts/screens/my_qr_screen.dart';
 import '../features/contacts/widgets/contact_restore_notice.dart';
@@ -159,6 +156,10 @@ final routerProvider = Provider<GoRouter>((ref) {
         path: '/restore',
         builder: (_, __) => const RestoreScreen(),
       ),
+      GoRoute(
+        path: '/org-enroll',
+        builder: (_, state) => OrgEnrollScreen(restore: state.uri.queryParameters['restore'] == 'true'),
+      ),
 
       // --- Phase 8.2 VoIP: single /call route, branches screens by call state ---
       GoRoute(
@@ -200,8 +201,8 @@ final routerProvider = Provider<GoRouter>((ref) {
           GoRoute(
             path: '/contacts',
             pageBuilder: (_, state) => NoTransitionPage(
-              child: ChannelListScreen(
-                expandChannelId: state.uri.queryParameters['expand'],
+              child: CommunityListScreen(
+                expandGroupId: state.uri.queryParameters['expand'],
               ),
             ),
           ),
@@ -228,16 +229,32 @@ final routerProvider = Provider<GoRouter>((ref) {
       GoRoute(
         path: '/create-group',
         parentNavigatorKey: _rootNavigatorKey,
-        // ?community=<id>&name=<name>: pick from that community's roster.
+        // ?roster=<groupId>: pick from that community's roster on this device.
+        // ?startOver=<groupId>: start that group over — its members to pick
+        // from, its kind and details carried over (design 2026-12-08 §6.6).
         builder: (_, state) => CreateGroupScreen(
-          communityId: state.uri.queryParameters['community'],
-          communityName: state.uri.queryParameters['name'],
+          rosterGroupId: state.uri.queryParameters['roster'],
+          startOverGroupId: state.uri.queryParameters['startOver'],
         ),
       ),
       GoRoute(
-        path: '/add-channel',
+        path: '/join',
         parentNavigatorKey: _rootNavigatorKey,
-        builder: (_, __) => const AddChannelScreen(),
+        // ?l=<link>: a community request link (deep link, QR, paste).
+        builder: (_, state) => JoinCommunityScreen(
+          linkText: state.uri.queryParameters['l'] ?? '',
+        ),
+      ),
+      GoRoute(
+        path: '/discover-communities',
+        parentNavigatorKey: _rootNavigatorKey,
+        // Public listings of communities (design 2026-12-08 §3.10).
+        builder: (_, _) => const DiscoverCommunitiesScreen(),
+      ),
+      GoRoute(
+        path: '/create-community',
+        parentNavigatorKey: _rootNavigatorKey,
+        builder: (_, __) => const CreateGroupScreen(community: true),
       ),
       GoRoute(
         path: '/add-friend',
@@ -248,46 +265,6 @@ final routerProvider = Provider<GoRouter>((ref) {
         builder: (_, state) => AddFriendScreen(
           initialId: state.uri.queryParameters['id'],
           initialAccountKeyHex: state.uri.queryParameters['k'],
-        ),
-      ),
-      GoRoute(
-        path: '/create-channel',
-        parentNavigatorKey: _rootNavigatorKey,
-        builder: (_, __) => const CreateChannelScreen(),
-      ),
-      GoRoute(
-        path: '/channel-info/:channelId',
-        parentNavigatorKey: _rootNavigatorKey,
-        builder: (_, state) => ChannelInfoScreen(
-          channelId: state.pathParameters['channelId']!,
-        ),
-      ),
-      GoRoute(
-        path: '/channel-admin/:channelId',
-        parentNavigatorKey: _rootNavigatorKey,
-        builder: (_, state) => ChannelAdminScreen(
-          channelId: state.pathParameters['channelId']!,
-          channelName: state.uri.queryParameters['name'] ?? 'Community',
-        ),
-      ),
-      GoRoute(
-        path: '/invite/:code',
-        parentNavigatorKey: _rootNavigatorKey,
-        builder: (_, state) => InvitePreviewScreen(
-          code: state.pathParameters['code']!,
-        ),
-      ),
-      GoRoute(
-        path: '/join-with-code',
-        parentNavigatorKey: _rootNavigatorKey,
-        builder: (_, __) => const JoinWithCodeScreen(),
-      ),
-      GoRoute(
-        path: '/invite-link/:channelId',
-        parentNavigatorKey: _rootNavigatorKey,
-        builder: (_, state) => InviteLinkScreen(
-          channelId: state.pathParameters['channelId']!,
-          channelName: state.uri.queryParameters['name'] ?? 'Community',
         ),
       ),
       GoRoute(

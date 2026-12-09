@@ -10,7 +10,8 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-11-13
-/// @lastUpdated 2026-11-21 (X1: isBlocked — invites from blocked accounts are dropped; P5.6: pumps called during a run share it and run once more after; the outbox records what became of a message through the sink, in its own transaction; the pump wakes when the delayed backup write is due; P5.6: until this install has looked at the backup, envelopes of groups it may bring back are kept — groupsKnown for the inbox and the pairwise service). Earlier 2026-11-21 (invite rows of the inbox go to the group actions (messaging.attachInvites)). Earlier 2026-11-21 (P5.6: no autoAccept — every invite waits for the user). Earlier 2026-11-21 (a timer also for rows waiting for the change log (gv2SyncWaitRetry)). Earlier 2026-11-20 (the server keys this build trusts are passed to the credentials)
+/// @lastUpdated 2026-12-09 (orgProof / memberOrgProof: organisation account proofs in member payloads — §6.4).
+///              Earlier 2026-12-09 (public listings are kept up on every pump — maintainListings, §3.10; listingKey). Earlier 2026-12-09 (start overs are finished on every pump — finishStartOvers, §6.6). Earlier 2026-12-08 (join requests are handled on every pump — handleJoinRequests; the link store goes to the group actions; the endorsements a change notice carries go to Gv2Credentials.acceptEndorsements; nameCertificate / nameCertKeys: the name certificate in this account's member payload, the join names of the others). Earlier 2026-11-21 (X1: isBlocked — invites from blocked accounts are dropped; P5.6: pumps called during a run share it and run once more after; the outbox records what became of a message through the sink, in its own transaction; the pump wakes when the delayed backup write is due; P5.6: until this install has looked at the backup, envelopes of groups it may bring back are kept — groupsKnown for the inbox and the pairwise service). Earlier 2026-11-21 (invite rows of the inbox go to the group actions (messaging.attachInvites)). Earlier 2026-11-21 (P5.6: no autoAccept — every invite waits for the user). Earlier 2026-11-21 (a timer also for rows waiting for the change log (gv2SyncWaitRetry)). Earlier 2026-11-20 (the server keys this build trusts are passed to the credentials)
 ///
 /// @functions
 ///  - Gv2Runtime.receive(): rows of the group queue — store, acknowledge,
@@ -104,6 +105,10 @@ class Gv2Runtime {
   /// key backup and
   /// [backupKey] returns the key that seals it; [backupWriteDelay] draws
   /// how long after a change of the list it is written (tests: none).
+  /// [nameCertificate] returns this account's name certificate (null when
+  /// none can be had; never throws) for the member payload, and
+  /// [nameCertKeys] are the server keys that sign name certificates — the
+  /// other members' join names are read with them.
   Gv2Runtime({
     required SnowDatabase db,
     required String mySnowId,
@@ -112,6 +117,7 @@ class Gv2Runtime {
     required Gv2PairwiseCrypto crypto,
     required Future<String> Function() myDeviceId,
     required Future<Gv2SigningKey> Function(Uint8List groupId) memberKey,
+    required Future<Gv2SigningKey> Function(Uint8List groupId) listingKey,
     required Future<Uint8List> Function(Uint8List groupId, int issuedAtMs)
     memberCert,
     required Future<Uint8List> Function() accountPublicKey,
@@ -122,6 +128,10 @@ class Gv2Runtime {
     required Gv2BackupApi backupApi,
     required Future<Uint8List> Function() backupKey,
     required Gv2TrustedServerKeys trustedKeys,
+    Future<Uint8List?> Function()? nameCertificate,
+    List<Uint8List> nameCertKeys = const [],
+    Future<Uint8List?> Function()? orgProof,
+    Future<void> Function(String snowId, Uint8List accountPub, Uint8List proof)? memberOrgProof,
     String? baseUrl,
     Duration Function()? backupWriteDelay,
     required Future<bool> Function(String snowId) isBlocked,
@@ -142,6 +152,8 @@ class Gv2Runtime {
       transport: transport,
       credentials: credentials,
       pinnedAccountKey: pinnedAccountKey,
+      nameCertKeys: nameCertKeys,
+      memberOrgProof: memberOrgProof,
     );
     pairwise = Gv2PairwiseService(
       groups: groups_,
@@ -162,6 +174,9 @@ class Gv2Runtime {
       sync: sync,
       sink: sink,
       mySnowId: mySnowId,
+      // The endorsements a change notice carries (design 2026-12-08 §3.11).
+      acceptEndorsements: (groupId, revision, response) => credentials
+          .acceptEndorsements(groupId, revision: revision, response: response),
       onQueued: _flush,
     );
     inbox = Gv2Inbox(
@@ -189,6 +204,11 @@ class Gv2Runtime {
       memberKey: memberKey,
       memberCert: memberCert,
       sendInvite: sendInvite,
+      nameCertificate: nameCertificate,
+      orgProof: orgProof,
+      links: db.gv2LinkStore,
+      listings: db.gv2ListingStore,
+      listingKey: listingKey,
       tokens: tokens,
       send: transport.send,
       myDeviceId: myDeviceId,
@@ -288,6 +308,15 @@ class Gv2Runtime {
       // Invites that were stored while the server could not be reached,
       // and groups taken from the backup.
       await groups.resume();
+      // Join requests of communities this account administers (design
+      // 2026-12-08 §3.5): checked, then invited or kept for approval.
+      await groups.handleJoinRequests();
+      // Groups this account started over (design 2026-12-08 §6.6): once the
+      // server has the new group, the picture and the moved notice.
+      await groups.finishStartOvers();
+      // This account's public listings (design 2026-12-08 §3.10): sent,
+      // renewed before their links end, updated, withdrawn.
+      await groups.maintainListings();
       // The list changes with what was just handled. (An install that
       // could not look at the backup above does not ask twice in a pump.)
       if (_restored) await _syncBackup();
@@ -372,6 +401,14 @@ class Gv2Runtime {
         final retry = now + gv2SyncWaitRetry.inMilliseconds;
         if (at == null || retry < at) at = retry;
       }
+      // Public listings: a record the server has not taken yet, a link that
+      // is about to end.
+      final listingDue = await _db.gv2ListingStore.nextWakeMs(
+        nowMs: now,
+        renewBeforeMs: gv2ListingRenewBefore.inMilliseconds,
+        retryMs: gv2ListingRetry.inMilliseconds,
+      );
+      if (listingDue != null && (at == null || listingDue < at)) at = listingDue;
       // The delayed write of the backup (made by the pump it wakes).
       final backupDue = await backup.writeDueAtMs();
       if (backupDue != null && (at == null || backupDue < at)) at = backupDue;

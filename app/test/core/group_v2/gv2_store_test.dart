@@ -11,7 +11,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-11-13
-/// @lastUpdated 2026-11-21 (P5.6: pruneOld, shedding a group no longer this account's, forgetGone). Earlier 2026-11-13
+/// @lastUpdated 2026-12-09 (watchInviterChecks: an invite is listed once its inviter is checked, with its confirmed join name). Earlier 2026-12-08 (the last valid title stays when a new title does not open or names the other kind, and through dropState; the join name of a confirmed member). Earlier 2026-11-21 (P5.6: pruneOld, shedding a group no longer this account's, forgetGone). Earlier 2026-11-13
 ///
 /// @functions
 ///  - main(): the test groups below.
@@ -174,6 +174,7 @@ void main() {
         nowMs: _now,
       );
       expect((await f.row()).title, isNull);
+      expect((await f.row()).validTitlePayload, isNull);
       // The state itself is intact.
       expect(await f.store.loadState(f.g.id), isNotNull);
     });
@@ -200,6 +201,57 @@ void main() {
       expect((await f.member(f.bob)).joinedRevision, 1);
       expect(gv2StateHash((await f.store.loadState(f.g.id))!),
           gv2StateHash(f.g.states[1]));
+    });
+
+    test('a title that does not open, or names the other kind, keeps the last '
+        'valid one — through dropState too', () async {
+      final valid = f.g.states[0].titlePayload;
+      final otherKind = f.g.kind == Gv2GroupKind.chat
+          ? Gv2GroupKind.roster
+          : Gv2GroupKind.chat;
+      f.g.change(f.alice, const [Gv2SetTitle()],
+          newTitlePayload: f.g.titlePayload('Odd', kind: otherKind)); // 1
+      await f.advanceFrom(0);
+      var row = await f.row();
+      expect(row.title, 'Snow');
+      expect(row.validTitlePayload, valid);
+      expect(row.titlePayload, f.g.states[1].titlePayload);
+
+      f.g.change(f.alice, const [Gv2SetTitle()],
+          newTitlePayload: f.g.titlePayload('Sealed elsewhere',
+              key: gv2DeriveHintKey(f.g.masterKey, f.g.groupId))); // 2
+      await f.advanceFrom(1);
+      expect((await f.row()).title, 'Snow');
+
+      await f.store.dropState(f.g.id);
+      row = await f.row();
+      expect(row.title, 'Snow');
+      expect(row.validTitlePayload, valid);
+
+      await f.store.installState(state: f.g.states[2], headSig: f.g.headSig(2));
+      f.g.change(f.alice, const [Gv2SetTitle()], newTitle: 'Winter'); // 3
+      await f.advanceFrom(2);
+      row = await f.row();
+      expect(row.title, 'Winter');
+      expect(row.validTitlePayload, f.g.states[3].titlePayload);
+    });
+
+    test('a confirmed member keeps the name it joined with', () async {
+      f.g.accept(f.bob);
+      await f.advanceFrom(0);
+      final result = f.confirmed(f.bob, 1);
+      await f.store.saveMemberChecks(f.g.id, [
+        Gv2MemberCheckResult(
+          ciphertext: result.ciphertext,
+          joinedRevision: result.joinedRevision,
+          state: result.state,
+          snowId: result.snowId,
+          accountPublicKey: result.accountPublicKey,
+          certIssuedAtMs: result.certIssuedAtMs,
+          joinName: 'Bob',
+        ),
+      ]);
+      expect((await f.member(f.bob)).joinName, 'Bob');
     });
 
     test('can skip over several revisions at once', () async {
@@ -460,6 +512,65 @@ void main() {
       expect(row.invitedBySnowId, g.person('alice').snowId);
       expect(await f.store.loadState(g.id), isNull);
       expect(await f.store.memberRows(g.id), isEmpty);
+    });
+
+    test("an invite names its inviter by the join name this device confirmed",
+        () async {
+      final alice = f.alice;
+      expect(await invited(), isTrue);
+      expect(await f.store.watchInviterChecks().first, isEmpty,
+          reason: 'no state, no member rows');
+      await f.store.installState(state: g.states[1], headSig: g.headSig(1));
+      expect(await f.store.watchInviterChecks().first, isEmpty,
+          reason: 'the inviter is not checked yet');
+
+      final checked = f.confirmed(alice, 0);
+      await f.store.saveMemberChecks(g.id, [
+        Gv2MemberCheckResult(
+          ciphertext: checked.ciphertext,
+          joinedRevision: checked.joinedRevision,
+          state: checked.state,
+          snowId: checked.snowId,
+          accountPublicKey: checked.accountPublicKey,
+          certIssuedAtMs: checked.certIssuedAtMs,
+          joinName: 'Alice',
+        ),
+      ]);
+      expect(await f.store.watchInviterChecks().first, {g.id: 'Alice'});
+    });
+
+    test('an inviter checked without a name — confirmed with no name '
+        'certificate, or not confirmed — is checked, with no name', () async {
+      expect(await invited(), isTrue);
+      await f.store.installState(state: g.states[1], headSig: g.headSig(1));
+      await f.store.saveMemberChecks(g.id, [f.confirmed(f.alice, 0)]);
+      expect(await f.store.watchInviterChecks().first, {g.id: null});
+
+      final other = Gv2TestGroup('other');
+      final dave = other.person('dave');
+      other.create(dave, invite: [other.person('bob')]);
+      await f.store.insertAnchored(
+        groupId: other.groupId,
+        masterKey: other.masterKey,
+        myCiphertext: other.person('bob').ciphertext,
+        protocolVersion: gv2ProtocolVersion,
+        revision: 0,
+        chain: other.states[0].chain,
+        stateHash: gv2StateHash(other.states[0]),
+        membership: Gv2Membership.invited,
+        inviteSeed: other.inviteKeyOf(other.person('bob')).seed,
+        invitedBySnowId: dave.snowId,
+      );
+      await f.store.installState(state: other.states[0], headSig: other.headSig(0));
+      await f.store.saveMemberChecks(other.id, [
+        Gv2MemberCheckResult(
+          ciphertext: dave.key,
+          joinedRevision: 0,
+          state: Gv2MemberCheckState.certificate,
+          snowId: dave.snowId,
+        ),
+      ]);
+      expect(await f.store.watchInviterChecks().first, {g.id: null, other.id: null});
     });
 
     test('a second invite for the same group does not replace the anchor',

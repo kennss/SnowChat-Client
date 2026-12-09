@@ -11,7 +11,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-11-13
-/// @lastUpdated 2026-11-21 (the result names the inviter of each member that joined). Earlier 2026-11-20 (an invalid_entry freeze judged again by a later build)
+/// @lastUpdated 2026-12-08 (title and member payload format v2; a change notice followed without the server — applyNotice). Earlier 2026-11-21 (the result names the inviter of each member that joined). Earlier 2026-11-20 (an invalid_entry freeze judged again by a later build)
 ///
 /// @functions
 ///  - main(): the test groups below.
@@ -30,7 +30,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:snowchat/core/group_v2/gv2_codec.dart';
 import 'package:snowchat/core/group_v2/gv2_credentials.dart';
 import 'package:snowchat/core/group_v2/gv2_keys.dart';
-import 'package:snowchat/core/group_v2/gv2_payloads.dart';
+import 'package:snowchat/core/group_v2/gv2_payloads_v2.dart';
 import 'package:snowchat/core/group_v2/gv2_store.dart';
 import 'package:snowchat/core/group_v2/gv2_sync.dart';
 import 'package:snowchat/core/group_v2/gv2_transport.dart';
@@ -332,6 +332,87 @@ void main() {
       expect(row.revision, 0);
       expect(row.membership, Gv2Membership.active);
       expect(row.hold, Gv2Hold.none);
+    });
+  });
+
+  group('a change notice (design 2026-12-08 §3.11)', () {
+    Gv2LogEntry served(int revision, {Uint8List? headSig, Uint8List? entry}) =>
+        Gv2LogEntry(
+          revision: revision,
+          entry: entry ?? gv2EncodeEntry(g.log[revision]),
+          headSig: headSig ?? g.headSig(revision),
+        );
+
+    test('the next revision is followed without asking the server, and the '
+        'row keeps its entry', () async {
+      await d.created(alice);
+      g.accept(bob); // 1
+      final sync = d.sync();
+      final result = (await sync.applyNotice(g.id, served(1)))!;
+      expect(result.status, Gv2SyncStatus.advanced);
+      expect(result.applied.map((e) => e.revision), [1]);
+      expect(result.invitedBy, {bob.key: alice.key});
+      expect(server.logCalls, 0);
+      expect(server.snapshotCalls, 0);
+      final row = await d.row();
+      expect(row.revision, 1);
+      expect(row.headSig, g.headSig(1));
+      expect(row.headEntry, gv2EncodeEntry(g.log[1]));
+      expect((await d.store.head(g.id, 1))!.chain, g.states[1].chain);
+      // Not a sync to the server's head: nothing says the log ends here.
+      expect(row.lastSyncAtMs, isNot(_now));
+      // A sync goes on from there.
+      g.decline(carol); // 2
+      expect((await sync.sync(g.id)).applied.map((e) => e.revision), [2]);
+    });
+
+    test('anything else is left to a sync: another revision, a head the '
+        'server did not sign, an entry altered, a group on hold', () async {
+      await d.created(alice);
+      g.accept(bob); // 1
+      g.decline(carol); // 2
+      final sync = d.sync();
+      expect(await sync.applyNotice(g.id, served(2)), isNull, reason: 'a gap');
+      expect(await sync.applyNotice(g.id, served(0)), isNull, reason: 'behind');
+      expect(
+          await sync.applyNotice(
+              g.id, served(1, headSig: Gv2SigningKey.fromSeed(gv2TestSha('not the server')).sign(
+                  gv2HeadMessage(g.groupId, 1, g.states[1].chain)))),
+          isNull,
+          reason: 'another signer');
+      final altered = gv2EncodeEntry(g.log[1]);
+      altered[altered.length - 1] ^= 0x01;
+      expect(await sync.applyNotice(g.id, served(1, entry: altered)), isNull,
+          reason: 'altered');
+      expect(await sync.applyNotice(g.id, served(1, entry: Uint8List(3))), isNull,
+          reason: 'not an entry');
+      expect((await d.row()).revision, 0);
+      expect(server.logCalls, 0);
+
+      await d.store.setHold(g.id, Gv2Hold.updateRequired);
+      expect(await sync.applyNotice(g.id, served(1)), isNull, reason: 'on hold');
+      expect((await d.row()).revision, 0);
+    });
+
+    test('a sync asked for meanwhile waits for it, and it for a sync',
+        () async {
+      await d.created(alice);
+      g.accept(bob); // 1
+      g.decline(carol); // 2
+      final sync = d.sync();
+      final notice = sync.applyNotice(g.id, served(1));
+      final full = sync.sync(g.id);
+      expect((await notice)!.applied.map((e) => e.revision), [1]);
+      expect((await full).applied.map((e) => e.revision), [2]);
+
+      final device = _Device(g, server);
+      addTearDown(device.db.close);
+      await device.created(alice);
+      final other = device.sync();
+      final first = other.sync(g.id);
+      final late = other.applyNotice(g.id, served(1));
+      expect((await first).toRevision, 2);
+      expect(await late, isNull, reason: 'the sync already passed revision 1');
     });
   });
 
@@ -891,7 +972,7 @@ void main() {
       g.accept(bob); // 1: an honest member
       // 2: carol joins with a payload sealed under another key.
       g.accept(carol,
-          payload: gv2SealMemberPayload(
+          payload: gv2SealMemberPayloadV2(
               gv2DeriveHintKey(g.masterKey, g.groupId),
               carol.payload(g.groupId, issuedAtMs: _now)));
       g.invite(alice, dave); // 3
@@ -900,7 +981,7 @@ void main() {
       g.invite(alice, erin); // 5
       // 6: erin joins with a certificate made for another group.
       g.accept(erin,
-          payload: gv2SealMemberPayload(
+          payload: gv2SealMemberPayloadV2(
               g.stateKey,
               erin.payload(Gv2TestGroup('other').groupId, issuedAtMs: _now)));
       g.invite(alice, frank); // 7: still pending
@@ -995,10 +1076,10 @@ void main() {
       final owner = titled.person('alice');
       titled.create(
         owner,
-        titlePayloadBytes: gv2SealTitlePayload(
+        titlePayloadBytes: gv2SealTitleV2(
           titled.stateKey,
-          Gv2TitlePayload(
-            name: 'Keys',
+          titled.title(
+            'Keys',
             serverKeyHash: gv2ServerKeyHash(
               serverPublicParams: params,
               headPublicKey: titled.headKey.publicKey,

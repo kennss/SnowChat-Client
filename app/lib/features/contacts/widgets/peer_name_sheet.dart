@@ -7,7 +7,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-12-07
-/// @lastUpdated 2026-12-07 (the safety number line shows the three trust states — design
+/// @lastUpdated 2026-12-08 (text fields ask the keyboard not to learn what is typed — enableIMEPersonalizedLearning: false, W-16). Earlier 2026-12-07 (the safety number line shows the three trust states — design
 ///              2026-12-07-peer-trust-shield)
 ///
 /// @functions
@@ -146,6 +146,7 @@ class _PeerNameSheetState extends ConsumerState<_PeerNameSheet> {
                 ),
                 const SizedBox(height: SnowSizes.md),
                 TextField(
+                  enableIMEPersonalizedLearning: false,
                   key: const ValueKey('peer-alias-field'),
                   controller: _controller,
                   autofocus: true,

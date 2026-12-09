@@ -19,7 +19,8 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-04-21
-/// @lastUpdated 2026-12-01 (button and notification text in English, the same as CallKitManager.showIncoming). Earlier 2026-11-30 (the nonce is a UUID only — the 43-char base64url form is gone on both sides). Earlier 2026-11-23 (IOSParams.includesCallsInRecents: false (§7.1); the anonymous
+/// @lastUpdated 2026-12-09 (R-07 / F-15: the window keeps its push nonce in the plugin's extra; handleCancel ends a
+///              window only when the cancel push names that window's id AND its nonce). Earlier 2026-12-01 (button and notification text in English, the same as CallKitManager.showIncoming). Earlier 2026-11-30 (the nonce is a UUID only — the 43-char base64url form is gone on both sides). Earlier 2026-11-23 (IOSParams.includesCallsInRecents: false (§7.1); the anonymous
 ///              name is CallKitManager's kAnonymousCallName). Earlier 2026-05-05 (Z-fix: prefer data['callId'] over data['nonce']
 ///              for CallKitParams.id. Unifies Telecom Connection id with the
 ///              main isolate's socket-path registration → fork same-id dedup
@@ -29,6 +30,8 @@
 ///
 /// @functions
 ///  - VoipPushHandler.handleIncomingCall(data): FCM data payload → CallKit display (Android only)
+///  - VoipPushHandler.handleCancel(data): a call_cancel push → end the window it names, if its nonce matches
+///  - VoipPushHandler.cancelTarget(activeCalls, data): the window id a cancel push may end, or null (pure; tests)
 library;
 
 import 'dart:io' show Platform;
@@ -46,7 +49,40 @@ final _noncePattern = RegExp(
   r'^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$',
 );
 
+/// The key of the push nonce in a window's CallKit extra (Android).
+const _pushNonceKey = 'pushNonce';
+
 class VoipPushHandler {
+  /// Called from the FCM background isolate when a `type == 'call_cancel'`
+  /// message arrives (Android). Ends the ringing window the push names only
+  /// when that window was raised by this device's incoming-call push for the
+  /// same nonce (F-15): the server sends a cancel for the caller's own pending
+  /// call, and the app does not take a callId alone as proof of that.
+  static Future<void> handleCancel(Map<String, dynamic> data) async {
+    final target = cancelTarget(await FlutterCallkitIncoming.activeCalls(), data);
+    if (target == null) return;
+    await FlutterCallkitIncoming.endCall(target);
+  }
+
+  /// The id of the window [data] (a call_cancel push) may end among
+  /// [activeCalls] (the plugin's list): one whose id is the push's callId and
+  /// whose extra holds the push's nonce. Null otherwise.
+  static String? cancelTarget(Object? activeCalls, Map<String, dynamic> data) {
+    final callId = data['callId'];
+    final nonce = data['nonce'];
+    if (callId is! String || !_noncePattern.hasMatch(callId)) return null;
+    if (nonce is! String || !_noncePattern.hasMatch(nonce)) return null;
+    if (activeCalls is! List) return null;
+    for (final call in activeCalls) {
+      if (call is! Map) continue;
+      final extra = call['extra'];
+      if (call['id'] == callId && extra is Map && extra[_pushNonceKey] == nonce) {
+        return callId;
+      }
+    }
+    return null;
+  }
+
   /// Called from the FCM background isolate when a `type == 'incoming_call'` message arrives.
   ///
   /// Allowed input: `{ nonce: <UUID>, callId?: <UUID>, expiresAt?: <unix ms str> }`.
@@ -93,6 +129,9 @@ class VoipPushHandler {
 
     final params = CallKitParams(
       id: unifiedId,
+      // F-15: the push nonce this window was raised for — a cancel push must
+      // name it as well as the window id (handleCancel).
+      extra: <String, dynamic>{_pushNonceKey: nonce},
       nameCaller: kAnonymousCallName, // Anonymous (Signal pattern, §25.3)
       handle: '', // No phone number / snow ID exposure
       type: 0, // audio only

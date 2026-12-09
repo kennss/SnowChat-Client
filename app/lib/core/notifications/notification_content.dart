@@ -9,12 +9,12 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-11-29
-/// @lastUpdated 2026-11-29
+/// @lastUpdated 2026-12-08 (a notification nobody chose a level for shows the name only — with or without an app passcode; W-18). Earlier 2026-11-29
 ///
 /// @functions
 ///  - NotificationContent: the three levels (stored value, label, description)
 ///  - NotificationContent.fromStored(): the level of a stored value, or null
-///  - defaultNotificationContent(): the level when none was chosen
+///  - defaultNotificationContent: the level when none was chosen (name only)
 ///  - NotificationText: title + body of one notification
 ///  - messageNotificationText() / groupMessageNotificationText() /
 ///    groupInviteNotificationText() / friendNotificationText(): the wording
@@ -53,13 +53,12 @@ enum NotificationContent {
   }
 }
 
-/// The level when the user never chose one: with an app passcode the lock
-/// screen does not show what was written ([NotificationContent.nameOnly]);
-/// without one, as before ([NotificationContent.nameAndMessage]).
-NotificationContent defaultNotificationContent({required bool hasPasscode}) =>
-    hasPasscode
-        ? NotificationContent.nameOnly
-        : NotificationContent.nameAndMessage;
+/// The level when the user never chose one: who wrote, not what. The text of a
+/// notification also lands in the system's notification history (Android 11+
+/// keeps it 24 hours when the user turned that on), outside the app lock and the
+/// encrypted database, so the message itself is shown only when the user asks.
+const NotificationContent defaultNotificationContent =
+    NotificationContent.nameOnly;
 
 /// The title and body of one notification.
 typedef NotificationText = ({String title, String body});

@@ -11,7 +11,8 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-11-13
-/// @lastUpdated 2026-11-21 (P5.6: inviteInLog() — an invite checked against the server's log without storing anything). Earlier 2026-11-21 (the result names who invited each member that joined, for the inviter's head confirm). Earlier 2026-11-20 (an invalid_entry freeze is judged again once per app run). Earlier 2026-11-13
+/// @lastUpdated 2026-12-09 (memberOrgProof: a confirmed member's organisation proof goes to the app — §6.4).
+///              Earlier 2026-12-08 (applyNotice(): the entry a change notice carried is followed without asking the server when it is the next revision and passes the checks of a log page — design §3.11; a sync keeps the entry of its new head. Member payload v2: member checks read the join name with nameCertKeys; titleMatchesServerKeys reads the last valid title). Earlier 2026-11-21 (P5.6: inviteInLog() — an invite checked against the server's log without storing anything). Earlier 2026-11-21 (the result names who invited each member that joined, for the inviter's head confirm). Earlier 2026-11-20 (an invalid_entry freeze is judged again once per app run). Earlier 2026-11-13
 ///
 /// @functions
 ///  - Gv2Sync.sync(groupId): load the anchor's state if missing, then follow
@@ -94,7 +95,7 @@ import 'gv2_credentials.dart';
 import 'gv2_invite.dart' show Gv2InviteMessage;
 import 'gv2_keys.dart';
 import 'gv2_member_check.dart';
-import 'gv2_payloads.dart';
+import 'gv2_payloads_v2.dart';
 import 'gv2_state_machine.dart';
 import 'gv2_store.dart';
 import 'gv2_transport.dart';
@@ -216,6 +217,12 @@ Gv2Membership gv2StandingAfter({
 /// What the messaging layer uses of [Gv2Sync] (gv2_messaging.dart).
 abstract interface class Gv2LogSync {
   Future<Gv2SyncResult> sync(String groupId);
+
+  /// Follow [served] — the entry a change notice carried, with the server's
+  /// signature over the head after it — when it is the next revision of
+  /// [groupId] (see Gv2Sync.applyNotice). Null when it was not applied: the
+  /// caller syncs.
+  Future<Gv2SyncResult?> applyNotice(String groupId, Gv2LogEntry served);
   Future<Gv2MemberCheckSummary> checkMembers(String groupId);
 
   /// Whether the server's log bears out [invite] at the point it names (see
@@ -232,6 +239,9 @@ class Gv2Sync implements Gv2LogSync {
   final Gv2Transport _transport;
   final Gv2Credentials _credentials;
   final Gv2PinnedAccountKey _pinnedAccountKey;
+
+  /// Server keys this build trusts for name certificates: a member's join name is read with them.
+  final List<Uint8List> _nameCertKeys;
   final int Function() _nowMs;
 
   /// Entries per request (null = the server's maximum).
@@ -245,6 +255,10 @@ class Gv2Sync implements Gv2LogSync {
 
   final Map<String, Future<Gv2SyncResult>> _running = {};
 
+  /// A change notice being applied, per group: a sync asked for meanwhile
+  /// starts after it (and the reverse — applyNotice waits for a sync).
+  final Map<String, Future<void>> _applying = {};
+
   /// Frozen groups whose invalid_entry evidence this run judged again.
   final Set<String> _rejudged = {};
 
@@ -253,15 +267,22 @@ class Gv2Sync implements Gv2LogSync {
     required Gv2Transport transport,
     required Gv2Credentials credentials,
     required Gv2PinnedAccountKey pinnedAccountKey,
+    List<Uint8List> nameCertKeys = const [],
     int Function()? nowMs,
     this.pageLimit,
     this.verifyInIsolateFrom = 8,
     this.checkInIsolateFrom = 16,
+    this.memberOrgProof,
   })  : _store = store,
         _transport = transport,
         _credentials = credentials,
         _pinnedAccountKey = pinnedAccountKey,
+        _nameCertKeys = List.unmodifiable(nameCertKeys),
         _nowMs = nowMs ?? (() => DateTime.now().millisecondsSinceEpoch);
+
+  /// Stage 4 (design 2026-12-08 §6.4): a confirmed member's organisation proof
+  /// with its confirmed account key — OrgProofService.receive. Null: dropped.
+  final Future<void> Function(String snowId, Uint8List accountPub, Uint8List proof)? memberOrgProof;
 
   // ---------------------------------------------------------------------------
   // Sync
@@ -274,7 +295,10 @@ class Gv2Sync implements Gv2LogSync {
   Future<Gv2SyncResult> sync(String groupId) {
     final running = _running[groupId];
     if (running != null) return running;
-    final future = _sync(groupId);
+    final applying = _applying[groupId];
+    final future = applying == null
+        ? _sync(groupId)
+        : applying.then((_) => _sync(groupId));
     _running[groupId] = future;
     return future.whenComplete(() => _running.remove(groupId));
   }
@@ -336,6 +360,95 @@ class Gv2Sync implements Gv2LogSync {
       // what is stored now.
       return end(Gv2SyncStatus.retry);
     }
+  }
+
+  /// Follow the entry a change notice carried ([served]: the encoded entry
+  /// and the server's signature over the head after it) without asking the
+  /// server — when the group is loaded, on no hold, and [served] is exactly
+  /// its next revision. The entry is checked as a log page is: it extends
+  /// the chain this device holds, the rules accept it, its actor signed it,
+  /// and the server's head key (the one this build trusts) signed the head
+  /// after it. Who carried it adds nothing (design 2026-12-08 §3.11).
+  ///
+  /// Returns what a sync that applied that one entry returns, or null when
+  /// it was not applied — another revision, a check that fails, anything
+  /// that would make a sync freeze or hold the group: the caller syncs, and
+  /// the log decides. The group is not marked as synced (the server's head
+  /// is not known).
+  @override
+  Future<Gv2SyncResult?> applyNotice(String groupId, Gv2LogEntry served) async {
+    // Wait for a sync of the group under way; nothing may start between the
+    // check and the mark below (no await in between).
+    while (true) {
+      final running = _running[groupId];
+      final applying = _applying[groupId];
+      if (running == null && applying == null) break;
+      try {
+        await (running ?? applying);
+      } catch (_) {
+        // Its own caller sees its failure.
+      }
+    }
+    final done = Completer<void>();
+    _applying[groupId] = done.future;
+    try {
+      return await _applyNotice(groupId, served);
+    } on Gv2NetworkException {
+      return null;
+    } on Gv2ApiException {
+      return null;
+    } on Gv2CredentialException {
+      return null;
+    } on Gv2StoreConflict {
+      return null;
+    } on Gv2StoreCorruption {
+      return null;
+    } finally {
+      _applying.remove(groupId);
+      done.complete();
+    }
+  }
+
+  Future<Gv2SyncResult?> _applyNotice(String groupId, Gv2LogEntry served) async {
+    final row = await _store.group(groupId);
+    const inside = {Gv2Membership.active, Gv2Membership.awaitingConfirm};
+    if (row == null ||
+        !row.stateLoaded ||
+        row.hold != Gv2Hold.none ||
+        !inside.contains(row.membership)) {
+      return null;
+    }
+    final state = await _store.loadState(groupId);
+    if (state == null || served.revision != state.revision + 1) return null;
+    final headKey = (await _credentials.serverKeys()).headPublicKey;
+    final out = _verifyPage(_PageInput(
+      state: state,
+      groupId: gv2Unhex(groupId),
+      headKey: headKey,
+      entries: [served],
+      myCiphertext: row.myCiphertext,
+      membership: row.membership,
+      anchorHeadSig: row.headSig,
+    ));
+    if (out.stop != _PageStop.none || out.applied.length != 1) return null;
+    await _store.advance(
+      from: state,
+      to: out.state,
+      headSig: out.headSig!,
+      membership: out.membership,
+      removalRevision: out.removalRevision,
+      points: [Gv2LogPoint(out.state.revision, out.state.chain)],
+      headEntry: served.entry,
+      removedByRemove: gv2RemovedBy(out.applied),
+    );
+    return Gv2SyncResult(
+      Gv2SyncStatus.advanced,
+      fromRevision: state.revision,
+      toRevision: out.state.revision,
+      membership: out.membership,
+      applied: out.applied,
+      invitedBy: out.invitedBy,
+    );
   }
 
   /// Run [call] with a presentation for [masterKey]. When the server refuses
@@ -566,6 +679,12 @@ class Gv2Sync implements Gv2LogSync {
               for (final e in out.applied)
                 Gv2LogPoint(e.revision, out.chains[e.revision]!),
             ],
+            // The entry of the new head, as served: carried by this
+            // device's change notices (design 2026-12-08 §3.11).
+            headEntry: page.entries
+                .firstWhere((e) => e.revision == out.state.revision)
+                .entry,
+            removedByRemove: gv2RemovedBy(out.applied),
           );
           state = out.state;
           membership = out.membership;
@@ -659,6 +778,7 @@ class Gv2Sync implements Gv2LogSync {
         masterKey: row.masterKey,
         stateKey: stateKey,
         groupId: groupIdBytes,
+        nameCertKeys: _nameCertKeys,
         members: [
           for (final m in batch)
             _CheckMember(m.ciphertext, m.memberPub, m.memberPayload, m.joinedRevision),
@@ -687,6 +807,20 @@ class Gv2Sync implements Gv2LogSync {
         results.add(result);
       }
       final applied = await _store.saveMemberChecks(groupId, results);
+      // Stage 4 (§6.4): a confirmed member's organisation proof, for its
+      // confirmed account key. Its failure does not fail the sync.
+      final orgProofs = memberOrgProof;
+      if (orgProofs != null) {
+        for (final r in results) {
+          final proof = r.orgProof;
+          if (r.state != Gv2MemberCheckState.confirmed || proof == null) continue;
+          try {
+            await orgProofs(r.snowId!, r.accountPublicKey!, proof);
+          } catch (_) {
+            // Not kept now: the member payload carries it again at the next check.
+          }
+        }
+      }
       for (final r in results) {
         if (r.state == Gv2MemberCheckState.confirmed) {
           confirmed++;
@@ -718,15 +852,16 @@ class Gv2Sync implements Gv2LogSync {
     return Gv2MemberCheckSummary(confirmed, unconfirmed);
   }
 
-  /// Whether the title of [groupId] commits to the server keys this device
-  /// holds. Null when the title does not open (or the group is unknown). A
+  /// Whether the valid title of [groupId] (the last one this device accepted)
+  /// commits to the server keys this device holds. Null when no valid title
+  /// was seen (or the group is unknown). A
   /// mismatch means the group was created under other server keys than the
   /// ones this device was given.
   Future<bool?> titleMatchesServerKeys(String groupId) async {
     final row = await _store.group(groupId);
-    if (row == null || !row.stateLoaded) return null;
-    final title = gv2OpenTitlePayload(
-        gv2DeriveStateKey(row.masterKey, gv2Unhex(groupId)), row.titlePayload);
+    final payload = row?.validTitlePayload;
+    if (row == null || payload == null) return null;
+    final title = gv2OpenValidTitle(row.masterKey, gv2Unhex(groupId), payload);
     if (title == null) return null;
     final keys = await _credentials.serverKeys();
     return _same(
@@ -983,11 +1118,13 @@ class _CheckInput {
   final Uint8List masterKey;
   final Uint8List stateKey;
   final Uint8List groupId;
+  final List<Uint8List> nameCertKeys;
   final List<_CheckMember> members;
   const _CheckInput({
     required this.masterKey,
     required this.stateKey,
     required this.groupId,
+    required this.nameCertKeys,
     required this.members,
   });
 }
@@ -1020,6 +1157,7 @@ List<Gv2MemberCheckResult> _check(_CheckInput input) {
         joinedRevision: m.joinedRevision,
         memberPayload: m.memberPayload,
       ),
+      nameCertKeys: input.nameCertKeys,
     );
     final snowId = gv2SnowIdOfAccountId(accountId);
     final confirmed = check.member;
@@ -1031,6 +1169,8 @@ List<Gv2MemberCheckResult> _check(_CheckInput input) {
         snowId: snowId,
         accountPublicKey: confirmed.accountPublicKey,
         certIssuedAtMs: confirmed.issuedAtMs,
+        joinName: confirmed.joinName,
+        orgProof: confirmed.orgProof,
       ));
       continue;
     }

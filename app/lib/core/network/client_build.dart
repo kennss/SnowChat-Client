@@ -7,7 +7,8 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-11-30
-/// @lastUpdated 2026-12-01 (SC-49 §3.6: the download page comes from the release build (RELEASE_PAGE_URL), not the
+/// @lastUpdated 2026-12-09 (the release page and the APK certificate come from the server profile — per platform,
+///              stage 3-1). Earlier 2026-12-01 (SC-49 §3.6: the download page comes from the release build (RELEASE_PAGE_URL), not the
 ///              server address; APK_CERT_SHA256 for Android; a release build without them does not start).
 ///              Earlier 2026-11-30
 ///
@@ -32,6 +33,7 @@ import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
 
 import '../../utils/version.dart';
+import '../config/server_profile.dart';
 
 const String kClientBuildHeader = 'X-SnowChat-Build';
 const String kUpgradeRequiredCode = 'CLIENT_UPGRADE_REQUIRED';
@@ -92,16 +94,18 @@ class ClientBuildInterceptor extends Interceptor {
 }
 
 /// SC-49 (design 2026-11-30-audit-1130-fixes §3.6): where the update screen
-/// sends the user — set by the release scripts (`--dart-define=RELEASE_PAGE_URL`),
-/// never derived from the server address (a server could point the update at
-/// a page of its choosing). Android: the public releases page; iOS: the
-/// TestFlight / App Store page.
-const String kReleasePageUrl = String.fromEnvironment('RELEASE_PAGE_URL');
+/// sends the user — from the server profile (RELEASE_PAGE_URL_ANDROID /
+/// RELEASE_PAGE_URL_IOS, stage 3-1), never derived from the server address (a
+/// server could point the update at a page of its choosing). Android: the
+/// releases page; iOS: the TestFlight / App Store page.
+final String kReleasePageUrl = defaultTargetPlatform == TargetPlatform.iOS
+    ? activeServerProfile.releasePageIos
+    : activeServerProfile.releasePageAndroid;
 
-/// SC-49: the SHA-256 of the APK signing certificate (`--dart-define=APK_CERT_SHA256`),
-/// shown on Android's update screen — only an update signed with the same key
-/// installs over this one.
-const String kApkCertSha256 = String.fromEnvironment('APK_CERT_SHA256');
+/// SC-49: the SHA-256 of the APK signing certificate (the profile's
+/// APK_CERT_SHA256), shown on Android's update screen — only an update signed
+/// with the same key installs over this one.
+final String kApkCertSha256 = activeServerProfile.apkCertSha256;
 
 /// The release page, or null when this build has none (development builds).
 Uri? downloadPageUri() {

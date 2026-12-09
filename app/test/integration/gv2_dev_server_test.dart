@@ -12,7 +12,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-11-13
-/// @lastUpdated 2026-12-07 (stage G: registration carries the proof of key ownership, which the server
+/// @lastUpdated 2026-12-09 (a public listing round trip with the server: publish, get, search, stale version, withdraw — design 2026-12-08 §3.10). Earlier 2026-12-08 (the group avatar round trip with the server; title and member payload format v2; the group is made with a chat-kind master key). Earlier 2026-12-07 (stage G: registration carries the proof of key ownership, which the server
 ///              always requires; the login Dio sends this app's build (pubspec) like the app, so the test also
 ///              runs against a server whose minimum build gate is on). Earlier 2026-11-22 (SC-18: sends carry no noPush). Earlier 2026-11-20 (the credentials take the dev server keys this build trusts)
 ///
@@ -46,15 +46,19 @@ import 'package:snowchat/core/crypto/ed25519_strict.dart';
 import 'package:snowchat/core/crypto/identity_binding.dart';
 import 'package:snowchat/core/crypto/identity_manager.dart';
 import 'package:snowchat/core/crypto/key_derivation.dart';
+import 'package:snowchat/core/group_v2/gv2_avatar_blob.dart';
 import 'package:snowchat/core/group_v2/gv2_codec.dart';
 import 'package:snowchat/core/group_v2/gv2_credentials.dart';
 import 'package:snowchat/core/group_v2/gv2_keys.dart';
+import 'package:snowchat/core/group_v2/gv2_listing.dart';
 import 'package:snowchat/core/group_v2/gv2_member_check.dart';
-import 'package:snowchat/core/group_v2/gv2_payloads.dart';
+import 'package:snowchat/core/group_v2/gv2_payloads_v2.dart';
+import 'package:snowchat/core/group_v2/gv2_roster_link.dart';
 import 'package:snowchat/core/group_v2/gv2_state_machine.dart';
 import 'package:snowchat/core/group_v2/gv2_store.dart';
 import 'package:snowchat/core/group_v2/gv2_sync.dart';
 import 'package:snowchat/core/group_v2/gv2_transport.dart';
+import 'package:snowchat/core/config/server_profile.dart';
 import 'package:snowchat/core/group_v2/gv2_trusted_keys.dart';
 import 'package:snowchat/core/network/client_build.dart';
 import 'package:snowchat/core/storage/database.dart';
@@ -124,7 +128,7 @@ class _Device {
     store: store,
     transport: transport,
     snowId: () async => snowId,
-    trustedKeys: gv2TrustedServerKeysFor('dev')!,
+    trustedKeys: gv2TrustedServerKeysOf(ServerProfile.dev)!,
   );
 
   late final Gv2Sync sync = Gv2Sync(
@@ -191,9 +195,9 @@ class _Device {
   /// The sealed member payload this account joins a group with.
   Future<Uint8List> memberPayload(Uint8List masterKey, Uint8List groupId) async {
     final issuedAtMs = DateTime.now().millisecondsSinceEpoch;
-    return gv2SealMemberPayload(
+    return gv2SealMemberPayloadV2(
       gv2DeriveStateKey(masterKey, groupId),
-      Gv2MemberPayload(
+      Gv2MemberPayloadV2(
         accountPublicKey: accountPub,
         issuedAtMs: issuedAtMs,
         certSignature: await identity.signGroupMemberCert(
@@ -208,6 +212,18 @@ class _Device {
     await db.close();
   }
 }
+
+/// A fresh chat-group title (format v2) named [name].
+Gv2TitleV2 _title(String name, Uint8List serverKeyHash) => Gv2TitleV2(
+      groupKind: Gv2GroupKind.chat,
+      serverKeyHash: serverKeyHash,
+      name: name,
+      description: '',
+      category: 0,
+      avatarHash: Uint8List(32),
+      linkEpoch: gv2NewLinkEpoch(),
+      revoked: const [],
+    );
 
 void main() {
   final skip = _server == null
@@ -260,7 +276,8 @@ void main() {
   }, skip: skip);
 
   test('alice creates a group; the server signs its head', () async {
-    masterKey = gv2NewMasterKey();
+    masterKey = gv2NewMasterKeyOfKind(
+        Gv2GroupKind.chat, (key) => ZkGroup.groupParams(key).groupId);
     final params = ZkGroup.groupParams(masterKey);
     groupId = params.groupId;
     id = gv2Hex(groupId);
@@ -282,11 +299,11 @@ void main() {
           Gv2Invite(bob.ciphertextIn(masterKey), bobInvite.publicKey),
         ],
         memberPayload: await alice.memberPayload(masterKey, groupId),
-        titlePayload: gv2SealTitlePayload(
+        titlePayload: gv2SealTitleV2(
           stateKey,
-          Gv2TitlePayload(
-            name: 'Dev server round trip',
-            serverKeyHash: gv2ServerKeyHash(
+          _title(
+            'Dev server round trip',
+            gv2ServerKeyHash(
               serverPublicParams: keys.serverPublicParams,
               headPublicKey: keys.headPublicKey,
             ),
@@ -348,9 +365,8 @@ void main() {
           Gv2Create((await alice.identity.deriveGroupMemberKey(groupId)).publicKey),
         ],
         memberPayload: await alice.memberPayload(masterKey, groupId),
-        titlePayload: gv2SealTitlePayload(
-            gv2DeriveStateKey(masterKey, groupId),
-            Gv2TitlePayload(name: 'again', serverKeyHash: Uint8List(32))),
+        titlePayload: gv2SealTitleV2(gv2DeriveStateKey(masterKey, groupId),
+            _title('again', Uint8List(32))),
       ),
       key: await alice.identity.deriveGroupMemberKey(groupId),
     );
@@ -486,6 +502,48 @@ void main() {
     expect(await alice.store.pendingInvites(id), isEmpty);
   }, skip: skip);
 
+  test('the avatar: the owner stores it sealed, a member reads the same bytes, '
+      'a plain member and a stranger are refused', () async {
+    final image = Uint8List.fromList(List.generate(2000, (i) => i % 241));
+    final stored = gv2SealAvatar(
+      gv2DeriveAvatarKey(masterKey, groupId),
+      Gv2Avatar(mime: Gv2AvatarMime.jpeg, image: image),
+    );
+    Future<Gv2ApiException?> refusal(Future<void> call) async {
+      try {
+        await call;
+        return null;
+      } on Gv2ApiException catch (e) {
+        return e;
+      }
+    }
+
+    final byBob = await refusal(bob.transport.setAvatar(
+      groupId: groupId,
+      presentation: await bob.credentials.presentation(masterKey),
+      blob: stored,
+    ));
+    expect(byBob?.status, 403);
+    expect(byBob?.code, 'not_allowed');
+    await alice.transport.setAvatar(
+      groupId: groupId,
+      presentation: await alice.credentials.presentation(masterKey),
+      blob: stored,
+    );
+    final read = (await bob.transport.avatar(
+      groupId: groupId,
+      presentation: await bob.credentials.presentation(masterKey),
+    ))!;
+    expect(read, stored);
+    expect(gv2AvatarHash(groupId, read), gv2AvatarHash(groupId, stored));
+    expect(gv2OpenAvatar(gv2DeriveAvatarKey(masterKey, groupId), read)!.image, image);
+    final byMallory = await refusal(mallory.transport.avatar(
+      groupId: groupId,
+      presentation: await mallory.credentials.presentation(masterKey),
+    ));
+    expect(byMallory?.status, 403);
+  }, skip: skip);
+
   test('a change from a stale revision comes back with the current head',
       () async {
     final current = (await alice.store.loadState(id))!;
@@ -501,8 +559,8 @@ void main() {
         actor: alice.ciphertextIn(masterKey),
         actions: const [Gv2SetTitle()],
         memberPayload: Uint8List(0),
-        titlePayload: gv2SealTitlePayload(gv2DeriveStateKey(masterKey, groupId),
-            Gv2TitlePayload(name: 'late', serverKeyHash: Uint8List(32))),
+        titlePayload: gv2SealTitleV2(gv2DeriveStateKey(masterKey, groupId),
+            _title('late', Uint8List(32))),
       ),
       key: memberKey,
     );
@@ -634,7 +692,7 @@ void main() {
       store: behind.store,
       transport: alice.transport,
       snowId: () async => alice.snowId,
-      trustedKeys: gv2TrustedServerKeysFor('dev')!,
+      trustedKeys: gv2TrustedServerKeysOf(ServerProfile.dev)!,
     );
     final keys = await alice.credentials.serverKeys();
     await behind.store.saveServerKeys(
@@ -775,6 +833,64 @@ void main() {
     expect(await mallory.deleteAccount(clockErrorMs: 3600 * 1000), 400);
     // Still able to fetch credentials: the account exists.
     await mallory.credentials.renew();
+  }, skip: skip);
+
+  test('a public listing: the server takes the record this client signs, gives it back and finds it; an old '
+      'version is refused with the version it holds; the withdrawal hides it', () async {
+    final keys = await alice.credentials.serverKeys();
+    final serverKeyHash = gv2ServerKeyHash(
+      serverPublicParams: keys.serverPublicParams,
+      headPublicKey: keys.headPublicKey,
+    );
+    final link = gv2CreateRosterLink(
+      header: Gv2RosterLinkHeader(
+        linkId: _random(12),
+        expiresAtMs: DateTime.now().add(const Duration(days: 14)).millisecondsSinceEpoch,
+        mode: Gv2LinkMode.approval,
+        adminAccountIds: [alice.accountId],
+      ),
+      groupId: groupId,
+      linkKey: gv2DeriveLinkKey(masterKey, groupId),
+      linkEpoch: 1,
+      signer: await alice.identity.deriveGroupMemberKey(groupId),
+    );
+    final listingKey = await alice.identity.deriveListingKey(groupId);
+    final name = 'gv2t-listing-${gv2Hex(_random(4))}';
+    Uint8List record(int op, int version) => gv2SignListing(
+          listingKey,
+          gv2EncodeListingBody(
+            op: op,
+            listingPub: listingKey.publicKey,
+            serverKeyHash: serverKeyHash,
+            version: version,
+            category: 5,
+            name: name,
+            description: 'From the dev server test',
+            link: op == gv2ListingOpPublish ? link : null,
+          ),
+        );
+    int now() => DateTime.now().millisecondsSinceEpoch;
+    final version = now();
+    expect(await alice.transport.publishListing(record(gv2ListingOpPublish, version)), version);
+
+    final held = await alice.transport.listing(listingKey.publicKey);
+    expect(held.blocked, isFalse);
+    expect(held.version, version);
+    expect(gv2CheckListing(held.record!, serverKeyHash: serverKeyHash, nowMs: now())!.name, name);
+
+    final page = await bob.transport.searchListings(query: name.toUpperCase(), category: 5);
+    expect(page.records.map((r) => gv2CheckListing(r, serverKeyHash: serverKeyHash, nowMs: now())?.name), [name]);
+
+    await expectLater(
+      alice.transport.publishListing(record(gv2ListingOpPublish, version)),
+      throwsA(isA<Gv2ApiException>()
+          .having((e) => e.code, 'code', 'stale_version')
+          .having((e) => e.version, 'version', version)),
+    );
+
+    expect(await alice.transport.publishListing(record(gv2ListingOpWithdraw, version + 1)), version + 1);
+    expect((await alice.transport.listing(listingKey.publicKey)).record, isNull);
+    expect((await bob.transport.searchListings(query: name)).records, isEmpty);
   }, skip: skip);
 
   test('the owner ends the group', () async {

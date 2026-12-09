@@ -18,7 +18,7 @@
 ///
 /// Notes:
 ///  - Same set-up as gv2_screens_test.dart: an onboarded app on each device,
-///    a SERVER_ENV whose group server keys the build pins (dev), `GV2_UI_ROLE`, `GV2_UI_PEER`,
+///    a server profile whose group server keys the build pins (dev), `GV2_UI_ROLE`, `GV2_UI_PEER`,
 ///    `GV2_UI_TAG`. Start the guest first.
 ///  - A group on hold cannot be made with an honest server (that is the
 ///    point of the holds). The host puts its OWN copy of the group on each
@@ -117,7 +117,7 @@ void main() {
     expect({'host', 'guest'}.contains(_role), isTrue, reason: 'GV2_UI_ROLE');
     expect(_peer.length, 36, reason: 'GV2_UI_PEER');
     expect(gv2GroupsAvailable, isTrue,
-        reason: 'a SERVER_ENV whose group server keys this build pins');
+        reason: 'a server profile whose group server keys this build pins');
     final title = 'gv2 more $_tag';
     final imageName = 'gv2-dot-$_tag.png';
 

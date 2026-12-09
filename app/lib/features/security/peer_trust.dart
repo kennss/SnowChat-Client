@@ -8,7 +8,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-12-07
-/// @lastUpdated 2026-12-07 (three states — PeerTrust, peerTrustMapProvider, TrustShield — replace the green-only
+/// @lastUpdated 2026-12-09 (F-23: only a verification of the current safety number version counts). Earlier 2026-12-07 (three states — PeerTrust, peerTrustMapProvider, TrustShield — replace the green-only
 ///              VerifiedMark / peerVerifiedProvider of the nickname design §5)
 ///
 /// @functions
@@ -23,6 +23,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
 import '../../app/providers.dart' show identityVerificationDaoProvider;
+import '../../core/storage/daos/identity_verification_dao.dart' show IdentityVerificationDao;
 import '../../core/storage/database.dart' show IdentityVerification;
 import '../../shared/constants/colors.dart';
 
@@ -40,10 +41,15 @@ enum PeerTrust {
 }
 
 /// The state of a peer from its IdentityVerifications [row] (null: none).
+///
+/// F-23 (R-08): a verification counts only when it was made over the current
+/// safety number algorithm ([IdentityVerificationDao.currentVersion]) — a
+/// number of an older version no longer names the same keys.
 PeerTrust peerTrustOf(IdentityVerification? row) {
   if (row == null) return PeerTrust.unverified;
   if (row.lastChangedAt != null) return PeerTrust.warning;
-  return row.verified ? PeerTrust.verified : PeerTrust.unverified;
+  final current = row.algorithmVersion >= IdentityVerificationDao.currentVersion;
+  return row.verified && current ? PeerTrust.verified : PeerTrust.unverified;
 }
 
 /// Every peer with a row, and its state, as the table changes.

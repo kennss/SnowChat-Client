@@ -3,7 +3,8 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-03-29
-/// @lastUpdated 2026-11-27 (wallet removed: one subtitle, no AppConfig). Earlier 2026-11-22 (the
+/// @lastUpdated 2026-12-09 (an organisation build's "Create New Identity" goes to /org-enroll first — stage 3-2).
+///              Earlier 2026-11-27 (wallet removed: one subtitle, no AppConfig). Earlier 2026-11-22 (the
 ///              subtitle names the wallet only when AppConfig.enableWallet — the beta builds have none). Earlier 2026-04-26 (header English translation)
 ///
 /// @functions
@@ -11,6 +12,7 @@
 
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
+import '../../../core/config/server_profile.dart';
 import '../../../shared/constants/colors.dart';
 import '../../../shared/constants/sizes.dart';
 
@@ -77,7 +79,9 @@ class WelcomeScreen extends StatelessWidget {
 
               // Create Identity button
               ElevatedButton(
-                onPressed: () => context.go('/setup-profile'),
+                // An organisation build joins with an invite first (stage 3-2).
+                onPressed: () => context.go(
+                    activeServerProfile.isOrganisation ? '/org-enroll' : '/setup-profile'),
                 child: const Text('Create New Identity'),
               ),
 

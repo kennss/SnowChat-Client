@@ -3,7 +3,9 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-03-29
-/// @lastUpdated 2026-12-01 (SC-39 §2.1: a text message may carry the sender-built link preview — top-level
+/// @lastUpdated 2026-12-09 (stage 4, design 2026-12-08 §6.4: the organisation account proof — `orgProof` — rides with
+///              the name certificate and every group invite (ownOrgProof); a received one goes to onPeerOrgProof).
+///              Earlier 2026-12-09 (the sealed envelope is marked consumed only after the DR decrypt — a retry after a passing failure opens it again). Earlier 2026-12-09 (comment: the sealed sender service is derived, not a StateProvider — B-1). Earlier 2026-12-08 (a sealed roster_join_request surfaces as metadata _isRosterJoinRequest — never a message; a group invite and a sealed payload ask the identity directory once). Earlier 2026-12-01 (SC-39 §2.1: a text message may carry the sender-built link preview — top-level
 ///              `linkPreview`, the fixed-size wire object (LinkPreview.toWire); sealedMessageFits() counts it; the
 ///              decrypt keeps it only when it passes LinkPreview.accept against the message body, stores it in the
 ///              message metadata without `pad`, and drops any `linkPreview` key of the peer's own metadata).
@@ -69,6 +71,8 @@ import '../contacts/contact_notice.dart';
 import '../../features/chat/models/message.dart';
 import '../network/file_service.dart';
 import '../group_v2/gv2_invite.dart' show gv2InviteInnerType;
+import '../org/org_proof_service.dart' show maxOrgProofBase64Length;
+import '../group_v2/gv2_roster_link.dart' show gv2JoinRequestInnerType, gv2JoinRequestVersion;
 import '../link_preview/link_preview.dart';
 import '../network/socket_manager.dart';
 import '../privacy/privacy_switches.dart';
@@ -161,7 +165,7 @@ class SealedPlaintextTooLargeException implements Exception {
 }
 
 /// SC-40 §2.2: whether a message with these fields fits once the send adds
-/// its own (cid, timestamp, the largest name certificate). A [linkPreview]
+/// its own (cid, timestamp, the largest name certificate and organisation proof). A [linkPreview]
 /// counts at its wire size (SC-39 §2.1-4: the caller drops the preview, not
 /// the message, when only the preview does not fit). The check before a
 /// message is queued, so the user is told at once; [encodeSealedPlaintext]
@@ -186,6 +190,7 @@ bool sealedMessageFits({
     replyToPreview: replyToPreview,
     replyToSenderId: replyToSenderId,
     nameCert: 'A' * maxNameCertBase64Length,
+    orgProof: 'A' * maxOrgProofBase64Length,
     linkPreview: linkPreview,
   );
   return utf8.encode(jsonEncode(payload)).length <= maxSealedPlaintextBytes;
@@ -208,9 +213,8 @@ class EncryptedMessageHandler {
   final SocketManager _socketManager;
   final FileService? _fileService;
   // Sealed Sender service + certificate manager are lazy-wired.
-  // `sealedSenderServiceProvider` is a StateProvider whose initial value
-  // is null — the service activates once an account is signed in (from
-  // the server keys pinned in the build). Constructing this handler reads the
+  // `sealedSenderServiceProvider` is null until an account is signed in —
+  // it is derived from the sign-in and the server keys pinned in the build. Constructing this handler reads the
   // current (often still-null) snapshot; the wireSealedSender() setter
   // lets providers.dart push the activated instance in later without
   // rebuilding the handler (and every consumer depending on it).
@@ -251,6 +255,9 @@ class EncryptedMessageHandler {
     SenderCertificateManager? senderCertificateManager,
     required Future<bool> Function(String snowId) isBlocked,
     this.onNewInboundSession,
+    this.ownOrgProof,
+    this.onPeerOrgProof,
+    this.refuseUnconfirmed,
   })  : _sessionManager = sessionManager,
         _socketManager = socketManager,
         _fileService = fileService,
@@ -269,6 +276,22 @@ class EncryptedMessageHandler {
   /// account's name (NameCertService.forgetAnnounced). Awaited after the
   /// decrypt; its failure does not fail the message.
   final Future<void> Function(String peer)? onNewInboundSession;
+
+  /// Stage 4 (design 2026-12-08 §6.4): this account's organisation account
+  /// proof (base64) to attach — with every payload that carries its name
+  /// certificate, and with every group invite — or null (a public build, or
+  /// none kept). Read before the ratchet moves.
+  final Future<String?> Function()? ownOrgProof;
+
+  /// Stage 4: a proof a peer sent (`orgProof`, any 1:1 payload), handed over
+  /// after the decrypt and the block check — OrgProofService.receive checks it
+  /// for the peer's confirmed key. Its failure does not fail the message.
+  final Future<void> Function(String peer, String proofB64)? onPeerOrgProof;
+
+  /// Stage 4 (§6.4): ORG_UNPROVEN_POLICY block — true for a sender the
+  /// organisation has not confirmed (asked after its own proof, if it carried
+  /// one, was taken). What it sent is dropped like a blocked account's.
+  final Future<bool> Function(String peer)? refuseUnconfirmed;
 
   // ---------------------------------------------------------------------------
   // Sealed Sender (Phase 10.1)
@@ -337,6 +360,8 @@ class EncryptedMessageHandler {
       );
     }
     final deviceId = await _sessionManager.getDeviceIdForRecipient(recipientId);
+    // Stage 4: the organisation proof travels with the name certificate.
+    final orgProof = nameCert != null ? await ownOrgProof?.call() : null;
 
     // Step 3: Build the plaintext payload (JSON-encoded, never logged)
     final payload = _buildPayload(
@@ -350,6 +375,7 @@ class EncryptedMessageHandler {
       replyToPreview: replyToPreview,
       replyToSenderId: replyToSenderId,
       nameCert: nameCert,
+      orgProof: orgProof,
       linkPreview: linkPreview,
     );
     final plaintextBytes = encodeSealedPlaintext(payload);
@@ -388,7 +414,7 @@ class EncryptedMessageHandler {
   /// sealed row, pushed like a message.
   ///
   /// The peer's identity is looked up in the directory first
-  /// (SignalSessionManager.refreshPeerIdentity), like for a group invite: a
+  /// (SignalSessionManager.ensureFreshSession), like for a group invite: a
   /// notice is often the first envelope in a long while, and one sealed to an
   /// identity the peer no longer has (it reinstalled) could never be opened.
   ///
@@ -409,8 +435,7 @@ class EncryptedMessageHandler {
     if (!_socketManager.isReadyToSend) {
       throw StateError('Socket not connected');
     }
-    await _sessionManager.refreshPeerIdentity(recipientId);
-    await _sessionManager.ensureSession(recipientId);
+    await _sessionManager.ensureFreshSession(recipientId);
     final certificate = await _senderCertificateManager!.getCertificate();
     final recipientIdentityPubKey =
         _sessionManager.signal.getRemoteIdentityKey(recipientId);
@@ -418,10 +443,17 @@ class EncryptedMessageHandler {
       throw StateError('Sealed Sender: no identity key for the peer');
     }
     final deviceId = await _sessionManager.getDeviceIdForRecipient(recipientId);
+    // Stage 4: a payload that carries the name certificate, every contact_added
+    // and every join request carry the organisation proof too (a join request
+    // is judged on it — sent even when no name certificate could be had).
+    final carriesProof = payload.containsKey('nameCert') ||
+        payload['type'] == contactAddedType ||
+        payload['type'] == gv2JoinRequestInnerType;
+    final orgProof = carriesProof ? await ownOrgProof?.call() : null;
     final encrypted = await _sessionManager.encrypt(
       recipientId,
       deviceId,
-      encodeSealedPlaintext(payload),
+      encodeSealedPlaintext({...payload, 'orgProof': ?orgProof}),
     );
     final sealedEnvelope = _sealedSenderService!.seal(
       recipientIdentityPubKey: recipientIdentityPubKey,
@@ -639,7 +671,7 @@ class EncryptedMessageHandler {
   /// it before any chat row is made.
   ///
   /// The peer's identity is looked up in the directory first
-  /// (SignalSessionManager.refreshPeerIdentity): a session with an identity
+  /// (SignalSessionManager.ensureFreshSession): a session with an identity
   /// it no longer has is put aside, so the invite is sealed to the one it
   /// has now.
   ///
@@ -666,20 +698,25 @@ class EncryptedMessageHandler {
     // could not be opened and nobody would know. The directory is asked
     // first; a stale session is put aside and a new one set up.
     try {
-      await _sessionManager.refreshPeerIdentity(recipientId);
+      // One directory lookup for both: the identity and, when needed, the
+      // session with it (P5.5 — it was two per invite).
+      await _sessionManager.ensureFreshSession(recipientId);
     } on SignalProtocolException {
       return false; // the directory is not reachable: tried again later
     }
-    await _sessionManager.ensureSession(recipientId);
     final certificate = await _senderCertificateManager!.getCertificate();
     final recipientIdentityPubKey =
         _sessionManager.signal.getRemoteIdentityKey(recipientId);
     if (recipientIdentityPubKey == null) return false;
     final deviceId = await _sessionManager.getDeviceIdForRecipient(recipientId);
 
+    // Stage 4: every invite carries the organisation proof — the invitee
+    // decides on it.
+    final orgProof = await ownOrgProof?.call();
     final plaintextBytes = encodeSealedPlaintext({
       'type': gv2InviteInnerType,
       'invite': base64Encode(invite),
+      'orgProof': ?orgProof,
     });
     final encrypted = await _sessionManager.encrypt(
       recipientId,
@@ -828,6 +865,9 @@ class EncryptedMessageHandler {
         certifiedIdentityKey: unsealed.senderIdentityKey,
         envelopeDeviceId: senderDeviceId,
       );
+      // The envelope is consumed only now: a decrypt that failed for a passing
+      // reason leaves it to open again on the queue's retry.
+      _sealedSenderService!.markConsumed(unsealed);
 
       // X1: the certificate-authenticated sender is an account this user
       // blocked — refused before anything of it is acted on (a read
@@ -847,6 +887,20 @@ class EncryptedMessageHandler {
       // Step 6: Parse the decrypted JSON payload
       final payload = jsonDecode(utf8.decode(plaintextBytes))
           as Map<String, dynamic>;
+
+      // Stage 4 (§6.4): the sender's organisation proof, whatever the payload
+      // is — checked for the sender's confirmed key, kept when it verifies.
+      final orgProof = payload['orgProof'];
+      if (orgProof is String && onPeerOrgProof != null) {
+        try {
+          await onPeerOrgProof!(senderId, orgProof);
+        } catch (e) {
+          debugPrint('[E2EE:Sealed] organisation proof not kept: ${e.runtimeType}');
+        }
+      }
+      if (refuseUnconfirmed != null && await refuseUnconfirmed!(senderId)) {
+        throw const BlockedSenderException();
+      }
 
       // The room is the certificate-authenticated sender's — never a
       // conversation id the envelope names.
@@ -973,6 +1027,29 @@ class EncryptedMessageHandler {
             '_isGroupInviteV2': true,
             'invite': ?(invite is String ? invite : null),
           },
+        );
+      }
+
+      // A community join request (design 2026-12-08 §3.5, appendix A.9):
+      // never a chat message — MessageQueue keeps it for the group actions,
+      // which check it. The requester is the authenticated sender; the name
+      // certificate rides along.
+      if (payload['type'] == gv2JoinRequestInnerType) {
+        final link = payload['link'];
+        final cert = payload['nameCert'];
+        return Message(
+          id: messageId,
+          conversationId: resolvedConversationId,
+          senderSnowchatId: senderId,
+          plaintext: '',
+          timestamp: timestamp,
+          type: MessageType.system,
+          status: MessageStatus.delivered,
+          metadata: {
+            '_isRosterJoinRequest': true,
+            'link': ?(link is String && payload['v'] == gv2JoinRequestVersion ? link : null),
+          },
+          peerNameCert: cert is String ? cert : null,
         );
       }
 
@@ -1146,6 +1223,7 @@ class EncryptedMessageHandler {
     String? replyToPreview,
     String? replyToSenderId,
     String? nameCert,
+    String? orgProof,
     LinkPreview? linkPreview,
   }) {
     return {
@@ -1160,6 +1238,7 @@ class EncryptedMessageHandler {
       if (replyToPreview != null) 'replyToPreview': replyToPreview,
       if (replyToSenderId != null) 'replyToSenderId': replyToSenderId,
       if (nameCert != null) 'nameCert': nameCert,
+      if (orgProof != null) 'orgProof': orgProof,
       if (linkPreview != null) linkPreviewWireKey: linkPreview.toWire(),
     };
   }

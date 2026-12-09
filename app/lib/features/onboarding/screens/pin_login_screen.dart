@@ -11,7 +11,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-03-30
-/// @lastUpdated 2026-12-01 (SC-37: no PinLoginScreen route — the view is AppLockGate's only; a
+/// @lastUpdated 2026-12-08 (text fields ask the keyboard not to learn what is typed — enableIMEPersonalizedLearning: false, W-16). Earlier 2026-12-01 (SC-37: no PinLoginScreen route — the view is AppLockGate's only; a
 ///              passcode store that cannot be read is said so, and read again on every resume;
 ///              biometrics are not tried by themselves while the app is over the keyguard for a call
 ///              (the system prompt would cover the call screen) — a button offers them).
@@ -396,6 +396,7 @@ class _PasscodeLockViewState extends ConsumerState<PasscodeLockView>
   Widget _textEntry() => Padding(
         padding: const EdgeInsets.symmetric(horizontal: 48),
         child: TextField(
+          enableIMEPersonalizedLearning: false,
           key: const Key('passcode-text'),
           controller: _textController,
           enabled: !_blocked,

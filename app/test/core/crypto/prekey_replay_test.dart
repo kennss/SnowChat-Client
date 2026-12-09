@@ -8,7 +8,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-12-01
-/// @lastUpdated 2026-12-01
+/// @lastUpdated 2026-12-09 (F-14: alreadySeen — a copy of an opened message vs a message the state cannot open). Earlier 2026-12-09 (a refused replay leaves the live session able to open the next message)
 ///
 /// @functions
 ///  - _firstMessage(): Alice starts a session with Bob (no one-time prekey) and encrypts one message
@@ -83,6 +83,32 @@ void main() {
     await expectLater(decrypt(bob.signal, enc), throwsA(isA<DuplicatePreKeyMessageException>()));
   });
 
+  test('F-14: a copy of an opened message is a plain duplicate', () async {
+    final enc = await firstMessage('hello');
+    expect(await decrypt(bob.signal, enc), 'hello');
+    await expectLater(decrypt(bob.signal, enc),
+        throwsA(isA<DuplicatePreKeyMessageException>().having((e) => e.alreadySeen, 'alreadySeen', isTrue)));
+  });
+
+  test('F-14: a message under a known base key that its state cannot open is reported once', () async {
+    final first = await firstMessage('one');
+    expect(await decrypt(bob.signal, first), 'one');
+    final second = await alice.signal.encryptMessage(
+        recipientId: bob.snowId, deviceId: _devB, plaintext: _utf8('two'));
+    // The same prekey message with one bit of its Double Ratchet ciphertext flipped (hex, last character).
+    final wire = jsonDecode(utf8.decode(second['ciphertext'] as Uint8List)) as Map<String, dynamic>;
+    final hex = wire['ciphertext'] as String;
+    final last = int.parse(hex.substring(hex.length - 1), radix: 16) ^ 0x1;
+    wire['ciphertext'] = hex.substring(0, hex.length - 1) + last.toRadixString(16);
+    final tampered = {...second, 'ciphertext': Uint8List.fromList(utf8.encode(jsonEncode(wire)))};
+    await expectLater(decrypt(bob.signal, tampered),
+        throwsA(isA<DuplicatePreKeyMessageException>().having((e) => e.alreadySeen, 'alreadySeen', isFalse)));
+    await expectLater(decrypt(bob.signal, tampered),
+        throwsA(isA<DuplicatePreKeyMessageException>().having((e) => e.alreadySeen, 'alreadySeen', isTrue)),
+        reason: 'shown once: the second copy is a plain duplicate');
+    expect(await decrypt(bob.signal, second), 'two', reason: 'the live state was left intact');
+  });
+
   test('a second message of the same initiator session still decrypts', () async {
     final enc = await firstMessage('one');
     expect(await decrypt(bob.signal, enc), 'one');
@@ -109,6 +135,32 @@ void main() {
       expect(await decrypt(bob.signal, await firstMessage('r$i')), 'r$i');
     }
     await expectLater(decrypt(bob.signal, first), throwsA(isA<DuplicatePreKeyMessageException>()));
+  });
+
+  test('a replay after the ratchet moved on leaves the live session untouched', () async {
+    // 2026-12-09: the active-session branch tried the state through a
+    // throw-away list, so the rollback of a failed trial landed in that list
+    // and the live state stayed mutated (the ratchet moves before the AEAD
+    // check): the replay was refused, but the next real message did not open.
+    final first = await firstMessage('first');
+    expect(await decrypt(bob.signal, first), 'first');
+    final reply = await bob.signal.encryptMessage(
+        recipientId: alice.snowId, deviceId: _devA, plaintext: _utf8('reply'));
+    await alice.signal.decryptMessage(
+      senderId: bob.snowId,
+      deviceId: _devB,
+      ciphertext: reply['ciphertext'] as Uint8List,
+      messageType: reply['messageType'] as int,
+      certifiedIdentityKey: bob.signal.identityPublicKey!,
+      envelopeDeviceId: _devB,
+    );
+    final second = await alice.signal.encryptMessage(
+        recipientId: bob.snowId, deviceId: _devB, plaintext: _utf8('second'));
+    expect(await decrypt(bob.signal, second), 'second');
+    await expectLater(decrypt(bob.signal, first), throwsA(isA<DuplicatePreKeyMessageException>()));
+    final third = await alice.signal.encryptMessage(
+        recipientId: bob.snowId, deviceId: _devB, plaintext: _utf8('third'));
+    expect(await decrypt(bob.signal, third), 'third');
   });
 
   test('a replay after the ratchet moved on', () async {

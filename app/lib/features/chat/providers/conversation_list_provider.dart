@@ -3,7 +3,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-03-29
-/// @lastUpdated 2026-11-23 (no account, conversation or community id in a log line — logRef). Earlier 2026-11-22 (no account or conversation id in a log line — logRef; a pending chat
+/// @lastUpdated 2026-12-08 (no community kick listener — communities left the server; the Communities tab reads this device's rosters). Earlier 2026-11-23 (no account, conversation or community id in a log line — logRef). Earlier 2026-11-22 (no account or conversation id in a log line — logRef; a pending chat
 ///              deletion the server answers with 404 USER_NOT_FOUND — the peer is gone — or 400 —
 ///              it will never take it — is settled instead of tried on every start). Earlier 2026-11-22 (friend graph off the server: a 1:1 peer's name comes from this device —
 ///              its contact row or its verified name certificate (NameCertService) — never from
@@ -57,7 +57,6 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../app/providers.dart';
 import '../../../core/contacts/name_cert_service.dart';
 import '../../../core/network/api_endpoints.dart';
-import '../../channels/providers/channel_provider.dart' show myChannelsProvider;
 // Phase 6: drift import is needed only for the drift-generated Conversation
 // row type, aliased as `db` to avoid colliding with the in-memory model
 // `Conversation` from models/conversation.dart.
@@ -172,7 +171,6 @@ final conversationListProvider =
 class ConversationListNotifier extends StateNotifier<List<Conversation>> {
   final Ref _ref;
   bool _serverLoaded = false;
-  StreamSubscription<Map<String, dynamic>>? _channelMemberLeftSubscription;
   /// The 1:1 rooms a peer deleted (their snowIds) — an open chat closes.
   final _peerDeletedChats = StreamController<String>.broadcast();
   Stream<String> get onPeerDeletedChat => _peerDeletedChats.stream;
@@ -186,7 +184,6 @@ class ConversationListNotifier extends StateNotifier<List<Conversation>> {
   void _onNameChanged(String peer) => _applyKnownName(peer, peer);
 
   ConversationListNotifier(this._ref) : super([]) {
-    _listenForCommunityEvents();
     _listenForReconnect();
     // A peer's name changed (a newer name certificate): the drift title is
     // written by NameCertService; the in-memory entry follows.
@@ -352,7 +349,6 @@ class ConversationListNotifier extends StateNotifier<List<Conversation>> {
   @override
   void dispose() {
     if (_names.onNameChanged == _onNameChanged) _names.onNameChanged = null;
-    _channelMemberLeftSubscription?.cancel();
     _peerDeletedChats.close();
     _connectionSub?.cancel();
     super.dispose();
@@ -856,25 +852,6 @@ class ConversationListNotifier extends StateNotifier<List<Conversation>> {
   // ---------------------------------------------------------------------------
   // Community event listener
   // ---------------------------------------------------------------------------
-
-  /// A kick from a community (real-time). The server notifies the KICKED
-  /// user directly with youWereRemoved:true (its member broadcast can't reach
-  /// a just-deleted member). Drop the community from our lists at once — the
-  /// Community tab renders from myChannelsProvider, a non-autoDispose
-  /// FutureProvider that will not refetch on its own, so it must be
-  /// invalidated. The notice for an open community screen is shown there
-  /// (it has a BuildContext this notifier lacks).
-  void _listenForCommunityEvents() {
-    final sm = _ref.read(socketManagerProvider);
-    _channelMemberLeftSubscription = sm.onChannelMemberLeft.listen((data) {
-      final youWereRemoved = data['youWereRemoved'] as bool? ?? false;
-      final channelId = data['channelId'] as String?;
-      if (!youWereRemoved || channelId == null) return;
-      debugPrint('[ConversationList] Kicked from community ${logRef(channelId)} '
-          '— invalidating myChannelsProvider');
-      _ref.invalidate(myChannelsProvider);
-    });
-  }
 
   // ---------------------------------------------------------------------------
   // Drift DB sync

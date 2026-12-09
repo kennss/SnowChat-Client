@@ -6,7 +6,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-11-22
-/// @lastUpdated 2026-12-01 (_save tells the app lock a passcode is set — its cached presence, SC-37).
+/// @lastUpdated 2026-12-08 (text fields ask the keyboard not to learn what is typed — enableIMEPersonalizedLearning: false, W-16). Earlier 2026-12-01 (_save tells the app lock a passcode is set — its cached presence, SC-37).
 ///              Earlier 2026-11-22
 ///
 /// @functions
@@ -206,6 +206,7 @@ class _ChangePasscodeScreenState extends ConsumerState<ChangePasscodeScreen> {
     VoidCallback? onSubmitted,
   }) {
     return TextField(
+      enableIMEPersonalizedLearning: false,
       controller: controller,
       onChanged: (_) => setState(() {}),
       onSubmitted: onSubmitted == null ? null : (_) => onSubmitted(),

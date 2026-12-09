@@ -1,9 +1,9 @@
 /// @file        api_endpoints.dart
-/// @description SnowChat server API endpoint constant definitions. Includes auth, keys, messages, contacts, files, devices, prekeys, communities and group protocol v2 paths.
+/// @description SnowChat server API endpoint constant definitions. Includes auth, keys, messages, contacts, files, devices, prekeys and group protocol v2 paths.
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-03-29
-/// @lastUpdated 2026-12-01 (comments translated to English; authLogout — SC-45 §3.2). Earlier 2026-11-30 (dead constants gone: register (/identity/register), identityLookup (/identity/lookup), sendMessage (/messages/send) — no such server routes — and signedPreKey (PUT /keys/signed-prekey, removed); the push-token body has no appVersion). Earlier 2026-11-27 (wallet removed: no /wallet or /nft endpoints). Earlier 2026-11-22 (no deleteMessage — the server's unsend route is gone; a 1:1 unsend is
+/// @lastUpdated 2026-12-09 (orgKeys / orgCarryOverMine — stage 3-5). Earlier 2026-12-09 (the server comes from the server profile instead of SERVER_ENV — stage 3-1). Earlier 2026-12-08 (the community (channel) and invite-code paths are gone with the server's communities). Earlier 2026-12-01 (comments translated to English; authLogout — SC-45 §3.2). Earlier 2026-11-30 (dead constants gone: register (/identity/register), identityLookup (/identity/lookup), sendMessage (/messages/send) — no such server routes — and signedPreKey (PUT /keys/signed-prekey, removed); the push-token body has no appVersion). Earlier 2026-11-27 (wallet removed: no /wallet or /nft endpoints). Earlier 2026-11-22 (no deleteMessage — the server's unsend route is gone; a 1:1 unsend is
 ///              the sealed control; no push-token clear — a device whose session ended loses its
 ///              tokens on the server). Earlier 2026-11-22 (fetchFile POST /files/fetch { fileId } replaces downloadFile GET
 ///              /files/:fileId).
@@ -35,23 +35,24 @@ import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 
+import '../config/server_profile.dart';
+
 /// API endpoint constants for the SnowChat server.
 ///
-/// Environment switching: flutter run --dart-define=SERVER_ENV=prod
-///   - dev (default): localhost:3100 (Android emulator uses 10.0.2.2:3100);
-///                    a physical device names the dev server with
-///                    `--dart-define=DEV_SERVER_URL=http://<host>:3100`
-///   - prod:          https://snowchat.calidalab.ai (DEV_SERVER_URL ignored)
+/// The server comes from the build's server profile (core/config/server_profile.dart):
+///   - a local profile (dev, orgdev): localhost:<DEV_SERVER_PORT> (the Android emulator
+///     uses 10.0.2.2); a physical device names the dev server with
+///     `--dart-define=DEV_SERVER_URL=http://<host>:<port>`
+///   - any other profile: its SERVER_URL (DEV_SERVER_URL ignored)
 abstract class ApiEndpoints {
-  static const String _env =
-      String.fromEnvironment('SERVER_ENV', defaultValue: 'dev');
-  static final bool isProduction = _env == 'prod';
+  /// A build for a real server (not one on this machine).
+  static final bool isProduction = !activeServerProfile.isLocal;
 
   // Base URLs
-  static const String _prodHost = 'snowchat.calidalab.ai';
-  static const String _prodBase = 'https://$_prodHost';
-  static const String _devBase = 'http://localhost:3100';
-  static const String _devBaseAndroid = 'http://10.0.2.2:3100';
+  static final String _prodHost = activeServerProfile.serverHost;
+  static final String _prodBase = activeServerProfile.serverUrl;
+  static final String _devBase = 'http://localhost:${activeServerProfile.devServerPort}';
+  static final String _devBaseAndroid = 'http://10.0.2.2:${activeServerProfile.devServerPort}';
 
   /// The dev server as a physical device reaches it (no trailing slash), or
   /// empty: the simulator / emulator defaults above. Never used by a
@@ -106,6 +107,10 @@ abstract class ApiEndpoints {
   // Auth
   static const String authRegister = '/auth/register';
   static const String authChallenge = '/auth/challenge';
+
+  /// Stage 3-5 (organisation servers): the key statements (no login) and this account's carry-over proofs.
+  static const String orgKeys = '/org/keys';
+  static const String orgCarryOverMine = '/org/carry-over/mine';
   static const String authVerify = '/auth/verify';
   static const String authRefresh = '/auth/refresh';
   /// POST — ends this device's session on the server (refresh state cleared,
@@ -170,36 +175,6 @@ abstract class ApiEndpoints {
   /// GET → { blob, etag } (both null when none); PUT { blob, ifMatch } →
   /// { etag }, 409 BACKUP_CONFLICT { etag } when the stored blob is another.
   static const String contactsBackup = '/contacts-backup';
-
-  // Channels: communities (member lists)
-  static const String channels = '/channels';
-  static const String channelDiscover = '/channels/discover';
-  static const String channelSearch = '/channels/search';
-  static String channelDetail(String channelId) => '/channels/$channelId';
-  static String channelSettings(String channelId) => '/channels/$channelId/settings';
-  static String channelJoin(String channelId) => '/channels/$channelId/join';
-  static String channelLeave(String channelId) => '/channels/$channelId/leave';
-  static String channelApply(String channelId) => '/channels/$channelId/apply';
-  static String channelApprove(String channelId, String userId) =>
-      '/channels/$channelId/approve/$userId';
-  static String channelReject(String channelId, String userId) =>
-      '/channels/$channelId/reject/$userId';
-  static String channelKick(String channelId, String userId) =>
-      '/channels/$channelId/kick/$userId';
-  static String channelBan(String channelId, String userId) =>
-      '/channels/$channelId/ban/$userId';
-  static String channelRole(String channelId, String userId) =>
-      '/channels/$channelId/role/$userId';
-  static String channelInviteLink(String channelId) =>
-      '/channels/$channelId/invite-link';
-  static String channelDelete(String channelId) => '/channels/$channelId';
-  static String channelTransferOwnership(String channelId) =>
-      '/channels/$channelId/transfer-ownership';
-  // Server mount location: router.get('/invite/:code') inside
-  // app.use('/api/v2/channels', channelsRoutes) → full path /api/v2/channels/invite/<code>.
-  // So client base (/api/v2) + endpoint = /channels/invite/<code>.
-  static String inviteInfo(String code) => '/channels/invite/$code';
-  static String inviteJoin(String code) => '/channels/invite/$code/join';
 
   // Files / Attachments
   /// POST raw body + x-content-hash header → { fileId, size }.

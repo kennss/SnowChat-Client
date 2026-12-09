@@ -3,7 +3,9 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-03-29
-/// @lastUpdated 2026-12-06 (SC-61: the expiredHard listener does nothing once the TokenManager is
+/// @lastUpdated 2026-12-09 (AccountSuspendedGate under UpdateRequiredGate; an expiredHard whose re-auth finds the
+///              account suspended navigates nowhere — stage 3-3; an expiredHard of the start-up, emitted before the
+///              listener existed, is caught up through TokenManager.hardExpired). Earlier 2026-12-09 (no sealed sender auto-init watch — the service is derived from the token, B-1). Earlier 2026-12-06 (SC-61: the expiredHard listener does nothing once the TokenManager is
 ///              closed — the app reset — so no login starts while the reset runs). Earlier 2026-12-01 (comments translated to English). Earlier 2026-12-01 (SC-08: no diagLog — the diagnostic channel is gone; SC-48: no native base-URL push). Earlier 2026-12-01 (SC-37: a startup that cannot read the keychain (BFU) shows a content-free
 ///              waiting screen and runs again on protected-data-available / resume only; notification
 ///              taps, FCM taps and deeplinks go through the navigation queue (push_tap_routing.dart,
@@ -64,6 +66,8 @@ import '../core/security/keyguard_overlay.dart';
 import '../core/storage/secure_storage.dart';
 import 'app_lock_gate.dart';
 import 'update_required_gate.dart';
+import 'account_suspended_gate.dart';
+import '../core/network/account_suspension.dart';
 import 'keyboard_behavior.dart';
 import '../core/network/token_manager.dart';
 import '../features/group/providers/gv2_group_provider.dart' show gv2InviteNotifierProvider;
@@ -189,11 +193,6 @@ class SnowChatApp extends ConsumerWidget {
         // read; a returning user with the model installed sees the
         // "On-Device" badge as soon as the chat list builds.
 
-        // SealedSender auto-init — watches authToken changes.
-        // Right after onboarding when authToken is created, automatically fetches
-        // the server verify key + updates sealedSenderServiceProvider state →
-        // chain rebuild reaches callProvider.
-        ref.watch(sealedSenderAutoInitProvider);
         // Group protocol v2: kept alive here so that it is built — and
         // rebuilt — as soon as an account is signed in and the sealed sender
         // service is up. Null where this build pins no server keys.
@@ -367,8 +366,7 @@ class SnowChatApp extends ConsumerWidget {
         // to a single expiredHard event.
         if (!_tokenEventListenerRegistered) {
           _tokenEventListenerRegistered = true;
-          ref.read(tokenManagerProvider).events.listen((event) async {
-            if (event.type != TokenEventType.expiredHard) return;
+          Future<void> recoverSession() async {
             // SC-61: the app reset closed the manager — no login now.
             if (ref.read(tokenManagerProvider).isClosed) return;
             if (_autoReauthInflight) {
@@ -393,6 +391,11 @@ class SnowChatApp extends ConsumerWidget {
                   await ref.read(tokenManagerProvider).setFromLogin(snapshot);
                   debugPrint('[TokenManager:expiredHard] auto re-auth '
                       'succeeded — staying on current route, no UI change');
+                  return;
+                } on AccountSuspended {
+                  // Stage 3-3: AccountSuspendedGate covers the app; nothing
+                  // is navigated or closed — the account may be resumed.
+                  debugPrint('[TokenManager:expiredHard] account suspended');
                   return;
                 } catch (e) {
                   debugPrint('[TokenManager:expiredHard] auto re-auth '
@@ -451,7 +454,18 @@ class SnowChatApp extends ConsumerWidget {
             } finally {
               _autoReauthInflight = false;
             }
+          }
+          ref.read(tokenManagerProvider).events.listen((event) async {
+            if (event.type != TokenEventType.expiredHard) return;
+            await recoverSession();
           });
+          // An expiredHard emitted during start-up — a refresh the server
+          // refused before this listener existed (a session ended while the
+          // app was closed, an account suspended) — was lost: the app sat with
+          // no tokens and never logged in again. Caught up here once.
+          if (ref.read(tokenManagerProvider).hardExpired) {
+            unawaited(recoverSession());
+          }
         }
 
         // Listen for security alerts via socket
@@ -510,7 +524,9 @@ class SnowChatApp extends ConsumerWidget {
           // auto-lock delay in the background (app_lock_gate.dart).
           builder: (context, child) => DismissKeyboardOnTapOutside(
             child: UpdateRequiredGate(
-              child: AppLockGate(child: child ?? const SizedBox()),
+              child: AccountSuspendedGate(
+                child: AppLockGate(child: child ?? const SizedBox()),
+              ),
             ),
           ),
         );
@@ -539,7 +555,9 @@ class SnowChatApp extends ConsumerWidget {
           // auto-lock delay in the background (app_lock_gate.dart).
           builder: (context, child) => DismissKeyboardOnTapOutside(
             child: UpdateRequiredGate(
-              child: AppLockGate(child: child ?? const SizedBox()),
+              child: AccountSuspendedGate(
+                child: AppLockGate(child: child ?? const SizedBox()),
+              ),
             ),
           ),
         );

@@ -3,7 +3,8 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-03-29
-/// @lastUpdated 2026-11-22 (asks PasscodeStore whether a passcode is set). Earlier 2026-05-11 (Removed per-screen ScreenProtector wiring — now
+/// @lastUpdated 2026-12-09 (on an organisation build an account the server does not know goes to /org-enroll —
+///              stage 3-2). Earlier 2026-12-08 (text fields ask the keyboard not to learn what is typed — enableIMEPersonalizedLearning: false, W-16). Earlier 2026-11-22 (asks PasscodeStore whether a passcode is set). Earlier 2026-05-11 (Removed per-screen ScreenProtector wiring — now
 ///              applied app-wide in main.dart. Earlier 2026-04-26 header +
 ///              inline English translation.)
 ///
@@ -19,6 +20,7 @@ import '../../../shared/constants/sizes.dart';
 import '../../../shared/widgets/loading_overlay.dart';
 import '../../../shared/widgets/toast.dart';
 import '../../../app/providers.dart';
+import '../../../core/config/server_profile.dart';
 import '../onboarding_provider.dart';
 
 class RestoreScreen extends ConsumerStatefulWidget {
@@ -96,7 +98,11 @@ class _RestoreScreenState extends ConsumerState<RestoreScreen> {
         if (mounted) {
           debugPrint('[Perf] ▶️ go /setup-profile (new user) at '
               '${restoreSw.elapsedMilliseconds}ms');
-          context.go('/setup-profile?restore=true');
+          // An account this organisation's server does not know joins it
+          // with an invite first (stage 3-2).
+          context.go(activeServerProfile.isOrganisation
+              ? '/org-enroll?restore=true'
+              : '/setup-profile?restore=true');
         }
       } else {
         // Phase 8.7 round 5: existing user on the server, but the local
@@ -186,6 +192,7 @@ class _RestoreScreenState extends ConsumerState<RestoreScreen> {
 
                       // Single text area for all 24 words
                       TextField(
+                        enableIMEPersonalizedLearning: false,
                         controller: _controller,
                         onChanged: _parseWords,
                         maxLines: 6,

@@ -5,7 +5,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-03-29
-/// @lastUpdated 2026-12-01 (SC-48: no relaxed-key routing — the iOS `snowchat/keychain_relaxed`
+/// @lastUpdated 2026-12-08 (comment: the notification default is name only). Earlier 2026-12-01 (SC-48: no relaxed-key routing — the iOS `snowchat/keychain_relaxed`
 ///              channel is gone with the native accept fetch that needed it; those keys were
 ///              written with the same service, account and accessibility the plugin uses, so the
 ///              plugin reads them as they are). Earlier 2026-12-01 (read receipts / typing indicators / link previews are persisted — SC-44 §3.1).
@@ -223,8 +223,8 @@ class SecureStorageService {
     await write(_notificationContentKey, level.stored);
   }
 
-  /// The level the user chose, or null when never chosen (the default then
-  /// depends on the app passcode — defaultNotificationContent). Throws when
+  /// The level the user chose, or null when never chosen (then
+  /// defaultNotificationContent — name only). Throws when
   /// the store cannot be read (device locked since boot).
   Future<NotificationContent?> getNotificationContent() async =>
       NotificationContent.fromStored(await read(_notificationContentKey));

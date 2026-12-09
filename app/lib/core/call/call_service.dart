@@ -6,7 +6,10 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-04-17
-/// @lastUpdated 2026-12-06 (UnboundCallEnd.queuedAt — the server's time of a call_end that waited in the
+/// @lastUpdated 2026-12-09 (a start that fails once outgoing — no relay credentials, no microphone, a failed send — ends
+///              the call: cleanup with ended failed / permission_denied, a call_end only after the invite left).
+///              Earlier 2026-12-09 (a call_invite carries the organisation proof on an organisation build — design
+///              2026-12-08 §6.4). Earlier 2026-12-06 (UnboundCallEnd.queuedAt — the server's time of a call_end that waited in the
 ///              1:1 queue, for the missed-call row; §3.5-1 of the 1130 fixes design). Earlier 2026-12-06
 ///              (emitSasForTest — the safety number as _maybeEmitSas sends it, for the system call UI
 ///              label tests). Earlier 2026-12-01 (comments translated to English). Earlier 2026-12-01 (SC-36 / SC-51 / SC-43: a call signal counts only from the call's peer —
@@ -271,6 +274,10 @@ class _BufferedOffer {
 /// Owned by CallNotifier; state transitions happen only in CallNotifier.
 /// CallService wraps the WebRTC API and CallSignaling and only emits state events.
 class CallService {
+  /// Stage 4 (§6.4): this account's organisation proof (base64) for a
+  /// call_invite, or null.
+  final Future<String?> Function()? _ownOrgProof;
+
   CallService({
     required CallSignaling signaling,
     required TurnCredentialManager turnManager,
@@ -281,7 +288,9 @@ class CallService {
     PeerConnectionFactory? peerConnectionFactory,
     Future<bool> Function(String snowId)? isVouched,
     Future<List<SystemCallWindow>> Function()? systemCallWindows,
+    Future<String?> Function()? ownOrgProof,
   })  : _peerName = peerName,
+        _ownOrgProof = ownOrgProof,
         _isVouched = isVouched,
         _systemCallWindows = systemCallWindows ?? callKit?.systemCallWindows,
         _peerConnectionFactory = peerConnectionFactory ?? createPeerConnection,
@@ -594,6 +603,9 @@ class CallService {
     String? remoteDisplayName,
     String systemCallName = kAnonymousCallName,
   }) async {
+    if (_status != CallServiceStatus.idle) {
+      throw StateError('Call already in progress');
+    }
     try {
       await _startCallImpl(
         recipientSnowchatId: recipientSnowchatId,
@@ -606,8 +618,25 @@ class CallService {
       // setup — the orphan resources (mic stream / PC) are already cleaned up.
       // Handled silently for the caller.
       debugPrint('[CallService] startCall cancelled mid-setup: ${e.reason}');
+    } catch (e) {
+      // 2026-12-09: a start that fails once the call is outgoing — no call relay
+      // credentials (GET /turn/credentials refused), no microphone, a signal that
+      // cannot be sent — ends the call here: microphone released, timers
+      // cancelled, the caller shown why (ended: 'failed' / 'permission_denied',
+      // OutgoingCallScreen). Before, the service stayed "outgoing" with the
+      // microphone on until its 30 s timeout while the screen went back to idle
+      // without a word, and a second call meanwhile was refused as "already in
+      // progress". The callee is told only when the invite had left.
+      final reason = await microphoneGranted() ? 'failed' : 'permission_denied';
+      debugPrint('[CallService] startCall failed (${e.runtimeType}) — ending ($reason)');
+      if (_startInviteSent) _sendCallEndUnawaited(reason);
+      await _cleanup(endedReason: reason);
     }
   }
+
+  /// The current outgoing call's invite has been sent (a failed start then
+  /// tells the callee; before it, there is nobody to tell).
+  bool _startInviteSent = false;
 
   Future<void> _startCallImpl({
     required String recipientSnowchatId,
@@ -615,9 +644,7 @@ class CallService {
     String? remoteDisplayName,
     required String systemCallName,
   }) async {
-    if (_status != CallServiceStatus.idle) {
-      throw StateError('Call already in progress');
-    }
+    _startInviteSent = false;
 
     _callId = _generateCallId();
     _remoteSnowchatId = recipientSnowchatId;
@@ -738,6 +765,9 @@ class CallService {
 
     // Send call_invite (meta only — actual SDP follows as rtc_offer). It
     // carries no name: the receiver names the caller from what it knows.
+    // Stage 4 (design 2026-12-08 §6.4): on an organisation build it carries
+    // this account's organisation proof — the callee's policy decides on it.
+    final orgProof = await _ownOrgProof?.call();
     await _signaling.sendSealedSignaling(
       recipientSnowchatId: recipientSnowchatId,
       eventType: 'call_invite',
@@ -745,8 +775,10 @@ class CallService {
         'callId': _callId,
         'alwaysRelay': alwaysRelay,
         'mediaType': 'audio',
+        'orgProof': ?orgProof,
       },
     );
+    _startInviteSent = true;
 
     // Create + send SDP offer
     final offer = await _pc!.createOffer({

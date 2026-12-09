@@ -4,7 +4,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-03-31
-/// @lastUpdated 2026-12-07 (_PeerRenamedLine: a 1:1 peer's rename — "<from> changed their name to <to>", the
+/// @lastUpdated 2026-12-09 (a group line falls back to the names written with it — byName / aboutName, I-8 — before a short snowId). Earlier 2026-12-07 (_PeerRenamedLine: a 1:1 peer's rename — "<from> changed their name to <to>", the
 ///              name this user gives the peer first when there is one, "Same account — SnowChat ID
 ///              unchanged" under it; a tap opens the safety number — design
 ///              2026-12-07-nickname-rename-notice-alias §3).
@@ -360,9 +360,11 @@ class _PeerRenamedLine extends ConsumerWidget {
 }
 
 /// The system line of a change in a group protocol v2 group. The row holds
-/// the event itself ({gv2Event, by, about, title}); the accounts are named
-/// here in the order of design §5.7 — "You", a contact's or friend's name,
-/// the nickname looked up for the member, a short form of the id. A name is
+/// the event itself ({gv2Event, by, about, title}) and the names the device
+/// knew then ({byName, aboutName}); the accounts are named here in the order
+/// of design §5.7 — "You", a contact's or friend's name, the member's name
+/// (joined with, else looked up), the name written with the line, a short
+/// form of the id. A name is
 /// for reading only: who did what was decided by the group's change log.
 class _Gv2EventLine extends ConsumerWidget {
   final Message message;
@@ -376,21 +378,28 @@ class _Gv2EventLine extends ConsumerWidget {
     final known = ref.watch(gv2KnownNamesProvider);
     final members = ref.watch(groupDetailProvider(message.conversationId)).members;
 
-    String name(Object? snowId) {
+    String name(Object? snowId, Object? written) {
       if (snowId is! String || snowId.isEmpty) return 'Someone';
       if (snowId == me) return 'You';
       String? nickname;
       for (final m in members) {
         if (m.snowchatId == snowId) nickname = m.displayName;
       }
-      return gv2DisplayName(snowId, known: known, nickname: nickname);
+      // The name written with the line (the sink's, I-8) comes after the
+      // names known now: it is what this device knew of a member that has
+      // no row any more.
+      return gv2DisplayName(
+        snowId,
+        known: known,
+        nickname: nickname ?? (written is String && written.isNotEmpty ? written : null),
+      );
     }
 
     final title = metadata['title'];
     final text = gv2EventText(
       event: metadata['gv2Event'] as String,
-      by: name(metadata['by']),
-      about: name(metadata['about']),
+      by: name(metadata['by'], metadata['byName']),
+      about: name(metadata['about'], metadata['aboutName']),
       title: title is String ? title : null,
     );
     return SystemMessageBubble._plainLine(text ?? message.plaintext);

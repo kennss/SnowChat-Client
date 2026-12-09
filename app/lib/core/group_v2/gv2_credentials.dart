@@ -12,7 +12,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-11-13
-/// @lastUpdated 2026-11-20 (the server keys are the ones this build trusts — gv2_trusted_keys.dart; what the server publishes is only compared with them, serverKeysDiffer. A clock behind the server presents tomorrow's credential when today's is not held). Earlier 2026-11-13
+/// @lastUpdated 2026-12-08 (acceptEndorsements(): an endorsement response that came in a change notice is verified and stored like a fetched one; the response is kept for this device's own notices — design 2026-12-08 §3.11). Earlier 2026-11-20 (the server keys are the ones this build trusts — gv2_trusted_keys.dart; what the server publishes is only compared with them, serverKeysDiffer. A clock behind the server presents tomorrow's credential when today's is not held). Earlier 2026-11-13
 ///
 /// @functions
 ///  - Gv2Credentials.serverKeys(): the server keys this build trusts, stored
@@ -23,6 +23,8 @@
 ///  - Gv2Credentials.presentation(masterKey): presentation for one group
 ///  - Gv2Credentials.renew(): fetch credentials again now (after the server
 ///    refused a presentation)
+///  - Gv2Credentials.acceptEndorsements(groupId, revision, response): verify and store a response
+///    that came in a change notice
 ///  - Gv2Credentials.refreshEndorsements(groupId): fetch, verify and store
 ///    the endorsements of a group's members — Gv2EndorsementOutcome
 ///  - Gv2Credentials.sendToken(groupId, recipients): token for a subset of
@@ -402,21 +404,48 @@ class Gv2Credentials {
     if (group == null || !group.stateLoaded) {
       throw StateError('gv2 credentials: group state not loaded');
     }
-    final members = await _store.memberRows(groupId);
-    final keys = await serverKeys();
-
     final response = await _transport.endorsements(
       groupId: gv2Unhex(groupId),
       presentation: await presentation(group.masterKey),
     );
-    if (response.revision != group.revision) {
+    return _accept(group, response.revision, response.response);
+  }
+
+  /// Verify and store an endorsement [response] for the members of [groupId]
+  /// at [revision] that came in a change notice (design 2026-12-08 §3.11):
+  /// believed only as a response fetched from the server is — it must
+  /// verify, under the server keys this build trusts, for exactly the
+  /// members this device holds at that revision. Never throws for what the
+  /// response holds; `revisionDiffers` when this device is at another
+  /// revision.
+  Future<Gv2EndorsementOutcome> acceptEndorsements(
+    String groupId, {
+    required int revision,
+    required Uint8List response,
+  }) async {
+    final group = await _store.group(groupId);
+    if (group == null || !group.stateLoaded) {
       return Gv2EndorsementOutcome.revisionDiffers;
     }
+    return _accept(group, revision, response);
+  }
+
+  Future<Gv2EndorsementOutcome> _accept(
+    Gv2GroupRow group,
+    int revision,
+    Uint8List response,
+  ) async {
+    final groupId = group.groupId;
+    if (revision != group.revision) {
+      return Gv2EndorsementOutcome.revisionDiffers;
+    }
+    final members = await _store.memberRows(groupId);
+    final keys = await serverKeys();
 
     final request = _ReceiveRequest(
       serverPublicParams: keys.serverPublicParams,
       masterKey: group.masterKey,
-      response: response.response,
+      response: response,
       now: _now(),
       ciphertexts: [for (final m in members) gv2Unhex(m.ciphertext)],
       knownAccountIds: [
@@ -432,15 +461,17 @@ class Gv2Credentials {
     try {
       await _store.replaceEndorsements(
         groupId: groupId,
-        revision: group.revision,
+        revision: revision,
         expiration: result.expiration,
         byCiphertext: {
           for (var i = 0; i < members.length; i++)
             members[i].ciphertext: result.endorsements[i],
         },
+        // Kept for this device's own change notices.
+        response: response,
       );
     } on Gv2StoreConflict {
-      // The group advanced while the request was under way.
+      // The group advanced meanwhile.
       return Gv2EndorsementOutcome.revisionDiffers;
     }
     return Gv2EndorsementOutcome.stored;

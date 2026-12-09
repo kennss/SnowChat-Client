@@ -15,7 +15,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-11-22
-/// @lastUpdated 2026-12-01 (SC-39: a message's link preview is read back without `pad` and only when it passes the
+/// @lastUpdated 2026-12-08 (a community join request travels as a silent control and surfaces as _isRosterJoinRequest; the fake session manager has ensureFreshSession). Earlier 2026-12-01 (SC-39: a message's link preview is read back without `pad` and only when it passes the
 ///              receiver's rules — otherwise the body stays and only the preview goes; a peer's own metadata key of
 ///              that name never survives). Earlier 2026-12-01 (privacy switches on — SC-44 §3.1 gates receipts). Earlier 2026-11-29 (A-15: no wire clientMessageId — the socket gets the envelope only, so the
 ///              wire-id cases are gone; the delivery receipt is a silent control read back as
@@ -42,6 +42,8 @@ import 'package:snowchat/core/crypto/sender_certificate.dart';
 import 'package:snowchat/core/crypto/sender_certificate_manager.dart';
 import 'package:snowchat/core/crypto/signal_protocol_service.dart';
 import 'package:snowchat/core/crypto/signal_session_manager.dart';
+import 'package:snowchat/core/group_v2/gv2_keys.dart';
+import 'package:snowchat/core/group_v2/gv2_roster_link.dart';
 import 'package:snowchat/core/link_preview/link_preview.dart';
 import 'package:snowchat/core/network/socket_manager.dart';
 import 'package:snowchat/core/privacy/privacy_switches.dart';
@@ -64,7 +66,7 @@ class _SenderSessions extends Fake implements SignalSessionManager {
   _SenderSessions(this._signal);
 
   @override
-  Future<void> refreshPeerIdentity(String snowId) async => refreshed.add(snowId);
+  Future<void> ensureFreshSession(String snowId) async => refreshed.add(snowId);
 
   @override
   SignalProtocolService get signal => _signal;
@@ -286,6 +288,36 @@ void main() {
     });
     expect(read.metadata, {'_isContactNotice': true, 'notice': 'contact_added', 'answer': false});
     expect(read.peerNameCert, 'Q0VSVA==');
+  });
+
+  test('a community join request travels as a silent control and surfaces '
+      'as one, with its link and name certificate — never a message', () async {
+    final link = gv2CreateRosterLink(
+      header: Gv2RosterLinkHeader(
+        linkId: Uint8List(12)..[0] = 4,
+        expiresAtMs: 1800000000000,
+        mode: Gv2LinkMode.automatic,
+        adminAccountIds: [Uint8List(16)..[0] = 1],
+      ),
+      groupId: Uint8List(32),
+      linkKey: Uint8List(32),
+      linkEpoch: 2,
+      signer: Gv2SigningKey.fromSeed(Uint8List(32)..[0] = 5),
+    );
+    await aliceHandler.sendSealedPayload(
+      recipientId: bob.snowId,
+      payload: {...gv2JoinRequestInner(link), 'nameCert': 'Q0VSVA=='},
+      control: true,
+    );
+    final out = socket.sent.single;
+    expect(out.control, isTrue);
+    final read = await bobHandler.decryptSealedMessage({
+      'id': 'row9',
+      'sealedContent': out.sealedContent,
+    });
+    expect(read.metadata, {'_isRosterJoinRequest': true, 'link': gv2RosterLinkText(link)});
+    expect(read.peerNameCert, 'Q0VSVA==');
+    expect(read.plaintext, isEmpty);
   });
 
   test('sendSealedPayload with the socket down: nothing encrypted, an error',

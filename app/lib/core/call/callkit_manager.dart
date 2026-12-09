@@ -14,7 +14,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-04-19
-/// @lastUpdated 2026-12-06 (the only subscriber of FlutterCallkitIncoming.onEvent — the plugin keeps one native sink,
+/// @lastUpdated 2026-12-09 (kUnconfirmedCallMark — §6.4). Earlier 2026-12-06 (the only subscriber of FlutterCallkitIncoming.onEvent — the plugin keeps one native sink,
 ///              and VoipPushService's own listener took it after this one, so no CallKit event (accept, window
 ///              shown, ...) reached Dart on iOS in 1010/1011; the VoIP token now reaches VoipPushService through
 ///              voipTokenUpdates). The build-1012 diagnostic lines are gone again. Earlier 2026-12-01 (SC-36: systemCallWindows() — the system call windows on screen, read
@@ -71,6 +71,11 @@ import 'package:flutter_callkit_incoming/flutter_callkit_incoming.dart';
 /// background isolate (voip_push_handler.dart) uses this constant; the PushKit
 /// report (VoipPushBridge.swift) carries the same literal: §2.6.1.
 const String kAnonymousCallName = 'SnowChat Call';
+
+/// Stage 4 (design 2026-12-08 §6.4): the mark the system call line carries for
+/// a caller its organisation has not confirmed (organisation builds,
+/// ORG_UNPROVEN_POLICY warn). Names nobody — core/call/CLAUDE.md §2.6.1.
+const String kUnconfirmedCallMark = '⚠ Unconfirmed';
 
 /// CallKit user action kinds.
 enum CallKitAction {

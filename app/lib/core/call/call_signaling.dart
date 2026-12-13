@@ -5,7 +5,15 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-04-17
-/// @lastUpdated 2026-12-10 (§15: a queued signal's certificate is checked at the server's receive time; an
+/// @lastUpdated 2026-12-11 (QA-13: a signal names the callee identity key it was sealed to; when the server answers
+///              RECIPIENT_KEY_CHANGED — the callee restored its account on a new device and could never open it —
+///              the callee's identity is looked up again (ensureFreshSession) and the signal sent once more, sealed
+///              to the new key. The refused one was not relayed, so an invite does not ring twice). Earlier same day (R-03, F-27: parseEnvelope — the decline and ring-timeout path — applies the organisation's
+///              block policy after taking the invite's proof (a refused caller is answered nothing); a refused
+///              call_invite is reported as a local CallSignalingEvent.orgRefused so the app closes its system window).
+///              Earlier 2026-12-10 (R-06 A1: a signal that does not parse — a MalformedMessageException from the Signal
+///              layer, or a decrypted payload that is not a JSON object or has a field of the wrong type — is dropped
+///              with no recovery: no session reset, no retry receipt). Earlier 2026-12-10 (§15: a queued signal's certificate is checked at the server's receive time; an
 ///              unattributed failure is not recorded). Earlier 2026-12-09 (Sealed Sender v3: the sealing identity and a certificate for it before encrypt, the call
 ///              context 0x03 on seal and unseal, a consumed-envelope check in memory, duplicates dropped, a recovery only
 ///              for a failure attributable to the sender — design §5, §6.2, §7). Earlier 2026-12-09 (a call_invite's organisation proof goes to onPeerOrgProof before the invite is
@@ -40,7 +48,7 @@ import '../crypto/identity_binding_exception.dart';
 import '../crypto/sealed_sender.dart';
 import '../crypto/sender_certificate_manager.dart';
 import '../crypto/double_ratchet.dart' show DuplicateMessageException;
-import '../crypto/signal_protocol_service.dart' show DuplicatePreKeyMessageException;
+import '../crypto/signal_protocol_service.dart' show DuplicatePreKeyMessageException, MalformedMessageException;
 import '../crypto/signal_session_manager.dart';
 import '../network/socket_manager.dart';
 import '../diagnostics/log_ref.dart';
@@ -53,6 +61,7 @@ class CallSignalingEvent {
     required this.data,
     required this.timestamp,
     this.queuedAt,
+    this.orgRefused = false,
   });
 
   /// `call_invite` | `call_answer` | `call_end` | `rtc_offer` | `rtc_answer`
@@ -72,6 +81,11 @@ class CallSignalingEvent {
   /// When the server took the signal in, for a signal that waited in the
   /// 1:1 queue (the queue row's serverTimestamp); null for a live one.
   final DateTime? queuedAt;
+
+  /// R-03 (F-27): a `call_invite` this device refused under the organisation's block policy (its caller is not
+  /// confirmed). Made here only, never read from the payload: CallService closes the system windows of its call
+  /// id, silently — nothing rings on, nothing is answered.
+  final bool orgRefused;
 }
 
 /// VoIP signaling Sealed Sender wrapper.
@@ -193,6 +207,38 @@ class CallSignaling {
     required String eventType,
     required Map<String, dynamic> innerPayload,
   }) async {
+    final first = await _sendSealedSignalingOnce(
+      recipientSnowchatId: recipientSnowchatId,
+      eventType: eventType,
+      innerPayload: innerPayload,
+    );
+    if (first.errorCode != recipientKeyChangedCode) return first;
+    // QA-13: the callee has other keys now. Look them up (the session with
+    // the old identity is put aside) and send once more — encrypted again,
+    // sealed to the new key. A failed lookup leaves the refusal as it was.
+    debugPrint('[CallSignaling] $eventType: callee has new keys — looking them up');
+    try {
+      await _sessionManager.ensureFreshSession(recipientSnowchatId);
+    } catch (e) {
+      debugPrint('[CallSignaling] key lookup failed (${e.runtimeType})');
+      return first;
+    }
+    return _sendSealedSignalingOnce(
+      recipientSnowchatId: recipientSnowchatId,
+      eventType: eventType,
+      innerPayload: innerPayload,
+    );
+  }
+
+  /// The server's refusal of a signal sealed to a key the callee no longer
+  /// has (QA-13).
+  static const String recipientKeyChangedCode = 'RECIPIENT_KEY_CHANGED';
+
+  Future<SendResult> _sendSealedSignalingOnce({
+    required String recipientSnowchatId,
+    required String eventType,
+    required Map<String, dynamic> innerPayload,
+  }) async {
     // Step 1: Ensure session
     await _sessionManager.ensureSession(recipientSnowchatId);
 
@@ -298,6 +344,7 @@ class CallSignaling {
     _socketManager.sendSealedCallSignaling(
       recipientSnowchatId: recipientSnowchatId,
       envelope: envelopeBase64,
+      recipientIdentityKey: recipientIk,
       signalType: signalType,
       callId: callIdMetadata,
       onAck: (response) {
@@ -453,12 +500,22 @@ class CallSignaling {
         return;
       }
 
-      final inner = jsonDecode(utf8.decode(plaintextBytes))
-          as Map<String, dynamic>;
-      final type = inner['type'] as String? ?? '';
-      final innerData =
-          (inner['data'] as Map?)?.cast<String, dynamic>() ?? const {};
-      final timestamp = inner['timestamp'] as String? ?? '';
+      // A1 (R-06): a payload that cannot be read is the sender's, not a
+      // ratchet desync — dropped below with no recovery.
+      final String type;
+      final Map<String, dynamic> innerData;
+      final String timestamp;
+      try {
+        final inner = jsonDecode(utf8.decode(plaintextBytes))
+            as Map<String, dynamic>;
+        type = inner['type'] as String? ?? '';
+        innerData = inner['data'] == null
+            ? const {}
+            : Map<String, dynamic>.from(inner['data'] as Map);
+        timestamp = inner['timestamp'] as String? ?? '';
+      } catch (_) {
+        throw const _UnreadableSignal();
+      }
 
       final orgProof = innerData['orgProof'];
       if (type == 'call_invite' && orgProof is String && onPeerOrgProof != null) {
@@ -470,6 +527,19 @@ class CallSignaling {
       }
       if (refuseUnconfirmed != null && await refuseUnconfirmed!(senderId)) {
         debugPrint('[CallSignaling] from an account the organisation has not confirmed — dropped');
+        // R-03 (F-27): a push may have raised the system window of this
+        // invite already — the app closes it, silently (CallService).
+        final callId = innerData['callId'];
+        if (type == 'call_invite' && callId is String && callId.isNotEmpty) {
+          _eventController.add(CallSignalingEvent(
+            type: type,
+            senderSnowchatId: senderId,
+            data: {'callId': callId},
+            timestamp: timestamp,
+            queuedAt: queuedAt,
+            orgRefused: true,
+          ));
+        }
         return;
       }
 
@@ -494,6 +564,13 @@ class CallSignaling {
       // VerifiedIdentityStore.
       if (e is IdentityBindingInvalidException) {
         debugPrint('[CallSignaling] identity rejection — recovery skipped');
+        return;
+      }
+      // A1 (R-06): a signal that does not parse — its Double Ratchet message
+      // (which says nothing of its sender) or its decrypted payload. A reset
+      // would not make it parse: dropped, nothing goes out.
+      if (e is MalformedMessageException || e is _UnreadableSignal) {
+        debugPrint('[CallSignaling] signal does not parse — dropped');
         return;
       }
       // SC-38 §1.3-5: a prekey message whose base key already made a state
@@ -616,10 +693,24 @@ class CallSignaling {
       // towards (a decline sends nothing to it).
       if (await _isBlocked(senderId)) return null;
       final inner = jsonDecode(utf8.decode(plaintextBytes)) as Map<String, dynamic>;
+      final type = inner['type'] as String? ?? '';
+      final data = (inner['data'] as Map?)?.cast<String, dynamic>() ?? const <String, dynamic>{};
+      // R-03 (F-27): the organisation's block policy here too — the invite's
+      // proof first, as on the ringing path; a refused caller gets nothing
+      // (its window is only closed).
+      final orgProof = data['orgProof'];
+      if (type == 'call_invite' && orgProof is String && onPeerOrgProof != null) {
+        try {
+          await onPeerOrgProof!(senderId, orgProof);
+        } catch (_) {
+          // Judged with what is kept.
+        }
+      }
+      if (refuseUnconfirmed != null && await refuseUnconfirmed!(senderId)) return null;
       return CallSignalingEvent(
-        type: inner['type'] as String? ?? '',
+        type: type,
         senderSnowchatId: senderId,
-        data: (inner['data'] as Map?)?.cast<String, dynamic>() ?? const {},
+        data: data,
         timestamp: inner['timestamp'] as String? ?? '',
       );
     } catch (e) {
@@ -735,4 +826,12 @@ class SendResult {
   final String? errorMessage;
 
   bool get isError => errorCode != null;
+}
+
+/// A1 (R-06): a decrypted call signal whose payload cannot be read — dropped with no recovery.
+class _UnreadableSignal implements Exception {
+  const _UnreadableSignal();
+
+  @override
+  String toString() => '_UnreadableSignal';
 }

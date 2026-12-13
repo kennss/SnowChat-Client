@@ -15,7 +15,9 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-11-13
-/// @lastUpdated 2026-12-09 (Sealed Sender v3: seal takes the sending identity; unseal the receiving one and the context; certificates for an identity key). Earlier 2026-12-09 (public listings — design 2026-12-08 §3.10: list, keep up, renew, withdraw, take over after a reinstall, search, report, hide; the fake server judges records as the real one). Earlier 2026-12-09 (start over: the new group, the moved notice once the server has it, who may, a refused new group; a moved group takes no content). Earlier 2026-12-08 (title format v2: a group is made chat-kind with a valid title; a rename merges into the valid title; noValidTitle and resetTitle; the owner's successor is an admin first; a change notice is followed without reading the log; a lost answer waits out the receive timeout; the group avatar; a community — roster kind, details, no messages, updateTitle; request links and join requests). Earlier 2026-11-22 (SC-18: Gv2OutboxSend takes the entries only; SealedSenderService takes trustedServerKeys). Earlier 2026-11-21 (X1: invites from a blocked account are dropped; P5.6: an invite row kept while an INVITE answer is unsettled; two changes of one group go one after the other; inviteMany; checkLeave). Earlier 2026-11-21 (P5.6: invites kept by the 1:1 queue are taken in by Gv2GroupActions.takeInvite on a drain). Earlier 2026-11-21 (P5.6: nothing is accepted by itself — acceptsInvites is a stand-in user who taps Accept; an invite passed on by someone else holds nothing). Earlier 2026-11-21 (the 256-account limit on create and invite). Earlier 2026-11-20 (P5.2: lost answers to REMOVE / LEAVE / role changes, the unanswered-change mark)
+/// @lastUpdated 2026-12-11 (QA-20: an invite whose group ended is gone when it is answered; an invite held for a while is looked at again by resume(); QA-31: an account that no longer exists is not invited — create and inviteMany refuse
+///              with noAccount before anything is signed; a directory that cannot answer is unavailable). Earlier same day (R-03, F-02: an automatic link in an organisation build invites only a confirmed requester —
+///              orgUnconfirmed). Earlier 2026-12-09 (Sealed Sender v3: seal takes the sending identity; unseal the receiving one and the context; certificates for an identity key). Earlier 2026-12-09 (public listings — design 2026-12-08 §3.10: list, keep up, renew, withdraw, take over after a reinstall, search, report, hide; the fake server judges records as the real one). Earlier 2026-12-09 (start over: the new group, the moved notice once the server has it, who may, a refused new group; a moved group takes no content). Earlier 2026-12-08 (title format v2: a group is made chat-kind with a valid title; a rename merges into the valid title; noValidTitle and resetTitle; the owner's successor is an admin first; a change notice is followed without reading the log; a lost answer waits out the receive timeout; the group avatar; a community — roster kind, details, no messages, updateTitle; request links and join requests). Earlier 2026-11-22 (SC-18: Gv2OutboxSend takes the entries only; SealedSenderService takes trustedServerKeys). Earlier 2026-11-21 (X1: invites from a blocked account are dropped; P5.6: an invite row kept while an INVITE answer is unsettled; two changes of one group go one after the other; inviteMany; checkLeave). Earlier 2026-11-21 (P5.6: invites kept by the 1:1 queue are taken in by Gv2GroupActions.takeInvite on a drain). Earlier 2026-11-21 (P5.6: nothing is accepted by itself — acceptsInvites is a stand-in user who taps Accept; an invite passed on by someone else holds nothing). Earlier 2026-11-21 (the 256-account limit on create and invite). Earlier 2026-11-20 (P5.2: lost answers to REMOVE / LEAVE / role changes, the unanswered-change mark)
 ///
 /// @functions
 ///  - main(): the test groups below.
@@ -585,8 +587,17 @@ class _Device {
   /// The accounts this user blocked (X1).
   final Set<String> blocked = {};
 
+  /// R-03 (F-02): null — a public build (no organisation status asked); else an organisation build where these
+  /// accounts are not confirmed by the organisation.
+  Set<String>? orgUnconfirmed;
+
   /// The 1:1 channel takes nothing from this device.
   bool inviteSendFails = false;
+
+  /// QA-31: accounts the identity directory does not know (deleted); with
+  /// [directoryDown] it cannot be asked.
+  final Set<String> gone = {};
+  bool directoryDown = false;
 
   _Device._(this.world, this.name, this.accountSeed, this.party, this.db);
 
@@ -706,6 +717,11 @@ class _Device {
       nowMs: () => world.now,
       sleep: sleep,
       isBlocked: (id) async => d.blocked.contains(id),
+      orgUnconfirmed: (id) async => d.orgUnconfirmed?.contains(id) ?? false,
+      accountGone: (id) async {
+        if (d.directoryDown) throw StateError('directory down');
+        return d.gone.contains(id);
+      },
     );
     d.messaging.attachInvites(d.groups.takeInvite);
     d.outbox = Gv2Outbox(
@@ -1478,6 +1494,116 @@ void main() {
       expect(await bob.group(id), isNull);
     });
 
+    test('QA-20: the group ended after the invite came — the invite is gone when it is accepted, and the '
+        'group is forgotten', () async {
+      expect(await offer(real), Gv2InviteOutcome.stored);
+      final log = server.logs[id]!;
+      final groupId = gv2Unhex(id);
+      final end = gv2SignEntry(
+        state: log.state,
+        groupId: groupId,
+        draft: Gv2EntryDraft(
+          version: gv2ProtocolVersion,
+          revision: log.state.revision + 1,
+          prevChain: log.state.chain,
+          actor: gv2Unhex((await alice.group(id))!.myCiphertext),
+          actions: const [Gv2DeleteGroup()],
+          memberPayload: Uint8List(0),
+          titlePayload: Uint8List(0),
+        ),
+        key: alice.memberKey(groupId),
+      );
+      await server.change(
+        groupId: groupId,
+        presentation: end.entry.actor,
+        entry: gv2EncodeEntry(end.entry),
+      );
+      world.now += 10 * 1000;
+      await expectLater(
+        bob.groups.accept(id),
+        throwsA(
+          isA<Gv2GroupException>().having(
+            (e) => e.reason,
+            'reason',
+            Gv2GroupFailure.inviteGone,
+          ),
+        ),
+      );
+      expect(await bob.group(id), isNull);
+    });
+
+    test('QA-20: an invite held longer than gv2InviteRecheck is looked at again when the server can be reached; '
+        'one taken back leaves the list without a tap', () async {
+      expect(await offer(real), Gv2InviteOutcome.stored);
+      final log = server.logs[id]!;
+      final groupId = gv2Unhex(id);
+      final revoke = gv2SignEntry(
+        state: log.state,
+        groupId: groupId,
+        draft: Gv2EntryDraft(
+          version: gv2ProtocolVersion,
+          revision: log.state.revision + 1,
+          prevChain: log.state.chain,
+          actor: gv2Unhex((await alice.group(id))!.myCiphertext),
+          actions: [
+            Gv2RevokeInvite(gv2Unhex((await bob.group(id))!.myCiphertext)),
+          ],
+          memberPayload: Uint8List(0),
+          titlePayload: Uint8List(0),
+        ),
+        key: alice.memberKey(groupId),
+      );
+      await server.change(
+        groupId: groupId,
+        presentation: revoke.entry.actor,
+        entry: gv2EncodeEntry(revoke.entry),
+      );
+      // Not yet due: kept.
+      world.now += 60 * 1000;
+      await bob.groups.resume();
+      expect(await bob.group(id), isNotNull);
+      world.now += gv2InviteRecheck.inMilliseconds;
+      await bob.groups.resume();
+      expect(await bob.group(id), isNull);
+    });
+
+    test('QA-20: the group ends while the invite is being accepted — gone, not a rule violation', () async {
+      expect(await offer(real), Gv2InviteOutcome.stored);
+      final groupId = gv2Unhex(id);
+      final aliceCiphertext = gv2Unhex((await alice.group(id))!.myCiphertext);
+      server.onChange = () async {
+        server.onChange = null;
+        final log = server.logs[id]!;
+        final end = gv2SignEntry(
+          state: log.state,
+          groupId: groupId,
+          draft: Gv2EntryDraft(
+            version: gv2ProtocolVersion,
+            revision: log.state.revision + 1,
+            prevChain: log.state.chain,
+            actor: aliceCiphertext,
+            actions: const [Gv2DeleteGroup()],
+            memberPayload: Uint8List(0),
+            titlePayload: Uint8List(0),
+          ),
+          key: alice.memberKey(groupId),
+        );
+        log.add(end.entry, end.next);
+      };
+      world.now += 10 * 1000;
+      await expectLater(
+        bob.groups.accept(id),
+        throwsA(
+          isA<Gv2GroupException>().having(
+            (e) => e.reason,
+            'reason',
+            Gv2GroupFailure.inviteGone,
+          ),
+        ),
+      );
+      expect(await bob.group(id), isNull);
+    });
+
     test('an invite taken back while it is being accepted: gone, not a rule '
         'violation', () async {
       expect(await offer(real), Gv2InviteOutcome.stored);
@@ -1661,6 +1787,49 @@ void main() {
   });
 
   group('inviting into a group', () {
+    test('QA-31: an account that no longer exists is not invited — refused '
+        'before anything is signed, named in the failure', () async {
+      final id = await established();
+      final dave = await world.add('dave');
+      final entries = server.logs[id]!.entries.length;
+      alice.gone.add(dave.snowId);
+      await expectLater(
+        alice.groups.inviteMany(id, [carol.snowId, dave.snowId]),
+        throwsA(isA<Gv2GroupException>()
+            .having((e) => e.reason, 'reason', Gv2GroupFailure.noAccount)
+            .having((e) => e.accounts, 'accounts', [dave.snowId])),
+      );
+      expect(server.logs[id]!.entries, hasLength(entries), reason: 'nothing signed');
+      expect(server.logs[id]!.state.pending, isEmpty);
+      expect(await alice.queued(), isEmpty, reason: 'no invite message queued');
+
+      // The directory cannot be asked: unavailable, nothing invited either.
+      alice.gone.clear();
+      alice.directoryDown = true;
+      await expectLater(
+        alice.groups.invite(id, carol.snowId),
+        throwsA(isA<Gv2GroupException>()
+            .having((e) => e.reason, 'reason', Gv2GroupFailure.unavailable)),
+      );
+      expect(server.logs[id]!.entries, hasLength(entries));
+
+      // An account that exists is invited as before.
+      alice.directoryDown = false;
+      await alice.groups.invite(id, carol.snowId);
+      expect(server.logs[id]!.state.pending, hasLength(1));
+    });
+
+    test('QA-31: a new group with an account that no longer exists is not made', () async {
+      alice.gone.add(bob.snowId);
+      await expectLater(
+        alice.groups.create(title: 'Snow', invite: [bob.snowId]),
+        throwsA(isA<Gv2GroupException>()
+            .having((e) => e.reason, 'reason', Gv2GroupFailure.noAccount)),
+      );
+      expect(server.logs, isEmpty);
+      expect(await alice.queued(), isEmpty);
+    });
+
     test('a member is invited, accepts and talks with everyone', () async {
       final id = await established();
       carol.acceptsInvites = true;
@@ -3073,6 +3242,27 @@ void main() {
         // The same request again: nothing more.
         await request(alice, carol, text);
         expect(await alice.db.gv2LinkStore.requests(Gv2JoinRequestState.received), isEmpty);
+      });
+
+      test('F-02: in an organisation build an automatic link invites only a requester the organisation '
+          'confirmed; another waits for an admin', () async {
+        final id = await community();
+        final text = await alice.groups.createLink(id, automatic: true);
+        alice.orgUnconfirmed = {carol.snowId};
+        carol.acceptsInvites = true;
+        await request(alice, carol, text);
+        expect(await pending(id, carol), isFalse, reason: 'no INVITE for an unconfirmed requester');
+        expect(await carol.standing(id), isNot(Gv2Membership.active));
+        final waiting = await alice.db.gv2LinkStore.waitingApproval(id);
+        expect(waiting.map((r) => r.requester), [carol.snowId]);
+        // A confirmed requester is invited at once, as before.
+        final dave = await world.add('dave');
+        dave.acceptsInvites = true;
+        await request(alice, dave, text);
+        expect(await dave.standing(id), Gv2Membership.active);
+        // The admin may still invite the waiting one.
+        await alice.groups.approveRequest(waiting.single.id);
+        expect(await pending(id, carol), isTrue);
       });
 
       test('a link that asks first waits for an admin: invite or decline',

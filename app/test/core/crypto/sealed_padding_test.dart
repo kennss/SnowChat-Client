@@ -96,6 +96,7 @@ class _Socket extends Fake implements SocketManager {
   void sendSealedMessage({
     required String recipientId,
     required String sealedContent,
+    required Uint8List recipientIdentityKey,
     int? expiresIn,
     bool control = false,
     Function(dynamic)? onAck,

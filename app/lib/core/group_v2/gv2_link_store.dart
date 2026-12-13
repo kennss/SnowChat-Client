@@ -7,7 +7,9 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-12-08
-/// @lastUpdated 2026-12-09 (a link made for the public listing is marked — putMyLink(listing:), listingLinks())
+/// @lastUpdated 2026-12-10 (watchAllWaitingApproval(): every group's waiting requests — the admin's notification and
+///              the Communities tab badge). Earlier 2026-12-09 (a link made for the public listing is marked — putMyLink(listing:),
+///              listingLinks())
 ///
 /// @functions
 ///  - Gv2LinkStore.putMyLink() / myLinks() / watchMyLinks() / link(): the links this device made
@@ -16,6 +18,7 @@
 ///  - Gv2LinkStore.countAutoInvite() / autoInvitesOf(): automatic invites through a link
 ///  - Gv2LinkStore.storeRequest() / requests() / setRequest() / removeRequest(): join requests
 ///  - Gv2LinkStore.waitingApproval() / watchWaitingApproval(): the requests an admin decides
+///  - Gv2LinkStore.watchAllWaitingApproval(): the requests an admin decides, of every group
 ///  - Gv2LinkStore.wasRemoved(): whether this device saw an account REMOVEd from a group
 ///  - Gv2LinkStore.forgetGroup() / pruneExpired(): what goes with a group, and with time
 ///
@@ -186,6 +189,13 @@ class Gv2LinkStore extends DatabaseAccessor<SnowDatabase> with _$Gv2LinkStoreMix
 
   Stream<List<Gv2JoinRequestRow>> watchWaitingApproval(String groupId) => (select(gv2JoinRequests)
         ..where((r) => r.groupId.equals(groupId) & r.state.equalsValue(Gv2JoinRequestState.waitingApproval))
+        ..orderBy([(r) => OrderingTerm.asc(r.id)]))
+      .watch();
+
+  /// The requests an admin of this device decides, of every group, oldest first (the notification of a new one
+  /// and the Communities tab badge).
+  Stream<List<Gv2JoinRequestRow>> watchAllWaitingApproval() => (select(gv2JoinRequests)
+        ..where((r) => r.state.equalsValue(Gv2JoinRequestState.waitingApproval))
         ..orderBy([(r) => OrderingTerm.asc(r.id)]))
       .watch();
 

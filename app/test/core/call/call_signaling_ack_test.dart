@@ -6,7 +6,9 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-11-29
-/// @lastUpdated 2026-12-09 (Sealed Sender v3: the sender fakes give the sealing identity and certificateFor). Earlier 2026-11-29
+/// @lastUpdated 2026-12-11 (QA-13: a signal names the callee key; RECIPIENT_KEY_CHANGED looks the callee up again and
+///              sends once more — accepted then, or the second refusal; a failed lookup keeps the first refusal).
+///              Earlier 2026-12-09 (Sealed Sender v3: the sender fakes give the sealing identity and certificateFor). Earlier 2026-11-29
 ///
 /// @functions
 ///  - _Socket: answers each call signal with the ack the test set
@@ -45,6 +47,15 @@ class _Sessions extends Fake implements SignalSessionManager {
   @override
   final SignalProtocolService signal;
 
+  final refreshed = <String>[];
+  bool lookupFails = false;
+
+  @override
+  Future<void> ensureFreshSession(String snowId) async {
+    refreshed.add(snowId);
+    if (lookupFails) throw SignalProtocolException('directory unavailable');
+  }
+
   @override
   Future<void> ensureSession(String recipientSnowchatId) async {}
 
@@ -77,6 +88,10 @@ class _Socket extends Fake implements SocketManager {
   Object? ack;
   bool answers = true;
   final List<String> signalTypes = [];
+  final List<Uint8List> keys = [];
+
+  /// Answers before [ack] (one each).
+  final List<Object?> firstAcks = [];
 
   @override
   Stream<Map<String, dynamic>> get onSealedCallSignaling => const Stream.empty();
@@ -85,12 +100,14 @@ class _Socket extends Fake implements SocketManager {
   void sendSealedCallSignaling({
     required String recipientSnowchatId,
     required String envelope,
+    required Uint8List recipientIdentityKey,
     String signalType = 'other',
     String? callId,
     void Function(dynamic)? onAck,
   }) {
     signalTypes.add(signalType);
-    if (answers) onAck?.call(ack);
+    keys.add(recipientIdentityKey);
+    if (answers) onAck?.call(firstAcks.isNotEmpty ? firstAcks.removeAt(0) : ack);
   }
 }
 
@@ -98,6 +115,7 @@ void main() {
   late TestParty me;
   late TestParty bob;
   late _Socket socket;
+  late _Sessions sessions;
   late CallSignaling signaling;
 
   setUp(() async {
@@ -112,7 +130,7 @@ void main() {
     final serverKey = ed.SigningKey.generate();
     socket = _Socket();
     signaling = CallSignaling(
-      sessionManager: _Sessions(_Signal(bob.signal.identityPublicKey!, me.signal.sealingIdentity!)),
+      sessionManager: sessions = _Sessions(_Signal(bob.signal.identityPublicKey!, me.signal.sealingIdentity!)),
       sealedSenderService: SealedSenderService(
         trustedServerKeys: [Uint8List.fromList(serverKey.verifyKey.asTypedList)],
       ),
@@ -167,4 +185,41 @@ void main() {
     final r = await send();
     expect(r.errorCode, 'ACK_TIMEOUT');
   }, timeout: const Timeout(Duration(seconds: 15)));
+
+  group('QA-13: the callee key', () {
+    const keyChanged = {
+      'error': {'code': 'RECIPIENT_KEY_CHANGED', 'message': 'The recipient has new keys'},
+    };
+
+    test('a signal names the key it was sealed to', () async {
+      socket.ack = {'accepted': true};
+      await send('call_invite');
+      expect(socket.keys.single, bob.signal.identityPublicKey);
+      expect(sessions.refreshed, isEmpty);
+    });
+
+    test('refused for new keys: looked up again and sent once more', () async {
+      socket.firstAcks.add(keyChanged);
+      socket.ack = {'accepted': true};
+      final r = await send('call_invite');
+      expect(r.isError, isFalse);
+      expect(sessions.refreshed, [bob.snowId]);
+      expect(socket.signalTypes, ['invite', 'invite']);
+    });
+
+    test('refused twice: the second refusal, no third send', () async {
+      socket.ack = keyChanged;
+      final r = await send();
+      expect(r.errorCode, 'RECIPIENT_KEY_CHANGED');
+      expect(socket.signalTypes, hasLength(2));
+    });
+
+    test('the lookup fails: the first refusal, nothing sent again', () async {
+      sessions.lookupFails = true;
+      socket.ack = keyChanged;
+      final r = await send();
+      expect(r.errorCode, 'RECIPIENT_KEY_CHANGED');
+      expect(socket.signalTypes, hasLength(1));
+    });
+  });
 }

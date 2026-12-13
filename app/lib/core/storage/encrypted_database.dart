@@ -1,7 +1,9 @@
 /// @file        encrypted_database.dart
 /// @description At-rest protection level 1 — opens the drift message database
-///              through SQLCipher (sqlcipher_flutter_libs) with a random 256-bit
-///              raw key from DatabaseKeyManager, and owns its on-disk location.
+///              through SQLite3 Multiple Ciphers (sqlite3mc, bundled by the
+///              package:sqlite3 build hook) in the SQLCipher 4 file format,
+///              with a random 256-bit raw key from DatabaseKeyManager, and
+///              owns its on-disk location.
 ///
 ///              Location: `<ApplicationDocuments>/snowchat_db/snowchat.db`. The
 ///              dedicated directory is excluded from iOS backups as a whole, so
@@ -18,37 +20,50 @@
 ///                  keyless database (+ orphaned attachments), create the key.
 ///               3. delete the legacy plaintext location
 ///               4. preflight an existing file with package:sqlite3 on this
-///                  isolate: SQLCipher active? key opens it? A failure with a
-///                  plaintext SQLite header ⇒ legacy plaintext ⇒ delete; a
-///                  ciphertext file the key cannot open ⇒ quarantine (rename,
-///                  never delete) and start fresh — see classifyOpenFailure()
-///               5. NativeDatabase.createInBackground with `isolateSetup`
-///                  (library override + old-Android workaround in the drift
-///                  isolate) and `setup` (cipher_version check → PRAGMA key →
-///                  secure_delete → key verification). SQLCipher missing is a
-///                  hard StateError — never a plaintext fallback.
+///                  isolate (preflightExistingDatabase): cipher library
+///                  present? key opens it? A failure with a plaintext SQLite
+///                  header ⇒ legacy plaintext ⇒ delete; a ciphertext file the
+///                  key cannot open ⇒ quarantine (rename, never delete) and
+///                  start fresh — see classifyOpenFailure()
+///               5. NativeDatabase.createInBackground with `setup` (cipher
+///                  library check → cipher format + key → format read-back →
+///                  secure_delete → key verification). A missing cipher
+///                  library is a hard StateError — never a plaintext fallback.
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-11-11
-/// @lastUpdated 2026-11-11
+/// @lastUpdated 2026-12-12
 ///
 /// @functions
 ///  - EncryptedDatabasePaths.resolve(): directory / file / sidecar paths
-///  - configureSqlCipherLibrary(): package:sqlite3 → SQLCipher (per isolate)
+///  - requireCipherLibrary(): sqlite3mc version, checked on a separate
+///    in-memory connection; StateError when the library is not sqlite3mc
+///  - checkCipherLibraryVersion(version): the pure part of that check
+///  - checkCipherFormat(cipher, legacy): the SQLCipher 4 settings read back
 ///  - isPlaintextSqliteHeader(bytes): "SQLite format 3\0" magic check
-///  - assertSqlCipherActive(db): PRAGMA cipher_version non-empty, else StateError
 ///  - classifyOpenFailure(): preflight verdict for a file the key cannot open
+///  - preflightExistingDatabase(paths, hexKey): step 4 above
+///  - encryptedConnectionSetup(hexKey): the drift connection setup (tests)
 ///  - openEncryptedDatabase(): QueryExecutor for SnowDatabase
 ///  - deleteEncryptedDatabase(): reset / account delete — files, then key
 ///  - RetryableLazyDatabase: LazyDatabase whose open is retried after a
 ///    DatabaseKeyUnavailableException instead of failing for the process
 ///
 /// @notes
-///  - SQLCipher library: Android `libsqlcipher.so` (net.zetetic:sqlcipher-android
-///    4.10), iOS `SQLCipher.framework` (pod SQLCipher 4.10, dynamic framework
-///    under use_frameworks!). iOS opens the framework explicitly instead of
-///    DynamicLibrary.process(): FirebaseMessaging / MLKit link the system
-///    libsqlite3, and process-wide symbol lookup could bind the plaintext one.
+///  - Library: `libsqlite3mc` from package:sqlite3's prebuilt releases
+///    (`hooks: user_defines: sqlite3: source: sqlite3mc` in pubspec.yaml).
+///    Its symbols are bound through `@Native` to the bundled code asset, so
+///    there is no per-isolate library override and the system libsqlite3
+///    linked by Firebase / MLKit on iOS is never picked by symbol lookup.
+///  - File format: SQLCipher 4 — `PRAGMA cipher = 'sqlcipher'` and
+///    `PRAGMA legacy = 4` BEFORE the key, for existing AND new files. Without
+///    them sqlite3mc creates its default (ChaCha20) format, which builds up to
+///    1023 (SQLCipher 4.10) cannot open.
+///  - NEVER run SQL on the database connection before the key: sqlite3mc then
+///    reads page 1 without the codec and fails with SQLITE_NOTADB, which the
+///    preflight would take for a wrong key and quarantine the user's database
+///    (seen on a device, 2026-12-11). The library check therefore runs on its
+///    own in-memory connection.
 ///  - PRAGMA key uses the raw-key form `x'<64 hex>'` ⇒ no PBKDF2 at open.
 ///  - secure_delete=ON: freed pages are zeroed before encryption, so deleted /
 ///    disappearing messages do not survive inside the file even for someone
@@ -56,18 +71,14 @@
 library;
 
 import 'dart:async';
-import 'dart:ffi';
 import 'dart:io';
 
 import 'package:drift/backends.dart';
 import 'package:drift/drift.dart';
 import 'package:drift/native.dart';
 import 'package:flutter/foundation.dart';
-import 'package:flutter/services.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
-import 'package:sqlcipher_flutter_libs/sqlcipher_flutter_libs.dart';
-import 'package:sqlite3/open.dart';
 import 'package:sqlite3/sqlite3.dart' as sql;
 
 import 'database_key_manager.dart';
@@ -109,12 +120,53 @@ class EncryptedDatabasePaths {
       ];
 }
 
-/// Point package:sqlite3 at SQLCipher on the CURRENT isolate. Must run in the
-/// main isolate and in the drift background isolate before any sqlite3 use.
-void configureSqlCipherLibrary() {
-  open.overrideFor(OperatingSystem.android, openCipherOnAndroid);
-  open.overrideFor(OperatingSystem.iOS,
-      () => DynamicLibrary.open('SQLCipher.framework/SQLCipher'));
+/// SQLCipher 4 file format, set on every connection before the key.
+const String cipherScheme = 'sqlcipher';
+const int cipherLegacyVersion = 4;
+
+/// The sqlite3mc version of the loaded library, or a StateError. Runs on its
+/// own in-memory connection — never on the database connection, where any SQL
+/// before the key would read page 1 without the codec (see @notes).
+String requireCipherLibrary() {
+  final mem = sql.sqlite3.openInMemory();
+  try {
+    final Object? version;
+    try {
+      version = mem.select('SELECT sqlite3mc_version() AS v;').first['v'];
+    } on sql.SqliteException catch (e) {
+      // "no such function": a stock SQLite was loaded (e.g. the silent
+      // system-library fallback of dart-lang/sdk#65182).
+      throw StateError('[DB] the loaded sqlite3 library is not SQLite3 '
+          'Multiple Ciphers (${e.message}) — refusing to open the database '
+          'unencrypted');
+    }
+    return checkCipherLibraryVersion(version);
+  } finally {
+    mem.dispose();
+  }
+}
+
+/// Pure part of [requireCipherLibrary]: a non-empty version string, else
+/// StateError.
+String checkCipherLibraryVersion(Object? version) {
+  final v = version?.toString().trim();
+  if (v == null || v.isEmpty) {
+    throw StateError('[DB] SQLite3 Multiple Ciphers version is empty — '
+        'refusing to open the database unencrypted');
+  }
+  return v;
+}
+
+/// The cipher settings read back after the key must be the SQLCipher 4
+/// format; anything else would read or write a file builds up to 1023 cannot
+/// open. StateError (not SqliteException) so the preflight never takes a
+/// configuration fault for a wrong key.
+void checkCipherFormat({required Object? cipher, required Object? legacy}) {
+  if (cipher?.toString() != cipherScheme ||
+      legacy?.toString() != '$cipherLegacyVersion') {
+    throw StateError('[DB] cipher format not applied '
+        '(cipher=$cipher, legacy=$legacy) — refusing to open the database');
+  }
 }
 
 /// True when [header] starts with the plaintext SQLite magic
@@ -176,10 +228,6 @@ Future<QueryExecutor> _openEncrypted({
   final paths = await EncryptedDatabasePaths.resolve();
   Directory(paths.directory).createSync(recursive: true);
 
-  // Main-isolate library setup (the preflight below uses sqlite3 here).
-  configureSqlCipherLibrary();
-  await applyWorkaroundToOpenSqlCipherOnOldAndroidVersions();
-
   // Key — throws DatabaseKeyUnavailableException (retryable) when secure
   // storage cannot prove the key's absence. Nothing is deleted before this.
   final keyManager = DatabaseKeyManager(storage);
@@ -218,14 +266,12 @@ Future<QueryExecutor> _openEncrypted({
   final dbFile = File(paths.database);
   final existed = dbFile.existsSync();
   if (existed) {
-    _preflight(paths, resolution.hexKey);
+    preflightExistingDatabase(paths, resolution.hexKey);
   }
 
   final hexKey = resolution.hexKey;
-  final token = RootIsolateToken.instance;
   final executor = NativeDatabase.createInBackground(
     dbFile,
-    isolateSetup: _isolateSetup(token),
     setup: _connectionSetup(hexKey),
   );
   debugPrint('[DB] 🔐 encrypted database ready in ${sw.elapsedMilliseconds}ms '
@@ -235,15 +281,19 @@ Future<QueryExecutor> _openEncrypted({
 }
 
 /// Open an existing file on this isolate with the key. Handles NOTADB per
-/// [classifyOpenFailure]; any other failure is rethrown (loud).
-void _preflight(EncryptedDatabasePaths paths, String hexKey) {
+/// [classifyOpenFailure]; any other failure is rethrown (loud). A missing
+/// cipher library or a cipher format that did not apply is a StateError and
+/// is rethrown too — never a quarantine.
+@visibleForTesting
+void preflightExistingDatabase(EncryptedDatabasePaths paths, String hexKey) {
+  final version = requireCipherLibrary();
   sql.Database? db;
   try {
     db = sql.sqlite3.open(paths.database, mode: sql.OpenMode.readWrite);
-    final version = assertSqlCipherActive(db);
     _applyKey(db, hexKey);
     db.select('SELECT count(*) FROM sqlite_master;');
-    debugPrint('[DB] 🔐 SQLCipher $version — existing database decrypted OK');
+    debugPrint('[DB] 🔐 $version (SQLCipher 4 format) — existing database '
+        'decrypted OK');
   } on sql.SqliteException catch (e) {
     if (e.resultCode != sql.SqlError.SQLITE_NOTADB) rethrow;
     db?.dispose();
@@ -267,55 +317,40 @@ void _preflight(EncryptedDatabasePaths paths, String hexKey) {
   }
 }
 
-/// Returns the SQLCipher version or throws — a stock sqlite3 silently ignores
-/// PRAGMA key and would write plaintext.
-String assertSqlCipherActive(sql.Database db) {
-  final rows = db.select('PRAGMA cipher_version;');
-  final version =
-      rows.isEmpty ? null : rows.first.values.first?.toString().trim();
-  if (version == null || version.isEmpty) {
-    throw StateError('[DB] SQLCipher is NOT the active sqlite3 library '
-        '(PRAGMA cipher_version empty) — refusing to open the database '
-        'unencrypted');
-  }
-  return version;
-}
-
+/// Cipher format, then the key, then the format read back. Must be the first
+/// statements on [db] (see @notes).
 void _applyKey(sql.Database db, String hexKey) {
   if (!DatabaseKeyManager.isValidHexKey(hexKey)) {
     throw StateError('[DB] invalid database key format');
   }
+  db.execute("PRAGMA cipher = '$cipherScheme';");
+  db.execute('PRAGMA legacy = $cipherLegacyVersion;');
   db.execute("PRAGMA key = \"x'$hexKey'\";");
+  checkCipherFormat(
+    cipher: db.select('PRAGMA cipher;').first.values.first,
+    legacy: db.select('PRAGMA legacy;').first.values.first,
+  );
 }
 
-/// drift `isolateSetup` — runs in the drift background isolate before sqlite3
-/// is touched there. Built by a top-level function so the closure captures
-/// only the (sendable) root isolate token.
-IsolateSetup _isolateSetup(RootIsolateToken? token) {
-  return () async {
-    configureSqlCipherLibrary();
-    if (Platform.isAndroid) {
-      // The workaround may fall back to a platform channel; background
-      // isolates need the root token for that.
-      if (token != null) {
-        BackgroundIsolateBinaryMessenger.ensureInitialized(token);
-      }
-      await applyWorkaroundToOpenSqlCipherOnOldAndroidVersions();
-    }
-  };
-}
+/// The drift connection setup of [openEncryptedDatabase], for tests that open
+/// a file the way the app does.
+@visibleForTesting
+DatabaseSetup encryptedConnectionSetup(String hexKey) =>
+    _connectionSetup(hexKey);
 
 /// drift `setup` — runs on the connection right after sqlite3_open, before
 /// migrations / beforeOpen (WAL, synchronous). Captures only the hex key.
+/// Runs in the drift background isolate; the library check uses its own
+/// in-memory connection there too.
 DatabaseSetup _connectionSetup(String hexKey) {
   return (sql.Database db) {
-    final version = assertSqlCipherActive(db);
+    final version = requireCipherLibrary();
     _applyKey(db, hexKey);
     db.execute('PRAGMA secure_delete = ON;');
     // Fails with "file is not a database" here if the key does not match.
     db.select('SELECT count(*) FROM sqlite_master;');
-    debugPrint('[DB] 🔐 SQLCipher $version active on the drift connection '
-        '(keyed, secure_delete=ON)');
+    debugPrint('[DB] 🔐 $version active on the drift connection (SQLCipher 4 '
+        'format, keyed, secure_delete=ON)');
   };
 }
 

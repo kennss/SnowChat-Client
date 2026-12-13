@@ -11,7 +11,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-11-21
-/// @lastUpdated 2026-12-08 (enqueueControl(): any sealed control, e.g. a community join request). Earlier 2026-12-01 (SC-39 §2.1: a text message may carry the link preview its sender built while writing —
+/// @lastUpdated 2026-12-11 (QA-25: a send whose session cannot be set up because the account does not exist (RecipientAccountNotFound) is refused at once and the friend list told, not retried for good). Earlier 2026-12-08 (enqueueControl(): any sealed control, e.g. a community join request). Earlier 2026-12-01 (SC-39 §2.1: a text message may carry the link preview its sender built while writing —
 ///              enqueueText drops the preview (never the message) when the message would not fit with it, keeps it
 ///              in the row's metadata and the job, and every send of the job (retries, retry()) uses that stored
 ///              preview — nothing is fetched again). Earlier 2026-12-01 (SC-40 §2.2: a message too large to seal fails at once instead of being queued; a reply
@@ -82,6 +82,7 @@ import '../contacts/name_cert_service.dart';
 import '../contacts/name_certificate.dart';
 import '../crypto/encrypted_message_handler.dart';
 import '../link_preview/link_preview.dart';
+import '../network/account_not_found.dart';
 import '../text/text_limits.dart';
 import '../crypto/file_encryptor.dart';
 import '../crypto/identity_binding.dart';
@@ -753,6 +754,13 @@ class DirectOutbox {
       // lane for a day). Nothing left the device; the ratchet did not move.
       waiting = false;
       return DirectSendOutcome.refused;
+    } on RecipientAccountNotFound {
+      // QA-25: no session could be set up because the account does not exist
+      // (the server answered the key fetch with USER_NOT_FOUND) — final, as a
+      // refused send; the friend list is told.
+      waiting = false;
+      await _recipientChecked(job.peer, notFound: true);
+      return DirectSendOutcome.refused;
     } catch (e) {
       // No session yet (prekeys not reachable), no certificate: later.
       waiting = false;
@@ -848,6 +856,10 @@ class DirectOutbox {
       return DirectSendOutcome.refused;
     } on SealedPlaintextTooLargeException {
       waiting = false;
+      return DirectSendOutcome.refused;
+    } on RecipientAccountNotFound {
+      waiting = false; // QA-25: the account does not exist
+      await _recipientChecked(job.peer, notFound: true);
       return DirectSendOutcome.refused;
     } on SignalProtocolException {
       waiting = false; // the identity directory cannot be reached

@@ -10,7 +10,10 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-11-21
-/// @lastUpdated 2026-12-10 (the kept plaintext of a copy is processed — §15.3). Earlier 2026-12-09 (Sealed Sender v3 failures: not unsealed, attributed or not, a copy, a blocked account). Earlier 2026-12-09 (Sealed Sender v3: seal takes the sending identity; unseal the receiving one and the context; certificates for an identity key). Earlier 2026-11-29 (A-14: decrypt takes the sealed certificate's identity key — certifiedIdentityKey). Earlier 2026-11-27 (an older build's wallet transfer notices are unknown types). Earlier
+/// @lastUpdated 2026-12-10 (R-06: a blocked or refused sender's kept plaintext is forgotten (F-11); a payload that
+///              does not parse is refused, forgotten, and carries its sender (F-11); a malformed Double Ratchet
+///              message is SealedMalformedException, never an attributed failure (A1); a copy carries its sender
+///              (F-08); sealedSenderOf unseals only). Earlier 2026-12-10 (the kept plaintext of a copy is processed — §15.3). Earlier 2026-12-09 (Sealed Sender v3 failures: not unsealed, attributed or not, a copy, a blocked account). Earlier 2026-12-09 (Sealed Sender v3: seal takes the sending identity; unseal the receiving one and the context; certificates for an identity key). Earlier 2026-11-29 (A-14: decrypt takes the sealed certificate's identity key — certifiedIdentityKey). Earlier 2026-11-27 (an older build's wallet transfer notices are unknown types). Earlier
 ///              2026-11-22 (a contact notice also says whether it is an answer). Earlier 2026-11-22
 ///              (no non-sealed 1:1 — Part 3 E; the inner-type rules of §12.4). Earlier
 ///              2026-11-22 (SealedSenderService takes trustedServerKeys). Earlier 2026-11-21
@@ -53,11 +56,20 @@ class _Sessions extends Fake implements SignalSessionManager {
   /// Thrown by the next decrypt when set (after the count).
   Object? failWith;
 
+  /// The plaintext bytes of the next decrypts when set (instead of [payload]).
+  List<int>? rawPlaintext;
+
   /// What openedFor answers (design §15.3): the kept plaintext, if any.
   Uint8List? kept;
 
   @override
   Uint8List? openedFor(Uint8List ekHash) => kept;
+
+  /// The kept plaintexts dropped (forgetOpened), as the hex of their keys.
+  final forgotten = <String>[];
+
+  @override
+  void forgetOpened(Uint8List ekHash) => forgotten.add(ekHash.map((b) => b.toRadixString(16).padLeft(2, '0')).join());
 
   /// What attributeFailure answers; the keys it was asked about.
   bool attributed = true;
@@ -81,6 +93,8 @@ class _Sessions extends Fake implements SignalSessionManager {
     decrypts++;
     final failure = failWith;
     if (failure != null) throw failure;
+    final raw = rawPlaintext;
+    if (raw != null) return Uint8List.fromList(raw);
     return Uint8List.fromList(utf8.encode(jsonEncode(payload)));
   }
 }
@@ -304,6 +318,88 @@ void main() {
       sessions.failWith = const DuplicateMessageException();
       sessions.kept = null;
       await expectLater(handler.decryptSealedMessage(sealedFromBob('k3')), throwsA(isA<SealedDuplicateException>()));
+    });
+  });
+
+  group('R-06', () {
+    test("F-11: a blocked sender's message is decrypted, then its kept plaintext is forgotten", () async {
+      blocked.add(bob.snowId);
+      await expectLater(handler.decryptSealedMessage(sealedFromBob('r1')), throwsA(isA<BlockedSenderException>()));
+      expect(sessions.forgotten, hasLength(1));
+    });
+
+    test('F-11: a sender the organisation has not confirmed: refused, forgotten', () async {
+      final h = EncryptedMessageHandler(
+        sessionManager: sessions,
+        socketManager: _Socket(),
+        sealedSenderService: sealed,
+        isBlocked: (id) async => false,
+        refuseUnconfirmed: (id) async => true,
+      );
+      await expectLater(h.decryptSealedMessage(sealedFromBob('r2')), throwsA(isA<BlockedSenderException>()));
+      expect(sessions.forgotten, hasLength(1));
+    });
+
+    test('F-11: a payload that does not parse is refused in its sender\'s name, forgotten, never retried', () async {
+      for (final (i, bad) in <String>[
+        'not json',
+        jsonEncode([1, 2]),
+        jsonEncode({'type': 'text', 'text': 5}),
+        jsonEncode({'type': 'text', 'text': 'x', 'ttl': 'soon'}),
+      ].indexed) {
+        sessions.forgotten.clear();
+        sessions.rawPlaintext = utf8.encode(bad);
+        await expectLater(
+          handler.decryptSealedMessage(sealedFromBob('p$i')),
+          throwsA(isA<SealedPayloadRefusedException>().having((e) => e.senderSnowchatId, 'sender', bob.snowId)),
+          reason: bad,
+        );
+        expect(sessions.forgotten, hasLength(1), reason: bad);
+        sessions.rawPlaintext = null;
+      }
+    });
+
+    test('A1: a Double Ratchet message that does not parse is SealedMalformedException — nothing in anyone\'s name',
+        () async {
+      sessions.failWith = const MalformedMessageException('bad hex');
+      await expectLater(handler.decryptSealedMessage(sealedFromBob('x1')), throwsA(isA<SealedMalformedException>()));
+      expect(sessions.asked, isEmpty, reason: 'not even asked whether it may be attributed');
+    });
+
+    test('A1: a malformed prekey header (resolveSealedMessageType) is SealedMalformedException too', () async {
+      final event = {
+        'id': 'x2',
+        'sealedContent': base64Encode(
+          sealed.seal(
+            recipientIdentityPubKey: me.signal.identityPublicKey!,
+            sender: bob.signal.sealingIdentity!,
+            drCiphertext: Uint8List.fromList(utf8.encode(jsonEncode({'identityKey': '-1', 'ephemeralKey': '00'}))),
+            certificate: gv2TestCertificate(serverKey, bob),
+            messageContext: sealedType1to1,
+          ),
+        ),
+      };
+      await expectLater(handler.decryptSealedMessage(event), throwsA(isA<SealedMalformedException>()));
+      expect(sessions.decrypts, 0);
+    });
+
+    test('F-08: a copy carries its certified sender (the queue records it before the ACK)', () async {
+      sessions.failWith = const DuplicateMessageException();
+      await expectLater(
+        handler.decryptSealedMessage(sealedFromBob('c9')),
+        throwsA(isA<SealedDuplicateException>().having((e) => e.senderSnowchatId, 'sender', bob.snowId)),
+      );
+    });
+
+    test('F-08: sealedSenderOf unseals only — the certified sender, nothing decrypted; null when it does not unseal',
+        () {
+      expect(handler.sealedSenderOf(sealedFromBob('s1')), bob.snowId);
+      expect(sessions.decrypts, 0);
+      final event = sealedFromBob('s2');
+      final bytes = base64Decode(event['sealedContent'] as String)..[100] ^= 0x01;
+      event['sealedContent'] = base64Encode(bytes);
+      expect(handler.sealedSenderOf(event), isNull);
+      expect(handler.sealedSenderOf({'id': 's3'}), isNull);
     });
   });
 }

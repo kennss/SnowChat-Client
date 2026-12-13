@@ -3,16 +3,21 @@
 ///              code submits on the sixth digit; a custom numeric code waits
 ///              for OK; a letters code uses a text field), the entry is checked
 ///              exactly once per submit, a wrong entry says how many attempts
-///              are left, and biometric unlock (when on) opens without an entry.
+///              are left, and biometric unlock (when on) opens without an entry;
+///              the screen does not move when it opens (nothing but the
+///              background until the kind is read, then centred).
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-11-22
-/// @lastUpdated 2026-11-22
+/// @lastUpdated 2026-12-13 (the lock screen does not move when it opens)
 ///
 /// @functions
 ///  - _Store: a PasscodeStore that records each check (no KDF)
+///  - _HeldStore: a _Store whose kind is read only when the test lets it
 ///  - _Storage: in-memory storage with the settings the screen reads
 ///  - main(): the cases
+
+import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -60,6 +65,18 @@ class _Store extends PasscodeStore {
     if (entry == _right) return const PasscodeAccepted();
     _wrong++;
     return PasscodeRejected(wait: Duration.zero, attemptsLeft: 5 - _wrong);
+  }
+}
+
+/// The kind read waits for [release] — a slow secure storage at a cold start.
+class _HeldStore extends _Store {
+  _HeldStore() : super(PasscodeKind.numeric6, '123456');
+  final release = Completer<void>();
+
+  @override
+  Future<PasscodeKind?> kind() async {
+    await release.future;
+    return super.kind();
   }
 }
 
@@ -160,5 +177,35 @@ void main() {
     );
     expect(asked, isFalse);
     expect(r.events, isEmpty);
+  });
+  testWidgets('the screen does not move when it opens: background only until '
+      'the kind is read, then the whole screen at once, centred', (tester) async {
+    final store = _HeldStore();
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          secureStorageProvider.overrideWithValue(_Storage()),
+          passcodeStoreProvider.overrideWithValue(store),
+        ],
+        child: MaterialApp(
+          home: PasscodeLockView(onUnlocked: () {}, onForgot: () {}),
+        ),
+      ),
+    );
+    await tester.pump();
+    expect(find.text('Enter your passcode'), findsNothing,
+        reason: 'no half-built screen while the kind is unknown');
+    expect(find.byIcon(Icons.lock_rounded), findsNothing);
+
+    store.release.complete();
+    await tester.pumpAndSettle();
+    expect(find.text('Enter your passcode'), findsOneWidget);
+    expect(find.text('x1alice'), findsOneWidget);
+    expect(find.text('1'), findsOneWidget, reason: 'the keypad comes with it');
+    final width = tester.view.physicalSize.width / tester.view.devicePixelRatio;
+    expect(tester.getCenter(find.byIcon(Icons.lock_rounded)).dx,
+        moreOrLessEquals(width / 2));
+    expect(tester.getCenter(find.text('Enter your passcode')).dx,
+        moreOrLessEquals(width / 2));
   });
 }

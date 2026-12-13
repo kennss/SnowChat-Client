@@ -7,8 +7,11 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-12-09
-/// @lastUpdated 2026-12-09 (ORG_UNPROVEN_POLICY — warn | block, organisation builds, design 2026-12-08 §6.4).
-///              Earlier 2026-12-09
+/// @lastUpdated 2026-12-11 (pure Dart again — the release gate (tool/require_release_profile.dart) runs with no packages: the id of a profile from before R-02 is derived in OrgKeyPins.ofProfile, not here; compatibility: a profile without ORG_ID derives it from its first ORG_KEYS key, as before R-02, while it
+///              revokes nothing. Earlier same day: R-02 — design 2026-12-10-r02-r03-org-key-state-proofs: ORG_ID pins the organisation id, so a
+///              build may drop the first key; ORG_REVOKED_KEYS — keys this build never trusts, whatever a statement or
+///              a stored state says). Earlier 2026-12-09 (ORG_UNPROVEN_POLICY — warn | block, organisation builds,
+///              design 2026-12-08 §6.4). Earlier 2026-12-09
 ///
 /// @functions
 ///  - ServerProfileKeys: the define names a profile is made of
@@ -49,8 +52,10 @@ abstract final class ServerProfileKeys {
   static const String gv2ServerPublicParams = 'GV2_SERVER_PUBLIC_PARAMS';
   static const String gv2HeadPublicKey = 'GV2_HEAD_PUBLIC_KEY';
   static const String sealedServerKeys = 'SEALED_SERVER_KEYS';
+  static const String orgId = 'ORG_ID';
   static const String orgKeys = 'ORG_KEYS';
   static const String orgReserveKeys = 'ORG_RESERVE_KEYS';
+  static const String orgRevokedKeys = 'ORG_REVOKED_KEYS';
   static const String orgRecoveryKey = 'ORG_RECOVERY_KEY';
   static const String orgUnprovenPolicy = 'ORG_UNPROVEN_POLICY';
   static const String releasePageAndroid = 'RELEASE_PAGE_URL_ANDROID';
@@ -65,8 +70,10 @@ abstract final class ServerProfileKeys {
     gv2ServerPublicParams,
     gv2HeadPublicKey,
     sealedServerKeys,
+    orgId,
     orgKeys,
     orgReserveKeys,
+    orgRevokedKeys,
     orgRecoveryKey,
     orgUnprovenPolicy,
     releasePageAndroid,
@@ -95,10 +102,15 @@ class ServerProfile {
   /// The Ed25519 keys that may sign sender and name certificates.
   final List<Uint8List> sealedServerKeys;
 
-  /// The organisation's keys (design §6.8): active keys (the first is the original one — orgId), keys pinned in
-  /// advance for a planned rotation, and the recovery key that only revokes. Empty / null on a public server.
+  /// The organisation (design §6.8, R-02): its id as the profile pins it (ORG_ID) — null on a public server, and in
+  /// a profile from before R-02, whose id is derived from its first key where the organisation code reads it
+  /// (OrgKeyPins.ofProfile; this file stays pure Dart for the release gate) — active keys, keys pinned in advance
+  /// for a planned rotation, keys this build pins as revoked (never trusted, whatever a statement or a stored state
+  /// says), and the recovery key that only revokes. Empty / null on a public server.
+  final Uint8List? orgId;
   final List<Uint8List> orgKeys;
   final List<Uint8List> orgReserveKeys;
+  final List<Uint8List> orgRevokedKeys;
   final Uint8List? orgRecoveryKey;
 
   /// Stage 4 (design 2026-12-08 §6.4): what an organisation build does with an account its organisation has not
@@ -118,8 +130,10 @@ class ServerProfile {
     required this.gv2ServerPublicParams,
     required this.gv2HeadPublicKey,
     required this.sealedServerKeys,
+    required this.orgId,
     required this.orgKeys,
     required this.orgReserveKeys,
+    required this.orgRevokedKeys,
     required this.orgRecoveryKey,
     required this.orgUnprovenPolicy,
     required this.releasePageAndroid,
@@ -151,6 +165,26 @@ class ServerProfile {
       return [for (final part in value.split(',')) _decode(part.trim(), key, 32)];
     }
 
+    final orgKeys = keyList(ServerProfileKeys.orgKeys);
+    final orgReserveKeys = keyList(ServerProfileKeys.orgReserveKeys);
+    final orgRevokedKeys = keyList(ServerProfileKeys.orgRevokedKeys);
+    final orgRecoveryKey = bytes(ServerProfileKeys.orgRecoveryKey, length: 32);
+    final orgId = bytes(ServerProfileKeys.orgId, length: 32);
+    // R-02: the organisation id is pinned (ORG_ID). Compatibility (2026-12-11): a profile from before R-02 has none —
+    // its id is derived from its first ORG_KEYS key, the rule that build used, while the profile revokes nothing
+    // (OrgKeyPins.ofProfile derives it: SHA-256 needs a package, and this file stays pure Dart for the release gate).
+    // Dropping or revoking the first key changes the derivation, so a profile with ORG_REVOKED_KEYS must pin ORG_ID.
+    if (orgKeys.isNotEmpty && orgId == null && orgRevokedKeys.isNotEmpty) {
+      throw const FormatException('server profile: ORG_REVOKED_KEYS needs ORG_ID (the organisation id)');
+    }
+    String hexOf(Uint8List k) => k.map((b) => b.toRadixString(16).padLeft(2, '0')).join();
+    final trusted = {
+      for (final k in [...orgKeys, ...orgReserveKeys, ?orgRecoveryKey]) hexOf(k),
+    };
+    if (orgRevokedKeys.any((k) => trusted.contains(hexOf(k)))) {
+      throw const FormatException('server profile: a key in ORG_REVOKED_KEYS is also active, reserve or recovery');
+    }
+
     final portText = text(ServerProfileKeys.devServerPort);
     final port = portText.isEmpty ? 3100 : int.tryParse(portText);
     if (port == null || port <= 0 || port > 65535) {
@@ -164,9 +198,11 @@ class ServerProfile {
       gv2ServerPublicParams: bytes(ServerProfileKeys.gv2ServerPublicParams),
       gv2HeadPublicKey: bytes(ServerProfileKeys.gv2HeadPublicKey, length: 32),
       sealedServerKeys: keyList(ServerProfileKeys.sealedServerKeys),
-      orgKeys: keyList(ServerProfileKeys.orgKeys),
-      orgReserveKeys: keyList(ServerProfileKeys.orgReserveKeys),
-      orgRecoveryKey: bytes(ServerProfileKeys.orgRecoveryKey, length: 32),
+      orgId: orgId,
+      orgKeys: orgKeys,
+      orgReserveKeys: orgReserveKeys,
+      orgRevokedKeys: orgRevokedKeys,
+      orgRecoveryKey: orgRecoveryKey,
       orgUnprovenPolicy: switch (text(ServerProfileKeys.orgUnprovenPolicy)) {
         '' || 'warn' => OrgUnprovenPolicy.warn,
         'block' => OrgUnprovenPolicy.block,
@@ -216,8 +252,9 @@ class ServerProfile {
     if (isOrganisation && orgRecoveryKey == null) {
       problems.add('an organisation profile needs its recovery key (ORG_RECOVERY_KEY)');
     }
-    if (!isOrganisation && (orgReserveKeys.isNotEmpty || orgRecoveryKey != null)) {
-      problems.add('reserve or recovery organisation keys without ORG_KEYS');
+    if (!isOrganisation &&
+        (orgReserveKeys.isNotEmpty || orgRevokedKeys.isNotEmpty || orgRecoveryKey != null || orgId != null)) {
+      problems.add('ORG_ID, reserve, revoked or recovery organisation keys without ORG_KEYS');
     }
     switch (platform) {
       case 'android':
@@ -264,8 +301,10 @@ const Map<String, String> devProfileDefines = {
       'ydK2WtpLQduTKDllny843AGqcfxWK301dg==',
   ServerProfileKeys.gv2HeadPublicKey: 'LNQcGtQNQPc+fxcA9ElutVLm41UWkZZP5+RqAg3n/0E=',
   ServerProfileKeys.sealedServerKeys: 'TdSsrbaIDU7iCrzvcA49YeYXX9wHRJLt7mNMuy3yJHc=',
+  ServerProfileKeys.orgId: '',
   ServerProfileKeys.orgKeys: '',
   ServerProfileKeys.orgReserveKeys: '',
+  ServerProfileKeys.orgRevokedKeys: '',
   ServerProfileKeys.orgRecoveryKey: '',
   ServerProfileKeys.orgUnprovenPolicy: '',
   ServerProfileKeys.releasePageAndroid: '',
@@ -282,8 +321,10 @@ const Map<String, String> _builtDefines = {
   ServerProfileKeys.gv2ServerPublicParams: String.fromEnvironment(ServerProfileKeys.gv2ServerPublicParams),
   ServerProfileKeys.gv2HeadPublicKey: String.fromEnvironment(ServerProfileKeys.gv2HeadPublicKey),
   ServerProfileKeys.sealedServerKeys: String.fromEnvironment(ServerProfileKeys.sealedServerKeys),
+  ServerProfileKeys.orgId: String.fromEnvironment(ServerProfileKeys.orgId),
   ServerProfileKeys.orgKeys: String.fromEnvironment(ServerProfileKeys.orgKeys),
   ServerProfileKeys.orgReserveKeys: String.fromEnvironment(ServerProfileKeys.orgReserveKeys),
+  ServerProfileKeys.orgRevokedKeys: String.fromEnvironment(ServerProfileKeys.orgRevokedKeys),
   ServerProfileKeys.orgRecoveryKey: String.fromEnvironment(ServerProfileKeys.orgRecoveryKey),
   ServerProfileKeys.orgUnprovenPolicy: String.fromEnvironment(ServerProfileKeys.orgUnprovenPolicy),
   ServerProfileKeys.releasePageAndroid: String.fromEnvironment(ServerProfileKeys.releasePageAndroid),

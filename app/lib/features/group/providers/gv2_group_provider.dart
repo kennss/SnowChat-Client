@@ -7,7 +7,10 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-11-20
-/// @lastUpdated 2026-12-09 (public listings, design 2026-12-08 §3.10: Gv2GroupView.canList, gv2ListingProvider, gv2ListingOfferedProvider, gv2ListingFailureText). Earlier 2026-12-09 (start over, design 2026-12-08 §6.6: Gv2Standing.moved — a group a member started over is read-only, canWrite false; Gv2GroupView.canStartOver / movedBySnowId; an invite pairs with the moved group of the same sender and kind — Gv2InviteView.movedFromGroupId / movedFromTitle). Earlier 2026-12-09 (gv2NotRunningText — B-2). Earlier 2026-12-09 (an invite is listed once this device has checked its inviter's member row, and names the inviter by the name it joined the group with when confirmed — gv2InviterChecksProvider; contact names still come first. Listed before the check, the invite and its notification named the inviter by a short snowId). Earlier 2026-12-08 (communities: gv2CommunitiesProvider, the kind of a view and of an invite, a view's valid title, gv2AvatarProvider; members show the name they joined with — gv2DisplayName(joinName:); the text of Gv2GroupFailure.noValidTitle). Earlier 2026-11-22 (gv2KnownNamesProvider: the names of the friend list on this device — no
+/// @lastUpdated 2026-12-11 (QA-31: the noAccount failure's text). Earlier 2026-12-10 (an admin learns of a join request: gv2WaitingRequestsProvider — every community's
+///              waiting requests, for the Communities tab badge and the roster rows — and gv2JoinRequestNotifierProvider,
+///              a local notification when one starts waiting; before, a request waited silently in the community's
+///              info screen). Earlier 2026-12-09 (public listings, design 2026-12-08 §3.10: Gv2GroupView.canList, gv2ListingProvider, gv2ListingOfferedProvider, gv2ListingFailureText). Earlier 2026-12-09 (start over, design 2026-12-08 §6.6: Gv2Standing.moved — a group a member started over is read-only, canWrite false; Gv2GroupView.canStartOver / movedBySnowId; an invite pairs with the moved group of the same sender and kind — Gv2InviteView.movedFromGroupId / movedFromTitle). Earlier 2026-12-09 (gv2NotRunningText — B-2). Earlier 2026-12-09 (an invite is listed once this device has checked its inviter's member row, and names the inviter by the name it joined the group with when confirmed — gv2InviterChecksProvider; contact names still come first. Listed before the check, the invite and its notification named the inviter by a short snowId). Earlier 2026-12-08 (communities: gv2CommunitiesProvider, the kind of a view and of an invite, a view's valid title, gv2AvatarProvider; members show the name they joined with — gv2DisplayName(joinName:); the text of Gv2GroupFailure.noValidTitle). Earlier 2026-11-22 (gv2KnownNamesProvider: the names of the friend list on this device — no
 ///              server friend list). Earlier 2026-11-22 (gv2InviteNotifierProvider: an invite that arrives while the app is open is notified — the server's push is not shown in the foreground). Earlier 2026-11-21 (X1: the invites list leaves out invites from blocked accounts; P5.6: member and invitee views carry their ciphertext; one that names no account can be removed or taken back, and counts as a place taken; P5.6: the group rows are read without the runtime — gv2GroupsOnDeviceProvider; a group shown while groups are not running is notReady, never gone). Earlier 2026-11-21 (text for Gv2GroupFailure.rateLimited). Earlier 2026-11-21 (text for Gv2GroupFailure.full). Earlier 2026-11-20 (where the server's keys differ from the ones this build trusts, and whether a group's title commits to them)
 ///
 /// @functions
@@ -18,6 +21,8 @@
 ///  - gv2CommunitiesProvider: the communities (rosters) this account is in
 ///  - gv2RosterProvider(groupId): a community's name and members, for a picker
 ///  - gv2MyLinksProvider(groupId) / gv2JoinRequestsProvider(groupId): an admin's links and waiting requests
+///  - gv2WaitingRequestsProvider: the waiting requests of every community (badge, roster rows)
+///  - gv2JoinRequestNotifierProvider: a local notification for a join request that starts waiting
 ///  - gv2ListingProvider(groupId) / gv2ListingOfferedProvider(groupId): this device's public listing of a
 ///    community, and whether the server lists communities (design 2026-12-08 §3.10)
 ///  - gv2ListingFailureText(): what a failed listing operation tells the user
@@ -577,6 +582,55 @@ final gv2JoinRequestsProvider = StreamProvider.autoDispose
       return ref.watch(snowDatabaseProvider).gv2LinkStore.watchWaitingApproval(groupId);
     });
 
+/// The join requests of every community waiting for an admin of this device,
+/// oldest first, as they change (the Communities tab badge, the roster rows
+/// and gv2JoinRequestNotifierProvider).
+final gv2WaitingRequestsProvider = StreamProvider<List<Gv2JoinRequestRow>>((ref) {
+  if (!ref.watch(gv2GroupsOnDeviceProvider)) return Stream.value(const []);
+  return ref.watch(snowDatabaseProvider).gv2LinkStore.watchAllWaitingApproval();
+});
+
+/// Notifies this admin of a join request that starts waiting for an answer
+/// (the group runtime checked it and it is not invited at once). Before, a
+/// request waited silently in the community's info screen. A request is taken
+/// in when the app runs, so one that arrived in the background is notified
+/// when the app opens and takes it in; the requests already waiting when the
+/// list is first read raise nothing (the tab badge shows them). app.dart
+/// watches this.
+final gv2JoinRequestNotifierProvider = Provider<void>((ref) {
+  Set<int>? seen;
+  ref.listen<AsyncValue<List<Gv2JoinRequestRow>>>(gv2WaitingRequestsProvider, (_, next) {
+    final requests = next.valueOrNull;
+    if (requests == null) return;
+    final ids = {for (final r in requests) r.id};
+    final before = seen;
+    seen = ids;
+    if (before == null) return;
+    final fresh = [for (final r in requests) if (!before.contains(r.id)) r];
+    if (fresh.isEmpty) return;
+    if (WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) {
+      return;
+    }
+    final groups = ref.read(gv2GroupsProvider).valueOrNull ?? const <Gv2GroupRow>[];
+    final names = ref.read(nameCertServiceProvider);
+    final notifications = ref.read(notificationServiceProvider);
+    for (final request in fresh) {
+      final groupId = request.groupId;
+      if (groupId == null) continue;
+      final title = groups.where((g) => g.groupId == groupId).firstOrNull?.title;
+      unawaited(() async {
+        final name = await names.nameOf(request.requester) ?? gv2ShortSnowId(request.requester);
+        await notifications.showJoinRequestNotification(
+          requesterName: name,
+          communityTitle: title,
+          groupId: groupId,
+          requestId: request.id,
+        );
+      }());
+    }
+  }, fireImmediately: true);
+});
+
 /// The communities (rosters — design 2026-12-08 §3.1) this account is in or
 /// is making, by name. Invites wait in gv2InvitesProvider.
 final gv2CommunitiesProvider = Provider<List<Gv2GroupRow>>((ref) {
@@ -835,5 +889,8 @@ String gv2FailureText(Object error) {
     Gv2GroupFailure.untrusted =>
       'The server answered with something that could not be verified. '
           'Nothing was changed.',
+    Gv2GroupFailure.noAccount => error.accounts.length > 1
+        ? '${error.accounts.length} of these accounts no longer exist. Nobody was invited.'
+        : 'This account no longer exists. Nobody was invited.',
   };
 }

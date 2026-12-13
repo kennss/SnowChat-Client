@@ -7,7 +7,8 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-12-08
-/// @lastUpdated 2026-12-09 (revokeLinks(): several links in one SET_TITLE; createLink(listing:) marks a public listing's link)
+/// @lastUpdated 2026-12-11 (R-03, F-02: in an organisation build an automatic link invites only a requester the
+///              organisation confirmed — any other waits for approval). Earlier 2026-12-09 (revokeLinks(): several links in one SET_TITLE; createLink(listing:) marks a public listing's link)
 ///
 /// @functions
 ///  - Gv2GroupLinks.createLink(): a new request link of a community, as text
@@ -23,7 +24,8 @@
 ///    title's, it has not expired and is not revoked (the title's list or this device's memory). The requester is
 ///    the authenticated sender of the sealed message — never a field of the request.
 ///  - An automatic link invites at once, at most [gv2LinkAutoInviteCap] times per link from this device; an
-///    account this device saw REMOVEd from the community waits for approval instead.
+///    account this device saw REMOVEd from the community waits for approval instead, and so does, in an
+///    organisation build, an account the organisation has not confirmed (R-03).
 ///  - Nothing here logs: requests name accounts and communities.
 part of 'gv2_groups.dart';
 
@@ -289,9 +291,13 @@ extension Gv2GroupLinks on Gv2GroupActions {
     if ((await _groups.pendingInvites(groupId)).any((p) => p.snowId == requester)) return drop();
     if (await store.hasOpenRequest(groupId, requester)) return drop();
 
+    // R-03 (F-02): in an organisation build an automatic link invites only a requester whose organisation proof
+    // verifies with the keys in force (its request carried it); any other waits for an admin, who sees its status.
+    final orgUnconfirmed = _orgUnconfirmed;
     final automatic = link.header.mode == Gv2LinkMode.automatic &&
         !await store.wasRemoved(groupId, requester) &&
-        await store.autoInvitesOf(groupId, linkId) < gv2LinkAutoInviteCap;
+        await store.autoInvitesOf(groupId, linkId) < gv2LinkAutoInviteCap &&
+        (orgUnconfirmed == null || !await orgUnconfirmed(requester));
     if (!automatic) {
       await store.setRequest(request.id,
           state: Gv2JoinRequestState.waitingApproval, groupId: groupId, linkId: linkId);

@@ -9,7 +9,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-11-13
-/// @lastUpdated 2026-12-09 (system lines name an account by the name this user knows it by — knownName — also when its member row is gone, I-8). Earlier 2026-12-09 (a moved notice becomes a system line, §6.6; this account's lines read "You" without its member row). Earlier 2026-12-08 (a community — a roster — gets no conversation row). Earlier 2026-12-01 (SC-39: a text's link preview travels as the fixed-size wire object, is stored without
+/// @lastUpdated 2026-12-11 (QA-8: an unknown invitee is "someone", a member taken out keeps its name; QA-17: an acted-on "you"). Earlier 2026-12-09 (system lines name an account by the name this user knows it by — knownName — also when its member row is gone, I-8). Earlier 2026-12-09 (a moved notice becomes a system line, §6.6; this account's lines read "You" without its member row). Earlier 2026-12-08 (a community — a roster — gets no conversation row). Earlier 2026-12-01 (SC-39: a text's link preview travels as the fixed-size wire object, is stored without
 ///              `pad` only when it passes the receiver's rules — otherwise the message is stored without it — and
 ///              a sender's own metadata key of that name never survives). Earlier 2026-11-21 (the cap on "cannot be read" places; outgoing(): the status of this account's message). Earlier 2026-11-20
 ///
@@ -26,6 +26,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:snowchat/core/group_v2/gv2_codec.dart';
 import 'package:snowchat/core/group_v2/gv2_keys.dart' show Gv2GroupKind;
 import 'package:snowchat/core/group_v2/gv2_messaging.dart';
+import 'package:snowchat/core/group_v2/gv2_store.dart' show Gv2MemberCheckResult;
 import 'package:snowchat/core/link_preview/link_preview.dart';
 import 'package:snowchat/core/messaging/gv2_message_sink.dart';
 import 'package:snowchat/core/storage/database.dart';
@@ -687,8 +688,9 @@ void main() {
       expect(rows, hasLength(2));
       expect(rows.every((m) => m.read && m.senderSnowchatId == ''), isTrue);
       final invited = rows.firstWhere((m) => m.plaintext.contains('invited'));
-      // This account (alice) did it: worded as "You".
-      expect(invited.plaintext, contains(' invited snow'));
+      // This account (alice) did it: worded as "You". QA-8: an invited account
+      // nobody here knows a name for is "someone", not a short id.
+      expect(invited.plaintext, 'You invited someone');
       final metadata = jsonDecode(invited.metadata!) as Map;
       expect(metadata['gv2Event'], 'invited');
       expect(metadata['revision'], 1);
@@ -763,6 +765,57 @@ void main() {
       expect((jsonDecode(joined.metadata!) as Map)['byName'], 'Bobby');
       // The snippet of the Chats list is the last line, with the same name.
       expect((await db.conversationDao.getConversation(g.id))!.lastMessageText, 'Bobby joined');
+    });
+
+    test('QA-8: a member the store took out (left, removed) is named by the name it had, not a short id; '
+        'QA-17: "you" acted on is lower case', () async {
+      final alice = g.person('alice');
+      final bobPerson = g.person('bob');
+      g.invite(alice, bobPerson); // 1
+      g.accept(bobPerson); // 2
+      await db.gv2Store.advance(from: g.states[0], to: g.state, headSig: g.headSig(2));
+      await db.gv2Store.saveNicknames(g.id, {bobPerson.key: 'Bob N'}, day: 1);
+      await db.gv2Store.saveMemberChecks(g.id, [
+        Gv2MemberCheckResult(
+          ciphertext: bobPerson.key,
+          joinedRevision: 2,
+          state: Gv2MemberCheckState.confirmed,
+          snowId: bobPerson.snowId,
+          accountPublicKey: bobPerson.accountPub,
+          certIssuedAtMs: _t0,
+        ),
+      ]);
+      g.change(alice, [Gv2Remove(bobPerson.ciphertext)]); // 3
+      await db.gv2Store.advance(from: g.states[2], to: g.state, headSig: g.headSig(3));
+      sink.groupChanged(g.id, [g.log[3]]);
+      await pumpEventQueue();
+      final lines = (await db.messageDao.getMessagesForConversation(g.id))
+          .where((m) => m.type == 'system')
+          .map((m) => m.plaintext)
+          .toList();
+      expect(lines, contains('You removed Bob N'));
+      expect(lines.any((l) => l.contains('snow')), isFalse);
+
+      // Bob's device: bob is acted on — "you", lower case.
+      final bobs = Gv2AppMessageSink(
+        mySnowId: bobPerson.snowId,
+        groups: db.gv2Store,
+        messages: db.messageDao,
+        conversations: db.conversationDao,
+        attachments: db.attachmentDao,
+        viewing: (_) => false,
+        documentsDir: () async => dir.path,
+        onStored: stored.add,
+        onRemoved: removed.add,
+        nowMs: () => _t0 + 6000,
+        knownName: (snowId) async => snowId == alice.snowId ? 'Alice' : null,
+      );
+      bobs.groupChanged(g.id, [g.log[1]]);
+      await pumpEventQueue();
+      final all = (await db.messageDao.getMessagesForConversation(g.id))
+          .where((m) => m.type == 'system')
+          .map((m) => m.plaintext);
+      expect(all, contains('Alice invited you'));
     });
 
     test('a group without a conversation gets no lines', () async {

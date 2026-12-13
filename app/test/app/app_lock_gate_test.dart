@@ -15,7 +15,8 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-12-01
-/// @lastUpdated 2026-12-09 (a link tapped again opens again — app_links hands each system delivery on once
+/// @lastUpdated 2026-12-13 (the lock screen draws only its background until the passcode kind is read: the prompt is
+///              looked for after that read, the first frame checks that the app underneath is covered). Earlier 2026-12-09 (a link tapped again opens again — app_links hands each system delivery on once
 ///              per engine; the re-created Activity's old link is dropped in MainActivity). Earlier 2026-12-01 (the CallService fake has an empty unboundEnds — SC-36)
 ///
 /// @functions
@@ -43,6 +44,7 @@ import 'package:snowchat/core/security/passcode.dart';
 import 'package:snowchat/core/storage/daos/message_dao.dart';
 import 'package:snowchat/core/storage/database.dart';
 import 'package:snowchat/features/chat/providers/mark_read_helper.dart';
+import 'package:snowchat/features/onboarding/screens/pin_login_screen.dart';
 import 'package:snowchat/shared/services/message_banner_service.dart';
 import 'package:snowchat/shared/widgets/message_banner.dart';
 
@@ -247,6 +249,11 @@ void main() {
       container: container,
       child: const MaterialApp(home: AppLockGate(child: Text('CHATS'))),
     ));
+    // First frame: the lock covers the app (its prompt follows the read of
+    // the passcode kind).
+    expect(find.byType(PasscodeLockView), findsOneWidget);
+    expect(find.text('CHATS').hitTestable(), findsNothing);
+    await tester.pump();
     expect(find.text('Enter your passcode'), findsOneWidget);
     expect(find.text('CHATS').hitTestable(), findsNothing);
   });
@@ -279,7 +286,7 @@ void main() {
     final h = await _Harness.pump(tester);
     await h.typePasscode(tester);
     h.lock.setKeyguardOverlay(true); // a call over the locked keyguard
-    await tester.pump();
+    await tester.pumpAndSettle();
     expect(find.text('Enter your passcode'), findsOneWidget);
     await h.typePasscode(tester); // the passcode works over the keyguard
     h.queue.submit(const PendingNavItem(path: '/friends', mode: PendingNavMode.go));

@@ -3,7 +3,13 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-03-29
-/// @lastUpdated 2026-12-10 (message queue gets the consumed-record tag key — Sealed Sender v3 §15.7). Earlier 2026-12-09 (the call notifier marks callers the organisation has not confirmed — §6.4; TokenManager ends a
+/// @lastUpdated 2026-12-13 (I-1: the call notifier hears the socket (re)connect and whether it is connected — a system call
+///              window that rings unread gets its invite read before the answer). Earlier 2026-12-11 (QA-25: a send refused with USER_NOT_FOUND is checked with the identity directory at once (accountPresenceProvider, fresh) — an account it does not know either is unavailable without two more refusals; QA-31: accountPresenceProvider / accountPresenceOfProvider — the identity directory says
+///              whether an account still exists; the group runtime asks it before an invite. QA-19: the group runtime pump after a kept join request is a MainIsolateProbe phase). Earlier 2026-12-11 (R-03 — design 2026-12-10-r02-r03-org-key-state-proofs: orgKeysRefresherProvider refreshes
+///              the organisation key state at start, on resume, on every socket (re)connect and for a proof that does
+///              not verify (OrgProofService.refreshKeys); the start-up block only starts it; the group runtime asks
+///              the organisation status of a join requester — F-02). Earlier 2026-12-10
+///              (message queue gets the consumed-record tag key — Sealed Sender v3 §15.7). Earlier 2026-12-09 (the call notifier marks callers the organisation has not confirmed — §6.4; TokenManager ends a
 ///              session refused after close() — R-08). Earlier 2026-12-09 (start-up of an organisation build syncs the organisation's key state — stage 3-5; a
 ///              suspended account starts as offline under the suspension screen — stage 3-3).
 ///              Earlier 2026-12-09 (B-1: sealedSenderServiceProvider is derived — present while an account is signed in and this build pins the server's keys; nothing writes it. sealedSenderAutoInitProvider is gone: it wrote that provider while it was being built (a Riverpod debug assert since the keys were pinned, 7a882d0); start-up no longer awaits it; the idle call notifier no longer invalidates it. Design 2026-12-09-sealed-sender-provider-design). Earlier 2026-12-08 (community join requests are kept by the queue and handled by the runtime — onJoinRequest / onJoinRequestKept; communityAvatarBytesProvider is gone — a community's picture is its group avatar; gv2RuntimeProvider: the name certificate for the member payload and the keys join names are read with). Earlier 2026-12-07 (nameCertServiceProvider: a peer's changed name writes a rename line in its 1:1 room
@@ -155,6 +161,7 @@ import '../core/network/link_preview_service.dart';
 import '../core/network/socket_manager.dart';
 import '../core/network/auth_service.dart';
 import '../core/network/account_suspension.dart';
+import '../core/network/device_replacement.dart';
 import '../core/org/org_keys_sync.dart';
 import '../core/org/org_proof_service.dart';
 import '../core/config/server_profile.dart';
@@ -171,6 +178,9 @@ import '../core/storage/encrypted_database.dart';
 import '../core/storage/local_file_protection.dart';
 import '../features/settings/settings_provider.dart';
 import '../core/diagnostics/log_ref.dart';
+import '../core/diagnostics/main_isolate_probe.dart';
+import '../core/contacts/account_presence.dart';
+import '../core/contacts/recipient_refusal.dart';
 
 // --- Onboarding state ---
 final isOnboardedProvider = StateProvider<bool>((ref) => false);
@@ -368,10 +378,22 @@ final appStartupProvider = FutureProvider<AppStartupOutcome>((ref) async {
     return AppStartupOutcome.waitingForUnlock;
   }
 
+  // QA-5: a login on another phone signed this one out — nothing logs in by
+  // itself; the screen that says so (DeviceReplacedGate) covers the app and
+  // the app state is set as for an offline start.
+  var replacedHere = false;
+  try {
+    replacedHere = await loadDeviceReplaced(ref.read(secureStorageProvider));
+  } catch (e) {
+    debugPrint('[AppStartup] replacement mark unreadable (${e.runtimeType})');
+  }
+
   // Step 2: Authenticate with server (BEFORE setting any app state)
   // Skip if a token already exists (hydrated or previously set by onboarding).
   final existingSnap = tokenManager.snapshot;
-  if (existingSnap != null) {
+  if (replacedHere) {
+    debugPrint('[AppStartup] Signed out by a login on another phone — no automatic login');
+  } else if (existingSnap != null) {
     debugPrint('[AppStartup] Auth snapshot present — skipping authenticate '
         '(prefix=${existingSnap.accessPrefix})');
   } else {
@@ -452,23 +474,11 @@ final appStartupProvider = FutureProvider<AppStartupOutcome>((ref) async {
 
     // Stage 3-5 — an organisation build: the organisation's key statements,
     // and a carry-over proof if this account's proof was signed by a key the
-    // organisation revoked. In the background; a failure waits for the next
-    // start.
-    if (activeServerProfile.isOrganisation) {
-      unawaited(() async {
-        try {
-          final replaced = await syncOrgKeys(ref.read(apiClientProvider), secureStorage,
-              accountPub: await identityManager.getPublicKey());
-          // Statuses are judged again with the keys in force (§6.4).
-          ref.read(orgProofServiceProvider).keysChanged();
-          // A carry-over proof replaced this account's own: every peer gets it
-          // again with the name certificate (which is announced anew).
-          if (replaced) ref.read(nameCertServiceProvider).invalidateOwn();
-        } on Object catch (e) {
-          debugPrint('[AppStartup] organisation keys not refreshed: ${e.runtimeType}');
-        }
-      }());
-    }
+    // organisation revoked. In the background. R-03: the refresher also runs
+    // on resume, on every socket (re)connect and for a proof that does not
+    // verify — a failure here waits for the next of those, not the next start.
+    final orgKeys = ref.read(orgKeysRefresherProvider);
+    if (orgKeys != null) unawaited(orgKeys.refresh(force: true));
   }
 
   // Step 6 (SC-37 / §1.2-6): make the call notifier here, at the end of
@@ -618,6 +628,9 @@ final tokenManagerProvider = Provider<TokenManager>((ref) {
           // 5xx — server reachable but in trouble; retry as transient.
           throw RefreshTransientFailure(e, st);
         }
+        // QA-5: a login on another device took the account — not a token
+        // to retry, and nothing logs in again by itself.
+        if (isDeviceReplacedResponse(e)) throw const RefreshDeviceReplaced();
         // 4xx (or any other status) — server explicitly refused. Hard reject.
         throw RefreshHardReject(e, statusCode: code, causeStack: st);
       }
@@ -741,8 +754,12 @@ final socketManagerProvider = Provider<SocketManager>((ref) {
   // already ran inside _doRefresh). No request can be authorized any more —
   // the server drops this device's push tokens itself when it refuses the
   // expired refresh token.
+  // QA-5: so does deviceReplaced (another device took the account).
   final eventSub = tokenManager.events.listen((event) {
-    if (event.type == TokenEventType.expiredHard) manager.disconnect();
+    if (event.type == TokenEventType.expiredHard ||
+        event.type == TokenEventType.deviceReplaced) {
+      manager.disconnect();
+    }
   });
 
   ref.onDispose(() {
@@ -1139,17 +1156,58 @@ String shortSnowId(String snowId) => snowId.length > 12
 // --- Organisation account proofs (design 2026-12-08 §6.4, stage 4) ---
 /// This account's proof to attach, the proofs other accounts sent, and their
 /// status with the organisation keys in force. Inert on a public build.
-final orgProofServiceProvider = Provider<OrgProofService>((ref) {
+final Provider<OrgProofService> orgProofServiceProvider = Provider<OrgProofService>((ref) {
   final service = OrgProofService(
     db: ref.read(snowDatabaseProvider),
     storage: ref.read(secureStorageProvider),
     // The account key identity binding confirmed for a 1:1 peer.
     confirmedAccountKey: (snowId) async =>
         (await ref.read(verifiedIdentityStoreProvider).get(snowId))?.accountPublicKey,
+    // R-03 (F-03): a proof that does not verify may be signed by a key this
+    // device has not learnt yet — refresh the key state first.
+    refreshKeys: () async => ref.read(orgKeysRefresherProvider)?.forProof(),
   );
   ref.onDispose(service.dispose);
   return service;
 });
+
+/// R-03 (design 2026-12-10-r02-r03-org-key-state-proofs, F-03): keeps the
+/// organisation key state current — a start (forced, from appStartup), every
+/// resume and socket (re)connect (at most every five minutes) and a proof that
+/// does not verify (at most once a minute). Null on a public build.
+final Provider<OrgKeysRefresher?> orgKeysRefresherProvider = Provider<OrgKeysRefresher?>((ref) {
+  if (!activeServerProfile.isOrganisation) return null;
+  final refresher = OrgKeysRefresher(
+    sync: () async => syncOrgKeys(ref.read(apiClientProvider), ref.read(secureStorageProvider),
+        accountPub: await ref.read(identityManagerProvider).getPublicKey()),
+    // Statuses are judged again with the keys in force (§6.4).
+    onKeysChanged: () => ref.read(orgProofServiceProvider).keysChanged(),
+    // A carry-over proof replaced this account's own: every peer gets it
+    // again with the name certificate (which is announced anew).
+    onOwnProofReplaced: () => ref.read(nameCertServiceProvider).invalidateOwn(),
+  );
+  final connection = ref.read(socketManagerProvider).onConnectionChange.listen((connected) {
+    if (connected) unawaited(refresher.refresh());
+  });
+  final lifecycle = _OrgKeysOnResume(refresher);
+  WidgetsBinding.instance.addObserver(lifecycle);
+  ref.onDispose(() {
+    unawaited(connection.cancel());
+    WidgetsBinding.instance.removeObserver(lifecycle);
+  });
+  return refresher;
+});
+
+/// Refreshes the organisation key state when the app comes to the foreground.
+class _OrgKeysOnResume with WidgetsBindingObserver {
+  _OrgKeysOnResume(this._refresher);
+  final OrgKeysRefresher _refresher;
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) unawaited(_refresher.refresh());
+  }
+}
 
 // --- Encrypted Message Handler ---
 final encryptedMessageHandlerProvider =
@@ -1316,15 +1374,41 @@ final Provider<DirectOutbox> directOutboxProvider =
     nameCerts: ref.read(nameCertServiceProvider),
     // The server's word on a recipient goes to the friend list: an account
     // it refuses again and again as not existing shows as unavailable.
-    onRecipientChecked: (peer, notFound) {
-      final store = ref.read(contactStoreProvider);
-      return notFound
-          ? store.noteRecipientNotFound(peer)
-          : store.noteRecipientReached(peer);
-    },
+    // QA-25: one refusal is checked at once with the identity directory — a
+    // second, separate answer — and an account it does not know either is
+    // marked unavailable then (friend list, the chat's bar, the failed
+    // bubble); without an answer from it only the refusal is counted.
+    onRecipientChecked: (peer, notFound) => noteRecipientAnswer(
+      store: ref.read(contactStoreProvider),
+      presence: ref.read(accountPresenceProvider),
+      peer: peer,
+      notFound: notFound,
+    ),
   );
   ref.onDispose(() => unawaited(outbox.stop()));
   return outbox;
+});
+
+/// QA-31: whether an account still exists (the identity directory). An
+/// account found gone reads "Account unavailable" on the friend list at
+/// once, so the group pickers leave it out.
+final accountPresenceProvider = Provider<AccountPresenceCheck>((ref) {
+  final sessions = ref.watch(signalSessionManagerProvider);
+  return AccountPresenceCheck(
+    lookup: sessions.fetchIdentityDirectory,
+    onNotFound: (snowId) => ref.read(contactStoreProvider).noteAccountNotFound(snowId),
+  );
+});
+
+/// [accountPresenceProvider] for one account, for a screen: null while the
+/// directory cannot be reached.
+final accountPresenceOfProvider =
+    FutureProvider.autoDispose.family<AccountPresence?, String>((ref, snowId) async {
+  try {
+    return await ref.read(accountPresenceProvider).check(snowId);
+  } catch (_) {
+    return null;
+  }
 });
 
 // --- Phase 6: Global Message Router (socket → queue) ---
@@ -1403,6 +1487,9 @@ final gv2RuntimeProvider = Provider<Gv2Runtime?>((ref) {
   final runtime = Gv2Runtime(
     db: db,
     mySnowId: snowId,
+    // QA-31: an account the identity directory does not know is not invited.
+    accountGone: (peer) async =>
+        await ref.read(accountPresenceProvider).check(peer) == AccountPresence.notFound,
     authenticatedPost: (path) async => (await api.post<Object?>(path)).data,
     // The account key this device already holds for a peer (Identity
     // Binding v1): a member claiming that snowId must show the same key.
@@ -1462,6 +1549,12 @@ final gv2RuntimeProvider = Provider<Gv2Runtime?>((ref) {
     memberOrgProof: (snowId, accountPub, proof) => ref
         .read(orgProofServiceProvider)
         .receive(snowId, base64Encode(proof), accountPub: accountPub),
+    // R-03 (F-02): an organisation build's automatic links invite only an
+    // account the organisation confirmed; null on a public build.
+    orgUnconfirmed: activeServerProfile.isOrganisation
+        ? (snowId) async =>
+            await ref.read(orgProofServiceProvider).statusOf(snowId) != OrgPeerStatus.confirmed
+        : null,
     // X1: an invite from an account this user blocked is dropped.
     isBlocked: ref.read(blockListProvider).isBlocked,
   );
@@ -1470,7 +1563,8 @@ final gv2RuntimeProvider = Provider<Gv2Runtime?>((ref) {
   // An invite the 1:1 queue kept (an inbox row) is taken in on a drain.
   queue.onGv2InviteKept = () => unawaited(runtime.pump());
   // A join request the 1:1 queue kept is handled on a pump.
-  queue.onJoinRequestKept = () => unawaited(runtime.pump());
+  queue.onJoinRequestKept =
+      () => unawaited(MainIsolateProbe.phase('gv2.pump', runtime.pump));
   final rows = socket.onGv2Row.listen(
     (row) => unawaited(runtime.receive([row])),
   );
@@ -1604,7 +1698,8 @@ final pushTokenAutoSyncProvider = Provider<void>((ref) {
         event.type == TokenEventType.hydrated) {
       unawaited(trigger(event.type.name));
     } else if (event.type == TokenEventType.logout ||
-        event.type == TokenEventType.expiredHard) {
+        event.type == TokenEventType.expiredHard ||
+        event.type == TokenEventType.deviceReplaced) {
       registered = false; // re-arm for next login
     }
   });
@@ -1753,6 +1848,10 @@ final callProvider = StateNotifierProvider<CallNotifier, CallState>((ref) {
       return proofs.policy == OrgUnprovenPolicy.warn &&
           await proofs.statusOf(snowId) != OrgPeerStatus.confirmed;
     },
+    // I-1: a ringing system call window's invite is read before the answer
+    // only with the socket up (the call's later signals come over it).
+    socketConnection: ref.read(socketManagerProvider).onConnectionChange,
+    socketConnected: () => ref.read(socketManagerProvider).isConnected,
   );
 });
 

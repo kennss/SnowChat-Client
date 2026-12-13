@@ -7,8 +7,10 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-12-09
-/// @lastUpdated 2026-12-10 (design §15: windows per context, timestamp range, expiry at the server's receive time,
-///              per-sender in-memory records). Earlier 2026-12-09
+/// @lastUpdated 2026-12-10 (R-06: F-20 — the receive time clamped to [envelope time - skew, now]; A2 — an in-memory
+///              record lasts to the last millisecond unseal accepts). Earlier 2026-12-10 (design §15: windows per
+///              context, timestamp range, expiry at the server's receive time, per-sender in-memory records).
+///              Earlier 2026-12-09
 ///
 /// @functions
 ///  - _Vector: the fixed inputs of a golden vector and the independent construction of its envelope
@@ -410,6 +412,58 @@ void main() {
       expect(openAt(v, v.expiryMs - 2 * hour, v.expiryMs - hour, cert).drCiphertext, v.dr);
       expect(() => openAt(v, v.expiryMs - hour, v.expiryMs + hour, cert), _rejected);
     });
+
+    test('F-20: a receive time long before the envelope buys at most the skew', () {
+      final v = _Vector(sealedType1to1);
+      const hour = 3600 * 1000;
+      final cert = _certificate(v.server, identityKey: v.sender.publicKey, expiryMs: v.expiryMs);
+      // Sealed two days after the certificate expired; the row claims it was taken in a day before the expiry.
+      expect(
+          () => openAt(v, v.expiryMs + 48 * hour, v.expiryMs + 49 * hour, cert, receivedAtMs: v.expiryMs - 24 * hour),
+          _rejected);
+      // Within the skew of the envelope's own time: still the sender's (a queued message, the clocks a little apart).
+      expect(
+        openAt(v, v.expiryMs + hour, v.expiryMs + 2 * hour, cert, receivedAtMs: v.expiryMs - hour).drCiphertext,
+        v.dr,
+      );
+    });
+
+    test("F-20: a group row's day 0 (a rewritten day) does not reopen a long-expired certificate", () {
+      final v = _Vector(sealedTypeGroup);
+      const day = 86400 * 1000;
+      final cert = _certificate(v.server, identityKey: v.sender.publicKey, expiryMs: v.expiryMs);
+      final envelope = SealedSenderService(trustedServerKeys: [v.serverPublic], clockMs: () => v.expiryMs + 3 * day)
+          .sealWith(
+        recipientIdentityPubKey: v.recipient.publicKey,
+        sender: TestSealingIdentity(v.sender),
+        drCiphertext: v.dr,
+        certificate: cert,
+        messageContext: sealedTypeGroup,
+        ephemeral: X25519KeyPair.generate(),
+        timestampMs: v.expiryMs + 3 * day,
+        padding: v.padding,
+      );
+      expect(
+        () => v.service(nowMs: v.expiryMs + 3 * day).unseal(
+              receiver: TestSealingIdentity(v.recipient),
+              sealedEnvelope: envelope,
+              expectedContext: sealedTypeGroup,
+              receivedAtMs: 0,
+            ),
+        _rejected,
+      );
+    });
+
+    test('F-20: a receive time in the future is judged now', () {
+      final v = _Vector(sealedType1to1);
+      const hour = 3600 * 1000;
+      final cert = _certificate(v.server, identityKey: v.sender.publicKey, expiryMs: v.expiryMs);
+      expect(
+        openAt(v, v.expiryMs - 2 * hour, v.expiryMs - hour, cert, receivedAtMs: v.expiryMs + 100 * 24 * hour)
+            .drCiphertext,
+        v.dr,
+      );
+    });
   });
 
   group('the version byte', () {
@@ -437,6 +491,23 @@ void main() {
       expect(service.isConsumed(envelope), isTrue);
       now = v.timestampMs + sealedCallWindowMs + 1;
       expect(service.isConsumed(envelope), isFalse);
+    });
+
+    test('A2: the record lasts to the last millisecond unseal accepts the envelope', () {
+      final v = _Vector(sealedTypeCall);
+      var now = v.timestampMs;
+      final service = SealedSenderService(trustedServerKeys: [v.serverPublic], clockMs: () => now);
+      final envelope = v.sealWith(service);
+      service.markConsumed(service.unseal(
+          receiver: TestSealingIdentity(v.recipient), sealedEnvelope: envelope, expectedContext: sealedTypeCall));
+      now = v.timestampMs + sealedCallWindowMs;
+      expect(
+          service
+              .unseal(receiver: TestSealingIdentity(v.recipient), sealedEnvelope: envelope, expectedContext: sealedTypeCall)
+              .drCiphertext,
+          v.dr,
+          reason: 'unseal still accepts the envelope at timestamp + window');
+      expect(service.isConsumed(envelope), isTrue, reason: 'so the record must still be there');
     });
 
     test("one sender's flood pushes out only its own records (design §15.5)", () {

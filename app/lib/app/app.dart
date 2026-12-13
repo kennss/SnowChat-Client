@@ -3,7 +3,8 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-03-29
-/// @lastUpdated 2026-12-09 (AccountSuspendedGate under UpdateRequiredGate; an expiredHard whose re-auth finds the
+/// @lastUpdated 2026-12-11 (QA-5: DeviceReplacedGate under the app lock; a deviceReplaced token event is kept (noteDeviceReplaced) and the expiredHard recovery never logs in while it stands). Earlier 2026-12-10 (watches gv2JoinRequestNotifierProvider — a join request that starts waiting is notified to
+///              this admin). Earlier 2026-12-09 (AccountSuspendedGate under UpdateRequiredGate; an expiredHard whose re-auth finds the
 ///              account suspended navigates nowhere — stage 3-3; an expiredHard of the start-up, emitted before the
 ///              listener existed, is caught up through TokenManager.hardExpired). Earlier 2026-12-09 (no sealed sender auto-init watch — the service is derived from the token, B-1). Earlier 2026-12-06 (SC-61: the expiredHard listener does nothing once the TokenManager is
 ///              closed — the app reset — so no login starts while the reset runs). Earlier 2026-12-01 (comments translated to English). Earlier 2026-12-01 (SC-08: no diagLog — the diagnostic channel is gone; SC-48: no native base-URL push). Earlier 2026-12-01 (SC-37: a startup that cannot read the keychain (BFU) shows a content-free
@@ -67,10 +68,12 @@ import '../core/storage/secure_storage.dart';
 import 'app_lock_gate.dart';
 import 'update_required_gate.dart';
 import 'account_suspended_gate.dart';
+import 'device_replaced_gate.dart';
+import '../core/network/device_replacement.dart';
 import '../core/network/account_suspension.dart';
 import 'keyboard_behavior.dart';
 import '../core/network/token_manager.dart';
-import '../features/group/providers/gv2_group_provider.dart' show gv2InviteNotifierProvider;
+import '../features/group/providers/gv2_group_provider.dart' show gv2InviteNotifierProvider, gv2JoinRequestNotifierProvider;
 import '../shared/constants/colors.dart';
 
 import 'pending_navigation.dart';
@@ -216,6 +219,9 @@ class SnowChatApp extends ConsumerWidget {
         // A group invite that arrives while the app is open gets a local
         // notification (an open app shows no push).
         ref.watch(gv2InviteNotifierProvider);
+        // A community join request that starts waiting for this admin gets a
+        // local notification (before, it waited silently in the info screen).
+        ref.watch(gv2JoinRequestNotifierProvider);
 
         // The friend list's backup on the server: restored once on a new
         // install, the block tags replaced, written on its own period.
@@ -369,6 +375,10 @@ class SnowChatApp extends ConsumerWidget {
           Future<void> recoverSession() async {
             // SC-61: the app reset closed the manager — no login now.
             if (ref.read(tokenManagerProvider).isClosed) return;
+            // QA-5: another phone took the account — logging in here by
+            // itself would take it back or warn that phone; the user decides
+            // on the screen that says so (DeviceReplacedGate).
+            if (deviceReplaced.value) return;
             if (_autoReauthInflight) {
               debugPrint('[TokenManager:expiredHard] auto re-auth already '
                   'in-flight — second event suppressed');
@@ -456,6 +466,11 @@ class SnowChatApp extends ConsumerWidget {
             }
           }
           ref.read(tokenManagerProvider).events.listen((event) async {
+            if (event.type == TokenEventType.deviceReplaced) {
+              // QA-5: kept, so a restart does not log in by itself either.
+              await noteDeviceReplaced(ref.read(secureStorageProvider));
+              return;
+            }
             if (event.type != TokenEventType.expiredHard) return;
             await recoverSession();
           });
@@ -525,7 +540,10 @@ class SnowChatApp extends ConsumerWidget {
           builder: (context, child) => DismissKeyboardOnTapOutside(
             child: UpdateRequiredGate(
               child: AccountSuspendedGate(
-                child: AppLockGate(child: child ?? const SizedBox()),
+                child: AppLockGate(
+                  // QA-5: under the app lock — its "Reset this phone" wipes the phone.
+                  child: DeviceReplacedGate(child: child ?? const SizedBox()),
+                ),
               ),
             ),
           ),
@@ -556,7 +574,10 @@ class SnowChatApp extends ConsumerWidget {
           builder: (context, child) => DismissKeyboardOnTapOutside(
             child: UpdateRequiredGate(
               child: AccountSuspendedGate(
-                child: AppLockGate(child: child ?? const SizedBox()),
+                child: AppLockGate(
+                  // QA-5: under the app lock — its "Reset this phone" wipes the phone.
+                  child: DeviceReplacedGate(child: child ?? const SizedBox()),
+                ),
               ),
             ),
           ),

@@ -3,7 +3,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-03-29
-/// @lastUpdated 2026-12-09 (a call that cannot start says so in words — callStartFailureText; a failure after the call
+/// @lastUpdated 2026-12-11 (QA-7: closing a 1:1 opened from the friend list with nothing written takes its empty row away; QA-12: Cancel on the first-call policy dialog calls nobody; QA-9: a reply to one of this user's own messages names "You"; QA-25: a failed message to a peer that no longer exists (ContactEntry.isUnavailable) says so — MessageBubble.recipientGone — and offers no retry). Earlier 2026-12-09 (a call that cannot start says so in words — callStartFailureText; a failure after the call
 ///              went out shows on the call screen). Earlier 2026-12-09 (OrgStatusBar under the friend bar of a 1:1 chat — organisation builds, §6.4). Earlier 2026-12-09 (a narrow screen — under 360 dp — puts Summarize and Translation in the menu: with four header buttons a 320 dp phone left the title 28 dp, no name and the trust shield cut; found by the two-device test). Earlier 2026-12-09 (a group a member started over — Gv2Standing.moved — says so above and takes nothing below, design 2026-12-08 §6.6). Earlier 2026-12-08 (MessageAction.copy copies through SecureClipboard, marked sensitive, and says when it failed — W-18). Earlier 2026-12-07 (1:1 header: the trust shield — green / grey / red — after the name, a tap opens the
 ///              safety number; the red banner shows while a refused key's warning is unread, verified
 ///              or not — design 2026-12-07-peer-trust-shield). Earlier 2026-12-07 (1:1: "Edit name" in the menu — the name this user gives the peer — and a mark after
@@ -129,6 +129,9 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with RouteAware {
   /// bubble unmounts naturally with the message disappearance.
   late final DateTime _screenEnteredAt;
 
+  /// The conversation list (QA-7: read in initState for dispose()).
+  late final ConversationListNotifier _conversations;
+
   String get _myId => ref.read(currentSnowIdProvider) ?? '';
 
   /// The link preview of the message being written (SC-39): built on this
@@ -139,6 +142,8 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with RouteAware {
   void initState() {
     super.initState();
     _screenEnteredAt = DateTime.now();
+    // QA-7: read now — ref is not to be used in dispose().
+    _conversations = ref.read(conversationListProvider.notifier);
     _linkDraft = LinkPreviewDraft(
       build: ref.read(linkPreviewServiceProvider).build,
       enabled: PrivacySwitches.linkPreviews,
@@ -246,6 +251,9 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with RouteAware {
 
   @override
   void dispose() {
+    // QA-7: a 1:1 opened from the friend list and left with nothing written
+    // leaves no empty row behind.
+    unawaited(_conversations.discardIfStillEmpty(widget.conversationId));
     _chatDeletedSub?.cancel();
     viewingRouteObserver.unsubscribe(this);
     _markReadHelper.dispose();
@@ -1074,6 +1082,9 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with RouteAware {
   String? _resolveReplyDisplayName(
       List<Message> messages, String? senderId) {
     if (senderId == null) return null;
+    // QA-9: a reply to one of this user's own messages names "You", as the
+    // reply bar does — never this account's own short id.
+    if (senderId == _myId) return 'You';
     for (final m in messages) {
       if (m.senderSnowchatId == senderId &&
           m.senderDisplayName != null &&
@@ -1146,6 +1157,13 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with RouteAware {
     final gv2CanWrite = gv2View?.canWrite ?? false;
     // The only kind of group.
     final isGroup = isGv2;
+    // QA-25: a 1:1 peer the server and the identity directory say no longer
+    // exists — a failed message says so instead of offering a retry that can
+    // only be refused again.
+    final peerGone = !isGroup &&
+        (ref.watch(contactEntriesProvider).valueOrNull?.any(
+                    (e) => e.snowId == widget.conversationId && e.isUnavailable) ??
+            false);
 
     String title;
     if (conversation != null) {
@@ -1301,8 +1319,9 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with RouteAware {
               ),
               tooltip: 'E2EE Voice Call',
               onPressed: () async {
-                // Zero-Trace policy dialog on first call (§23.6)
-                await VoipPolicyDialog.showIfNeeded(context);
+                // Zero-Trace policy dialog on first call (§23.6); Cancel
+                // calls nobody (QA-12).
+                if (!await VoipPolicyDialog.showIfNeeded(context)) return;
                 if (!context.mounted) return;
                 final notifier = ref.read(callProvider.notifier);
                 // Phase F: apply user-setting Always Relay. OR'd across both
@@ -1744,10 +1763,12 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with RouteAware {
                                         // A failed 1:1 message of this
                                         // user: the 1:1 outbox sends it
                                         // again (v2 groups have their own).
+                                        recipientGone: peerGone,
                                         onRetry: isMine &&
                                                 message.status ==
                                                     MessageStatus.failed &&
-                                                !isGroup
+                                                !isGroup &&
+                                                !peerGone
                                             ? () => ref
                                                 .read(chatProvider(widget
                                                         .conversationId)

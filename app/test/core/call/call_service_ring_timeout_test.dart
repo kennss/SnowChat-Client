@@ -1,12 +1,13 @@
 /// @file        call_service_ring_timeout_test.dart
 /// @description The callee-side ring timeout of CallService: an incoming call that nobody
 ///              answers is declined on this device after CallService.incomingRingTimeout
-///              (call_end reason 'timeout' to the caller, status ended), whether or not a
-///              system call UI was raised; an accepted or ended call is never declined by it.
+///              (call_end reason 'timeout' to a caller this user vouched for — nobody else is told,
+///              I-1 D-3 — status ended), whether or not a system call UI was raised; an accepted or
+///              ended call is never declined by it.
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-11-21
-/// @lastUpdated 2026-11-29 (W-14: the fake signaling answers SendResult.accepted). Earlier 2026-11-21
+/// @lastUpdated 2026-12-13 (I-1 D-3: the timeout's call_end goes only to a vouched caller). Earlier 2026-11-29 (W-14: the fake signaling answers SendResult.accepted). Earlier 2026-11-21
 ///
 /// @functions
 ///  - _Signaling: records the sealed signaling CallService sends; no events of its own
@@ -46,9 +47,13 @@ const _callId = '6f1c2b8e-1d2a-4c3b-9e8f-0a1b2c3d4e5f';
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
-  (CallService, _Signaling, List<CallServiceEvent>) ringing() {
+  (CallService, _Signaling, List<CallServiceEvent>) ringing({bool vouched = true}) {
     final signaling = _Signaling();
-    final service = CallService(signaling: signaling, turnManager: _Turn());
+    final service = CallService(
+      signaling: signaling,
+      turnManager: _Turn(),
+      isVouched: (_) async => vouched,
+    );
     final events = <CallServiceEvent>[];
     service.events.listen(events.add);
     service.handleIncomingInvite(
@@ -76,6 +81,27 @@ void main() {
       expect(payload, {'callId': _callId, 'reason': 'timeout'});
       expect(events.last.status, CallServiceStatus.ended);
       expect(events.last.endedReason, 'timeout');
+    });
+  });
+
+  test("an unvouched caller's ring ends at the timeout without a call_end (D-3)", () {
+    fakeAsync((async) {
+      final (_, signaling, events) = ringing(vouched: false);
+      async.flushMicrotasks();
+      async.elapse(CallService.incomingRingTimeout + const Duration(seconds: 1));
+      expect(signaling.sent, isEmpty, reason: 'nobody unvouched learns the device got the call');
+      expect(events.last.status, CallServiceStatus.ended);
+      expect(events.last.endedReason, 'timeout', reason: 'the missed-call path still runs');
+    });
+  });
+
+  test("an unvouched caller's decline is still answered", () {
+    fakeAsync((async) {
+      final (service, signaling, _) = ringing(vouched: false);
+      async.flushMicrotasks();
+      unawaited(service.declineCall());
+      async.flushMicrotasks();
+      expect(signaling.sent.map((e) => e.$3['reason']), ['declined']);
     });
   });
 

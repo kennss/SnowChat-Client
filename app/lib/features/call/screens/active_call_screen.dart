@@ -3,7 +3,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-04-17
-/// @lastUpdated 2026-05-11 (Removed per-screen ScreenProtector wiring — now
+/// @lastUpdated 2026-12-11 (QA-12: "Connecting…" instead of 00:00 until the call is up; an ended call says why — callEndedText). Earlier 2026-05-11 (Removed per-screen ScreenProtector wiring — now
 ///              applied app-wide one-shot in main.dart. As side benefit the
 ///              prior iOS dispose race (Off() pinning main thread on audio
 ///              session teardown → 30s freeze after end button) goes away
@@ -21,6 +21,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../app/providers.dart';
+import '../providers/call_provider.dart' show callEndedText;
 
 
 class ActiveCallScreen extends ConsumerStatefulWidget {
@@ -76,7 +77,14 @@ class _ActiveCallScreenState extends ConsumerState<ActiveCallScreen> {
     final state = ref.watch(callProvider);
     final displayName =
         state.remoteDisplayName ?? state.remoteSnowchatId ?? '...';
-    final elapsed = _formatDuration(_elapsed);
+    // QA-12: before the call is up (connecting) there is no time to show —
+    // "00:00" read as a call already under way; once it ended, why (§3.5) —
+    // never a duration.
+    final elapsed = state.status == CallStatus.ended
+        ? callEndedText(state.endedReason, displayName)
+        : state.callStartedAt == null
+            ? 'Connecting…'
+            : _formatDuration(_elapsed);
     final sas = state.sas;
 
     return Scaffold(

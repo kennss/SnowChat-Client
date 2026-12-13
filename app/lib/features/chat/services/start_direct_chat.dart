@@ -14,7 +14,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-05-06
-/// @lastUpdated 2026-12-07 (a contact's room is named with the name shown for it — the alias this user gives it
+/// @lastUpdated 2026-12-11 (QA-7: a conversation created to open the chat is marked, so an empty one goes when the chat closes). Earlier 2026-12-07 (a contact's room is named with the name shown for it — the alias this user gives it
 ///              first, ContactEntry.shownName). Earlier 2026-11-22 (an account a screen resolved already is not resolved again
 ///              ([resolved]); [replaceCurrent] opens the chat in place of the calling screen — New
 ///              Chat). Earlier 2026-11-22 (friend graph off the server: no find-or-create — the room
@@ -127,6 +127,8 @@ Future<void> openDirectChatWith({
         title: title,
         createdAt: DateTime.now(),
       ));
+      // QA-7: gone again if the chat closes with nothing written.
+      notifier.markOpenedEmpty(convId);
     }
     notifier.refresh();
 

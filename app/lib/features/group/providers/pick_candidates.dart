@@ -14,7 +14,8 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-11-21
-/// @lastUpdated 2026-12-09 (PickCandidate.note — a word after the id, e.g. not reachable). Earlier 2026-12-08 (a community's roster is the one on this device — group protocol v2 — not a server answer; only confirmed members). Earlier 2026-11-22 (description: the contact candidates are no server list — only a roster
+/// @lastUpdated 2026-12-11 (QA-31: a contact that reads "Account unavailable" — the server said the account does not
+///              exist — is not offered: an invite to it waited for an answer for good). Earlier 2026-12-09 (PickCandidate.note — a word after the id, e.g. not reachable). Earlier 2026-12-08 (a community's roster is the one on this device — group protocol v2 — not a server answer; only confirmed members). Earlier 2026-11-22 (description: the contact candidates are no server list — only a roster
 ///              and the names are the server's word). Earlier 2026-11-22 (friend graph off the server —
 ///              design §5.6: the contact candidates are
 ///              this user's list (friends and sent requests) and the 1:1 peers this user vouched
@@ -128,7 +129,8 @@ Future<List<PickCandidate>> rosterCandidates({
       isKnown: isKnown,
     );
 
-/// The [contacts] that are not blocked, without [mySnowId] and [exclude],
+/// The [contacts] that are not blocked and not unavailable (the server said
+/// the account does not exist — QA-31), without [mySnowId] and [exclude],
 /// each marked by [isKnown].
 Future<List<PickCandidate>> contactCandidates({
   required List<Contact> contacts,
@@ -139,7 +141,7 @@ Future<List<PickCandidate>> contactCandidates({
     _candidates(
       [
         for (final c in contacts)
-          if (!c.isBlocked) (c.snowChatId, c.displayName),
+          if (!c.isBlocked && !c.isUnavailable) (c.snowChatId, c.displayName),
       ],
       mySnowId: mySnowId,
       exclude: exclude,

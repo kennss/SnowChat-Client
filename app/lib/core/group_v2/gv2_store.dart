@@ -9,7 +9,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-11-13
-/// @lastUpdated 2026-12-09 (Gv2MemberCheckResult.orgProof — §6.4). Earlier 2026-12-09 (markMoved() / setMovingTo() / startingOver(): "start over", §6.6; watchInviterChecks(): for each waiting invite whose inviter this device has checked, the name it joined the group with when confirmed — the invite list waits for the check and shows the name instead of a short snowId). Earlier 2026-12-08 (advance() records the accounts a REMOVE took out — removedByRemove, gv2_removed_accounts; gv2KindOfRow(): a row's group kind; change notice v2: advance() keeps the entry of the new head — headEntry — and replaceEndorsements() the response the endorsements came from; title format v2: the row keeps the last VALID title — title and validTitlePayload change only when a new title opens, decodes and names the group kind of the master key, and stay through dropState and a new invite; member checks record the join name). Earlier 2026-11-21 (forgetGone(); P5.6: pruneOld() — log points and key records that only grew; a group no longer this account's sheds its keys, key records, endorsements and old points; setMyKeyRevision records when the own key was made; saveBackupState: writeDueAtMs — the delayed backup write). Earlier 2026-11-20 (liftFreeze(); markChangeSent() / clearChangeSent(); markSynced() settles a change sent before the sync started)
+/// @lastUpdated 2026-12-11 (QA-8: departedName() — the name of a member an advance took out, kept in memory for the system lines written right after). Earlier 2026-12-09 (Gv2MemberCheckResult.orgProof — §6.4). Earlier 2026-12-09 (markMoved() / setMovingTo() / startingOver(): "start over", §6.6; watchInviterChecks(): for each waiting invite whose inviter this device has checked, the name it joined the group with when confirmed — the invite list waits for the check and shows the name instead of a short snowId). Earlier 2026-12-08 (advance() records the accounts a REMOVE took out — removedByRemove, gv2_removed_accounts; gv2KindOfRow(): a row's group kind; change notice v2: advance() keeps the entry of the new head — headEntry — and replaceEndorsements() the response the endorsements came from; title format v2: the row keeps the last VALID title — title and validTitlePayload change only when a new title opens, decodes and names the group kind of the master key, and stay through dropState and a new invite; member checks record the join name). Earlier 2026-11-21 (forgetGone(); P5.6: pruneOld() — log points and key records that only grew; a group no longer this account's sheds its keys, key records, endorsements and old points; setMyKeyRevision records when the own key was made; saveBackupState: writeDueAtMs — the delayed backup write). Earlier 2026-11-20 (liftFreeze(); markChangeSent() / clearChangeSent(); markSynced() settles a change sent before the sync started)
 ///
 /// @functions
 ///  - Gv2Store.group() / groups() / watchGroups() / watchGroup(): group rows
@@ -196,6 +196,30 @@ Uint8List _exact(Uint8List bytes, int length, String what) {
 ])
 class Gv2Store extends DatabaseAccessor<SnowDatabase> with _$Gv2StoreMixin {
   Gv2Store(super.db);
+
+  /// QA-8: the names of members whose rows an [advance] took out (they left
+  /// or were removed), by group and snowId — in memory only, for the system
+  /// lines written right after the advance (Gv2AppMessageSink), which would
+  /// otherwise name a member that is not this user's friend by a short id.
+  /// At most [_departedKept] per group, the latest kept.
+  final Map<String, Map<String, ({String? joinName, String? nickname})>> _departed = {};
+  static const int _departedKept = 64;
+
+  /// The name [snowId] had in [groupId] when an advance took its member row
+  /// out (see [_departed]); null when none is known.
+  ({String? joinName, String? nickname})? departedName(String groupId, String snowId) =>
+      _departed[groupId]?[snowId];
+
+  void _rememberDeparted(String groupId, Gv2MemberRow row) {
+    final snowId = row.snowId;
+    if (snowId == null || (row.joinName == null && row.nickname == null)) return;
+    final names = _departed.putIfAbsent(groupId, () => {});
+    names.remove(snowId);
+    names[snowId] = (joinName: row.joinName, nickname: row.nickname);
+    while (names.length > _departedKept) {
+      names.remove(names.keys.first);
+    }
+  }
 
   // ---------------------------------------------------------------------------
   // Groups
@@ -558,6 +582,16 @@ class Gv2Store extends DatabaseAccessor<SnowDatabase> with _$Gv2StoreMixin {
       }
       final standing = membership ?? row.membership;
       _checkMembership(standing, row.myCiphertext, to);
+
+      // QA-8: the names of the members this advance takes out, before their
+      // rows go.
+      for (final key in from.members.keys) {
+        if (to.members.containsKey(key)) continue;
+        final leaving = await (select(gv2Members)
+              ..where((m) => m.groupId.equals(groupId) & m.ciphertext.equals(key)))
+            .getSingleOrNull();
+        if (leaving != null) _rememberDeparted(groupId, leaving);
+      }
 
       await batch((b) {
         for (final e in to.members.entries) {

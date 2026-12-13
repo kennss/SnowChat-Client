@@ -7,7 +7,9 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-12-01
-/// @lastUpdated 2026-12-10 (an unattributed failure is not recorded — §15.5). Earlier 2026-12-09 (Sealed Sender v3: the call context; a recovery only for a failure attributable to its sender; a consumed envelope is not handled twice). Earlier 2026-12-01
+/// @lastUpdated 2026-12-10 (R-06 A1: a call signal that does not parse — its Double Ratchet message or, once
+///              decrypted, its payload — is dropped with no recovery and nothing sent). Earlier 2026-12-10 (an
+///              unattributed failure is not recorded — §15.5). Earlier 2026-12-09 (Sealed Sender v3: the call context; a recovery only for a failure attributable to its sender; a consumed envelope is not handled twice). Earlier 2026-12-01
 ///
 /// @functions
 ///  - _Sessions: the Signal layer of "me" — decrypt always fails; records recoveries and sends
@@ -66,8 +68,17 @@ class _Sessions extends Fake implements SignalSessionManager {
     int messageType, {
     required Uint8List certifiedIdentityKey,
     String? envelopeDeviceId, Uint8List? keepOpenedAs,
-  }) async =>
-      throw StateError('ratchet out of step');
+  }) async {
+    final out = plaintext;
+    if (out != null) return out;
+    throw failWith;
+  }
+
+  /// What the decrypt throws (when [plaintext] is null).
+  Object failWith = StateError('ratchet out of step');
+
+  /// What the decrypt returns instead of failing, when set.
+  Uint8List? plaintext;
 
   @override
   Future<bool> recoverAfterFailedDecrypt(String snowId, {bool knownPeer = false}) async {
@@ -197,5 +208,28 @@ void main() {
     await pumpEventQueue();
     expect(sessions.asked, hasLength(2));
     expect(sessions.recoveries, isEmpty);
+  });
+
+  group('A1 (R-06): a call signal that does not parse', () {
+    test('a malformed Double Ratchet message: no recovery, nothing asked or sent', () async {
+      sessions.failWith = const MalformedMessageException('bad hex');
+      sessions.resetRuns = true;
+      await signaling.injectEnvelope(fromBob());
+      await pumpEventQueue();
+      expect(sessions.recoveries, isEmpty);
+      expect(sessions.asked, isEmpty);
+      expect(sessions.sendsTo, isEmpty);
+    });
+
+    test('a payload that is not a JSON object, or a field of the wrong type: no recovery, nothing sent', () async {
+      sessions.resetRuns = true;
+      for (final bad in ['not json', jsonEncode([1]), jsonEncode({'type': 7})]) {
+        sessions.plaintext = Uint8List.fromList(utf8.encode(bad));
+        await signaling.injectEnvelope(fromBob());
+        await pumpEventQueue();
+      }
+      expect(sessions.recoveries, isEmpty);
+      expect(sessions.sendsTo, isEmpty);
+    });
   });
 }

@@ -3,10 +3,14 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-03-29
-/// @lastUpdated 2026-08-03 (F1: wrap the success/error body in LayoutBuilder + ConstrainedBox(minHeight=viewport) + IntrinsicHeight + SingleChildScrollView so the trailing Spacer() still pins the buttons on tall screens but the content scrolls on a short screen / large font instead of clipping "Skip for now" — no visual change on normal devices). Earlier 2026-04-26 (header English translation)
+/// @lastUpdated 2026-12-11 (QA-26: the error offers what fits it — "Try again" runs sign-up again with the same
+///              identity, "Change Nickname" only for a taken nickname, "Back" when trying again changes
+///              nothing; the wait says that making the keys can take a minute). Earlier 2026-08-03 (F1: wrap the success/error body in LayoutBuilder + ConstrainedBox(minHeight=viewport) + IntrinsicHeight + SingleChildScrollView so the trailing Spacer() still pins the buttons on tall screens but the content scrolls on a short screen / large font instead of clipping "Skip for now" — no visual change on normal devices). Earlier 2026-04-26 (header English translation)
 ///
 /// @functions
 ///  - CreateIdentityScreen: identity-creation ConsumerStatefulWidget
+///  - _CreateIdentityScreenState._errorAction(): the button an error offers (by OnboardingErrorKind)
+library;
 
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -54,6 +58,30 @@ class _CreateIdentityScreenState extends ConsumerState<CreateIdentityScreen> {
     }
   }
 
+  /// The way on from an error: try again (same identity — the server may
+  /// already know the account, then it logs in), choose another nickname,
+  /// or go back when trying again changes nothing.
+  Widget _errorAction(OnboardingErrorKind? kind) {
+    switch (kind) {
+      case OnboardingErrorKind.nickname:
+        return ElevatedButton(
+          onPressed: () => context.go('/setup-profile'),
+          child: const Text('Change Nickname'),
+        );
+      case OnboardingErrorKind.stop:
+        return ElevatedButton(
+          onPressed: () => context.go('/welcome'),
+          child: const Text('Back'),
+        );
+      case OnboardingErrorKind.retry:
+      case null:
+        return ElevatedButton(
+          onPressed: _createIdentity,
+          child: const Text('Try again'),
+        );
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final state = ref.watch(onboardingProvider);
@@ -69,7 +97,7 @@ class _CreateIdentityScreenState extends ConsumerState<CreateIdentityScreen> {
       ),
       body: LoadingOverlay(
         isLoading: state.isLoading,
-        message: 'Generating keys...',
+        message: 'Creating your encryption keys…\nThis can take a minute on some phones.',
         child: SafeArea(
           // F5-class robustness: the content ends with a Spacer() that pushes
           // the buttons to the bottom, but the fixed content (icon, welcome,
@@ -196,10 +224,7 @@ class _CreateIdentityScreenState extends ConsumerState<CreateIdentityScreen> {
                     textAlign: TextAlign.center,
                   ),
                   const SizedBox(height: SnowSizes.lg),
-                  ElevatedButton(
-                    onPressed: () => context.go('/setup-profile'),
-                    child: const Text('Change Nickname'),
-                  ),
+                  _errorAction(state.errorKind),
                 ],
 
                 const SizedBox(height: SnowSizes.lg),

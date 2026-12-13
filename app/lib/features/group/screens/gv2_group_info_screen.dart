@@ -9,7 +9,9 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-11-20
-/// @lastUpdated 2026-12-09 (member rows show the organisation status on an organisation build — §6.4). Earlier 2026-12-09 (public listing of a community, design 2026-12-08 §3.10: an admin lists it (what is made public, approval or invite at once) or withdraws it, sees whether it is listed, waiting, withdrawing or taken down; the listing's links are marked in the link list; nothing shows when the server lists nothing). Earlier 2026-12-09 (start over, design 2026-12-08 §6.6: "Start over" for whoever may — Gv2GroupView.canStartOver; the note of a moved group). Earlier 2026-12-09 (turning one link off asks first — it cannot be undone, I-5). Earlier 2026-12-09 (a join request row: the avatar carries the requester's name, the name is looked up once and keeps the width — Invite and Decline on a row under it; on a 320 dp screen the name wrapped and the avatar showed letters of the snowId). Earlier 2026-12-08 (an admin of a community makes, shares (QR, copy, share) and turns off request links and answers join requests — design §3.5; a community — a roster — is shown here too: its avatar, description and category, edited together (CommunityDetailsDialog) and its picture changed by an admin; "everyone sees who else is in it"; leaving or deleting it goes back to the Communities tab, a gone one is removed from this device; any group shows the avatar its title names). Earlier 2026-12-08 (a rename refused for want of a valid title offers, after a warning, to start the title over — resetTitle; the name limit of title format v2). Earlier 2026-12-08 (text fields ask the keyboard not to learn what is typed — enableIMEPersonalizedLearning: false, W-16). Earlier 2026-11-21 (a leave or end that was made takes the chat from the list also when the screen closed meanwhile; P5.6: a member or invite whose ciphertext names no account can be removed / taken back; Add Members counts every place taken; the leave dialog is shared with the chat screen — askGv2Leave; P5.6: shown from the stored rows while groups are not running — says so, offers no change; a failed read is not "not on this device"). Earlier 2026-11-20 (the server keys this app trusts: a paused note, and a group created under other keys)
+/// @lastUpdated 2026-12-11 (QA-18: the group name and its pencil are one tap target with a screen-reader label; QA-31: an invitee whose account no longer exists reads so, in red, with Take back).
+///              Earlier 2026-12-11 (a join request shows the requester's organisation status, and inviting one the organisation
+///              has not confirmed asks first — R-03, F-02). Earlier 2026-12-09 (member rows show the organisation status on an organisation build — §6.4). Earlier 2026-12-09 (public listing of a community, design 2026-12-08 §3.10: an admin lists it (what is made public, approval or invite at once) or withdraws it, sees whether it is listed, waiting, withdrawing or taken down; the listing's links are marked in the link list; nothing shows when the server lists nothing). Earlier 2026-12-09 (start over, design 2026-12-08 §6.6: "Start over" for whoever may — Gv2GroupView.canStartOver; the note of a moved group). Earlier 2026-12-09 (turning one link off asks first — it cannot be undone, I-5). Earlier 2026-12-09 (a join request row: the avatar carries the requester's name, the name is looked up once and keeps the width — Invite and Decline on a row under it; on a 320 dp screen the name wrapped and the avatar showed letters of the snowId). Earlier 2026-12-08 (an admin of a community makes, shares (QR, copy, share) and turns off request links and answers join requests — design §3.5; a community — a roster — is shown here too: its avatar, description and category, edited together (CommunityDetailsDialog) and its picture changed by an admin; "everyone sees who else is in it"; leaving or deleting it goes back to the Communities tab, a gone one is removed from this device; any group shows the avatar its title names). Earlier 2026-12-08 (a rename refused for want of a valid title offers, after a warning, to start the title over — resetTitle; the name limit of title format v2). Earlier 2026-12-08 (text fields ask the keyboard not to learn what is typed — enableIMEPersonalizedLearning: false, W-16). Earlier 2026-11-21 (a leave or end that was made takes the chat from the list also when the screen closed meanwhile; P5.6: a member or invite whose ciphertext names no account can be removed / taken back; Add Members counts every place taken; the leave dialog is shared with the chat screen — askGv2Leave; P5.6: shown from the stored rows while groups are not running — says so, offers no change; a failed read is not "not on this device"). Earlier 2026-11-20 (the server keys this app trusts: a paused note, and a group created under other keys)
 ///
 /// @functions
 ///  - Gv2GroupInfoScreen: the screen
@@ -56,8 +58,10 @@ import '../../chat/providers/chat_provider.dart';
 import '../../chat/providers/conversation_list_provider.dart';
 import '../providers/gv2_group_provider.dart';
 import '../widgets/gv2_leave_dialog.dart';
+import '../../org/org_confirm.dart';
 import '../../org/org_status.dart';
 import '../../../core/config/server_profile.dart';
+import '../../../core/contacts/account_presence.dart';
 
 class Gv2GroupInfoScreen extends ConsumerStatefulWidget {
   final String groupId;
@@ -382,6 +386,19 @@ class _Gv2GroupInfoScreenState extends ConsumerState<Gv2GroupInfoScreen> {
     await _takeOut((chat) => chat.deleteGroup());
   }
 
+  /// Invite the requester of a waiting join request — after the organisation
+  /// confirmation when the organisation has not confirmed it (R-03, F-02).
+  Future<void> _approve(int id, String requester) async {
+    final go = await confirmOrgUnconfirmed(
+      context: context,
+      proofs: ref.read(orgProofServiceProvider),
+      snowId: requester,
+      action: OrgConfirmAction.inviteRequester,
+    );
+    if (!go || !mounted) return;
+    await _run((groups) => groups.approveRequest(id));
+  }
+
   /// An admin's request links and the join requests waiting for an answer
   /// (design 2026-12-08 §3.5).
   List<Widget> _linkSection(Gv2GroupView group) {
@@ -394,7 +411,7 @@ class _Gv2GroupInfoScreenState extends ConsumerState<Gv2GroupInfoScreen> {
           _JoinRequestTile(
             key: ValueKey(r.id),
             snowId: r.requester,
-            onInvite: _busy ? null : () => _run((groups) => groups.approveRequest(r.id)),
+            onInvite: _busy ? null : () => _approve(r.id, r.requester),
             onDecline: _busy ? null : () => _run((groups) => groups.declineRequest(r.id)),
           ),
         const Divider(color: SnowColors.divider, height: 1),
@@ -907,36 +924,49 @@ class _Gv2GroupInfoScreenState extends ConsumerState<Gv2GroupInfoScreen> {
           ),
         ),
         const SizedBox(height: SnowSizes.md),
-        Row(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            Flexible(
-              child: Text(
-                name,
-                style: const TextStyle(
-                  color: SnowColors.textPrimary,
-                  fontSize: 22,
-                  fontWeight: FontWeight.w700,
-                ),
-                textAlign: TextAlign.center,
+        // QA-18: the name and its pencil are one target — a tap on the name
+        // renames too — and say what they do to a screen reader.
+        Semantics(
+          button: group.canRename,
+          label: group.canRename
+              ? (group.kind == Gv2GroupKind.roster ? 'Edit community details' : 'Rename group')
+              : null,
+          child: InkWell(
+            borderRadius: BorderRadius.circular(8),
+            onTap: !group.canRename || _busy
+                ? null
+                : () => group.kind == Gv2GroupKind.roster
+                    ? _editDetails(group)
+                    : _rename(group),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: SnowSizes.sm, vertical: 4),
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.center,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Flexible(
+                    child: Text(
+                      name,
+                      style: const TextStyle(
+                        color: SnowColors.textPrimary,
+                        fontSize: 22,
+                        fontWeight: FontWeight.w700,
+                      ),
+                      textAlign: TextAlign.center,
+                    ),
+                  ),
+                  if (group.canRename) ...[
+                    const SizedBox(width: SnowSizes.sm),
+                    const Icon(
+                      Icons.edit_rounded,
+                      size: SnowSizes.iconSm,
+                      color: SnowColors.textSecondary,
+                    ),
+                  ],
+                ],
               ),
             ),
-            if (group.canRename) ...[
-              const SizedBox(width: SnowSizes.sm),
-              GestureDetector(
-                onTap: _busy
-                    ? null
-                    : () => group.kind == Gv2GroupKind.roster
-                        ? _editDetails(group)
-                        : _rename(group),
-                child: const Icon(
-                  Icons.edit_rounded,
-                  size: SnowSizes.iconSm,
-                  color: SnowColors.textSecondary,
-                ),
-              ),
-            ],
-          ],
+          ),
         ),
         if (community) ..._details(group),
         if (note != null)
@@ -1073,10 +1103,9 @@ class _Gv2GroupInfoScreenState extends ConsumerState<Gv2GroupInfoScreen> {
                     fontSize: 15,
                   ),
                 ),
-                subtitle: const Text(
-                  'Has not accepted yet',
-                  style: TextStyle(color: SnowColors.textTertiary, fontSize: 12),
-                ),
+                // QA-31: an invite to an account that no longer exists
+                // waits for good — say so, so an admin takes it back.
+                subtitle: _InviteeStatus(snowId: invitee.snowId),
                 trailing: group.canRevoke(invitee)
                     ? TextButton(
                         onPressed: _busy
@@ -1160,6 +1189,28 @@ class _Gv2GroupInfoScreenState extends ConsumerState<Gv2GroupInfoScreen> {
 /// One join request: the requester under the name this device knows for it (its name certificate came
 /// with the request), else a short form of its id — looked up once, not on every rebuild — with Invite
 /// and Decline on a row of their own, so the name keeps the width on a small screen.
+/// Under an invitee: "Has not accepted yet", or — when the identity
+/// directory does not know the account (deleted or suspended) — that it no
+/// longer exists (QA-31).
+class _InviteeStatus extends ConsumerWidget {
+  const _InviteeStatus({required this.snowId});
+  final String? snowId;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final id = snowId;
+    final gone = id != null &&
+        ref.watch(accountPresenceOfProvider(id)).valueOrNull == AccountPresence.notFound;
+    return Text(
+      gone ? 'This account no longer exists. Take the invite back.' : 'Has not accepted yet',
+      style: TextStyle(
+        color: gone ? SnowColors.error : SnowColors.textTertiary,
+        fontSize: 12,
+      ),
+    );
+  }
+}
+
 class _JoinRequestTile extends ConsumerStatefulWidget {
   final String snowId;
   final VoidCallback? onInvite;
@@ -1204,6 +1255,8 @@ class _JoinRequestTileState extends ConsumerState<_JoinRequestTile> {
                         shortSnowId(widget.snowId),
                         style: const TextStyle(color: SnowColors.textTertiary, fontSize: 12),
                       ),
+                      // R-03 (F-02): whether the organisation confirmed the requester (nothing on a public build).
+                      OrgStatusBadge(snowId: widget.snowId),
                       // Wrap: on a narrow screen or with large text the buttons take a second line.
                       Wrap(
                         children: [

@@ -6,7 +6,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-05-03
-/// @lastUpdated 2026-12-09 (R-08: endRefusedSession). Earlier 2026-12-09 (hardExpired: set by expiredHard, cleared by a login). Earlier 2026-12-06 (SC-61: close() — no refresh, no expiredHard, no login stored, a refresh in
+/// @lastUpdated 2026-12-11 (QA-5: DEVICE_REPLACED is one attempt and a deviceReplaced event, never expiredHard). Earlier 2026-12-09 (R-08: endRefusedSession). Earlier 2026-12-09 (hardExpired: set by expiredHard, cleared by a login). Earlier 2026-12-06 (SC-61: close() — no refresh, no expiredHard, no login stored, a refresh in
 ///              flight dropped, clear() still wipes). Earlier 2026-12-01 (a refused token forces one refresh — SC-45). Earlier 2026-11-29 (A-10: RefreshFn takes the attemptId; new group — the retries of one
 ///              refresh carry the same attemptId, the next refresh a new one, always 32 hex chars)
 ///
@@ -155,6 +155,32 @@ void main() {
   });
 
   group('Retry / backoff', () {
+    test('QA-5: DEVICE_REPLACED — one attempt, deviceReplaced (no expiredHard), snapshot cleared', () async {
+      final storage = _MemoryStorage();
+      final events = <TokenEvent>[];
+      var attempts = 0;
+      final tm = TokenManager(
+        storage: storage,
+        refreshFn: (_, _) async {
+          attempts++;
+          throw const RefreshDeviceReplaced();
+        },
+      );
+      tm.events.listen(events.add);
+      await tm.setFromLogin(_makeSnapshot(expInSeconds: -10, version: 1));
+      await Future<void>.delayed(Duration.zero);
+      events.clear();
+
+      await expectLater(tm.ensureFresh(reason: 'test'), throwsA(isA<RefreshDeviceReplaced>()));
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+
+      expect(attempts, 1, reason: 'nothing to retry: the account is on another device');
+      expect(events.map((e) => e.type), [TokenEventType.deviceReplaced]);
+      expect(tm.snapshot, isNull);
+      expect(tm.hardExpired, isFalse, reason: 'the expiredHard recovery (an automatic login) must not run');
+      tm.dispose();
+    });
+
     test('3× failure → expiredHard event + clear', () async {
       final storage = _MemoryStorage();
       final events = <TokenEvent>[];

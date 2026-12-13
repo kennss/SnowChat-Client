@@ -3,7 +3,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-03-29
-/// @lastUpdated 2026-12-09 (F-13: the link preview line says the phone opens the page and a preview shows in the size;
+/// @lastUpdated 2026-12-11 (QA-2: the biometric line names the platform's own unlock; QA-24: the account deletion text says the recovery phrase brings nothing back; the reset moved to app/app_reset.dart (resetThisDevice), unchanged — the "signed out by another phone" screen uses it too (QA-5); the offline-retention sheet says "up to" (F-21)). Earlier 2026-12-09 (F-13: the link preview line says the phone opens the page and a preview shows in the size;
 ///              R-08: the reset logs out with the token on hand when no fresh one comes in 3 s). Earlier 2026-12-08 (Privacy: "Block third-party keyboards" — iOS only, off by default;
 ///              App Store keyboards refused inside the app, keyboard_extensions.dart).
 ///              Earlier 2026-12-06 (SC-61: the reset holds a token in memory, closes the TokenManager, wipes
@@ -50,7 +50,7 @@ import '../../../shared/widgets/snow_id_display.dart';
 import '../../../app/providers.dart';
 import '../../../core/network/api_endpoints.dart';
 import '../../../core/group_v2/gv2_trusted_keys.dart' show gv2GroupsAvailable;
-import '../../../app/restart_widget.dart';
+import '../../../app/app_reset.dart';
 import '../../../utils/version.dart';
 import '../../ai/service/supported_languages.dart';
 import '../providers/gv2_retention_provider.dart';
@@ -253,7 +253,10 @@ class SettingsScreen extends ConsumerWidget {
           _buildSwitchTile(
             icon: Icons.fingerprint_rounded,
             title: 'Biometric Unlock',
-            subtitle: 'Unlock with Face ID / Touch ID / fingerprint first',
+            // QA-2: the words of the platform.
+            subtitle: Platform.isIOS
+                ? 'Unlock with Face ID or Touch ID first'
+                : 'Unlock with your fingerprint first',
             value: settings.biometricLockEnabled,
             onChanged: (v) =>
                 ref.read(settingsProvider.notifier).setBiometricLock(v),
@@ -592,7 +595,7 @@ class SettingsScreen extends ConsumerWidget {
               ),
               child: Text(
                 'Group messages that arrive while you are offline wait on '
-                'the server this long. After that they are deleted there '
+                'the server up to this long. After that they are deleted there '
                 'and cannot be delivered.',
                 style: TextStyle(color: SnowColors.textSecondary, fontSize: 13),
               ),
@@ -772,7 +775,7 @@ class SettingsScreen extends ConsumerWidget {
           TextButton(
             onPressed: () async {
               Navigator.pop(ctx);
-              await _performReset(context, ref);
+              await resetThisDevice(context, ref);
             },
             child: const Text(
               'Reset',
@@ -794,10 +797,12 @@ class SettingsScreen extends ConsumerWidget {
           'Delete Account',
           style: TextStyle(color: SnowColors.textPrimary),
         ),
+        // QA-24: a deleted account cannot be restored — the recovery phrase
+        // brings back nothing.
         content: const Text(
-          'This will permanently delete your identity and all data.\n\n'
-          'Make sure you have backed up your recovery phrase. '
-          'This action cannot be undone.',
+          'Your account is deleted from the server and from this phone. '
+          'Your recovery phrase will not bring it back.\n\n'
+          'This cannot be undone.',
           style: TextStyle(color: SnowColors.textSecondary),
         ),
         actions: [
@@ -890,90 +895,6 @@ class SettingsScreen extends ConsumerWidget {
     // The reset must follow the server delete whatever became of this
     // screen.
     // ignore: use_build_context_synchronously
-    await _performReset(context, ref);
-  }
-
-  Future<void> _performReset(BuildContext context, WidgetRef ref) async {
-    // Everything the reset uses, read once: the screen may go away while it
-    // runs (account deletion resets whatever became of it).
-    final tokenManager = ref.read(tokenManagerProvider);
-    final apiClient = ref.read(apiClientProvider);
-    final socketManager = ref.read(socketManagerProvider);
-    final sessionManager = ref.read(signalSessionManagerProvider);
-    final database = ref.read(snowDatabaseProvider);
-    final secureStorage = ref.read(secureStorageProvider);
-
-    // 0. SC-61 (design 2026-12-06-next-app-build §2): the token to log out
-    //    with, held in memory only. The logout itself comes last — after the
-    //    identity is gone — so that a request refused meanwhile cannot log
-    //    this device in again.
-    String? logoutToken;
-    try {
-      final snap = await tokenManager
-          .ensureFresh(reason: 'reset-logout')
-          .timeout(const Duration(seconds: 3));
-      logoutToken = snap.access;
-    } catch (_) {
-      // R-08: no fresh token in 3 s (offline, a slow refresh) — the token on
-      // hand may still be valid; an expired one only earns a 401.
-      logoutToken = tokenManager.snapshot?.access;
-    }
-
-    // 1. Close the TokenManager, then wipe it (v2 envelope + legacy slots;
-    //    emits logout so listeners — sealed sender, push — tear down). From
-    //    here no refresh runs, no expiredHard is raised and no login is
-    //    stored; a refresh already in flight is dropped when it lands.
-    tokenManager.close();
-    await tokenManager.clear();
-
-    // 2. Disconnect socket
-    socketManager.disconnect();
-
-    // 3. Wipe E2EE session data (sessions + signal_session_store.bin)
-    await sessionManager.resetSessionData();
-
-    // 4. Delete the encrypted drift database. Close the connection first to
-    //    release the handle, then remove the DB (+ WAL/SHM) and only THEN its
-    //    SQLCipher key, so the key never disappears while the database it
-    //    belongs to is still on disk. Previously this only close()d the
-    //    connection, leaving the file on disk → a new identity reopened it and
-    //    inherited the prior account's conversations and messages
-    //    (data-isolation leak). Runs before step 5 for that ordering reason.
-    await database.close();
-    await deleteDriftDatabaseFile(secureStorage);
-    // SC-22: no share copy survives the account either.
-    await ShareTempFiles.purge();
-
-    // 5. Clear secure storage (identity, PIN, Signal keys — token already
-    //    wiped in step 1, DB key in step 4, deleteAll covers everything else).
-    //    With the identity gone nothing can sign a login challenge any more.
-    await secureStorage.deleteAll();
-
-    // 6. SC-45 §3.2 / SC-61: end this device's session on the server with
-    //    the token held since step 0 — its refresh state, access tokens and
-    //    sockets end there too. Best effort and short: after an account
-    //    deletion there is no session left (401), and offline the reset is
-    //    done regardless.
-    if (logoutToken != null) {
-      try {
-        await apiClient
-            .postWithAccessToken<dynamic>(ApiEndpoints.authLogout,
-                accessToken: logoutToken)
-            .timeout(const Duration(seconds: 3));
-      } catch (_) {}
-    }
-
-    // 7. Full in-app restart. Wiping secure storage + the drift file is not
-    //    enough on its own: identity-scoped providers (conversation list,
-    //    contacts, channels, display name) keep the previous account's data in
-    //    memory until the next cold start, so an identity created in the same
-    //    session would still see the old chats. Rebuilding the root
-    //    ProviderScope disposes all of that — the closed TokenManager too —
-    //    and re-runs startup against the now-empty storage → the router lands
-    //    on /welcome with a clean slate. From the root, not from this screen's
-    //    context: it must happen whatever became of the screen (SC-61).
-    if (!RestartWidget.restartRoot() && context.mounted) {
-      RestartWidget.restartApp(context);
-    }
+    await resetThisDevice(context, ref);
   }
 }

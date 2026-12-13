@@ -20,7 +20,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-11-21
-/// @lastUpdated 2026-12-01 (SC-39: a link preview that fits goes with the message and stays in its row; one that
+/// @lastUpdated 2026-12-11 (QA-25: a session that cannot be set up because the account does not exist fails the message (and a control job) and reports the recipient). Earlier 2026-12-01 (SC-39: a link preview that fits goes with the message and stays in its row; one that
 ///              would make the message too large is left out — the message goes; a failed message is sent again
 ///              with the preview its row keeps). Earlier 2026-12-01 (SC-40: a message too large to seal fails at once). Earlier 2026-11-29 (A-15: no server status events and no wire id; the delivered case is the
 ///              peer receipt's DAO guard). Earlier 2026-11-22 (review fixes: the delivered mark from status events, the bounded wait for a
@@ -49,6 +49,7 @@ import 'package:snowchat/core/crypto/encrypted_message_handler.dart';
 import 'package:snowchat/core/crypto/identity_binding_exception.dart';
 import 'package:snowchat/core/link_preview/link_preview.dart';
 import 'package:snowchat/core/messaging/direct_outbox.dart';
+import 'package:snowchat/core/network/account_not_found.dart';
 import 'package:snowchat/core/storage/database.dart';
 import 'package:snowchat/features/chat/models/message.dart';
 
@@ -363,6 +364,18 @@ void main() {
     await outbox.drain();
     expect(checked, [(_alice, false), (_bob, true)]);
     expect(await status('m3'), 'failed');
+  });
+
+  test('QA-25: no session because the account does not exist — the message fails at once and the '
+      'recipient is reported as not found (a message and a control job)', () async {
+    await stored('m1', _alice);
+    handler.answer = (s) => const RecipientAccountNotFound();
+    await outbox.enqueueText(messageId: 'm1', peer: _alice, text: 'x');
+    await outbox.enqueueNotice(peer: _bob, notice: ContactNotice.removed);
+    await outbox.drain();
+    expect(await status('m1'), 'failed');
+    expect(await db.directOutboxDao.allJobs(), isEmpty);
+    expect(checked, [(_alice, true), (_bob, true)]);
   });
 
   test('a forged identity binding fails the message', () async {

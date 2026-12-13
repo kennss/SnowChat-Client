@@ -18,7 +18,8 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-03-29
-/// @lastUpdated 2026-12-10 (v26: sealed_consumed rebuilt with sender tags + index, gv2_inbox.server_day — Sealed Sender v3
+/// @lastUpdated 2026-12-11 (v27: org_peer_proofs.pending_proof — R-03 of the 2026-12-10 security report).
+///              Earlier 2026-12-10 (v26: sealed_consumed rebuilt with sender tags + index, gv2_inbox.server_day — Sealed Sender v3
 ///              design §15; v25 = sealed_consumed of the 2026-12-09 development builds, §7.1).
 ///              Earlier 2026-12-09 (v24: org_peer_proofs — organisation account proofs of other accounts, design 2026-12-08
 ///              §6.4). Earlier 2026-12-09 (v23: gv2_listings, gv2_hidden_listings, gv2_links.listing and Gv2ListingStore — public listings, design 2026-12-08 §3.10). Earlier 2026-12-09 (v22: gv2_groups.moved_by_snow_id and moving_to — "start over", design 2026-12-08 §6.6). Earlier 2026-12-08 (v21: gv2_links, gv2_join_requests, gv2_removed_accounts and Gv2LinkStore — request links and join requests; gv2_groups.valid_title_payload, head_entry, endorsements_response / endorsements_revision and gv2_members.join_name — title and member payload format v2; the groups of format v1, their rows and their chats go). Earlier 2026-12-07 (v20: peer_aliases — design 2026-12-07-nickname-rename-notice-alias §4; an
@@ -140,7 +141,7 @@ class SnowDatabase extends _$SnowDatabase {
   SnowDatabase(super.e);
 
   @override
-  int get schemaVersion => 26;
+  int get schemaVersion => 27;
 
   @override
   MigrationStrategy get migration {
@@ -494,6 +495,11 @@ class SnowDatabase extends _$SnowDatabase {
           // stored before have none. (A database below v11 got the column
           // with the table.)
           if (from >= 11) await m.addColumn(gv2InboxRows, gv2InboxRows.serverDay);
+        }
+        if (from < 27 && to >= 27) {
+          // R-03 (F-03): a proof that did not verify on arrival is kept as
+          // pending. A database below v24 got the column with the table.
+          if (from >= 24) await m.addColumn(orgPeerProofs, orgPeerProofs.pendingProof);
         }
         debugPrint('[Perf] 💾 drift onUpgrade complete: ${sw.elapsedMilliseconds}ms');
       },

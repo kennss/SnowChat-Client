@@ -5,7 +5,13 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-04-17
-/// @lastUpdated 2026-12-09 (F-25: a missed-call row shows its date when it is not today — missedCallLabel; the system call line carries "⚠ Unconfirmed" for a caller the organisation has not
+/// @lastUpdated 2026-12-13 (I-1, design 2026-12-13-i1-ringing-caller-name: a ringing system call window's invite is fetched
+///              and read before the answer — once this isolate's sealed sender is ready and the socket is up (window shown,
+///              socket connected, notifier built, app resumed) — so the window is named while it rings; the fetch is one per
+///              window (_take), shared by that prefetch, the accept and the decline; SC-37 "Require PIN for calls" is
+///              checked on every accept of a system call window (CallAcceptGate — it held only for a resumed accept
+///              before); a call bound by a take never gets the V3 in-app incoming screen).
+///              Earlier 2026-12-11 (the call clock starts once — a second active (ICE completed, a recovery) no longer restarts it; QA-12: callEndedText() — the §3.5 words for an ended call, shared by both call screens). Earlier 2026-12-09 (F-25: a missed-call row shows its date when it is not today — missedCallLabel; the system call line carries "⚠ Unconfirmed" for a caller the organisation has not
 ///              confirmed — organisation builds under ORG_UNPROVEN_POLICY warn, design 2026-12-08 §6.4). Earlier 2026-12-06 (the missed-call row of a call_end that waited in the 1:1 queue shows the
 ///              server's time of it (missedCallTime) — after a BFU wait it showed when the app got to the
 ///              signal; §3.5-1 of the 1130 fixes design). Earlier 2026-12-06 (the build-1012 diagnostic callTrace lines are gone again; owner decision A: the iOS CallKit line carries the safety number once it is known —
@@ -144,6 +150,10 @@
 ///  - missedCallLabel(at, now): that time as shown — with its date when it is not today (F-25)
 ///  - callStartFailureText(error): the words for a call that could not start
 ///  - CallNotifier.acceptPendingVoipCall(): Phase I FCM Voice Push — nonce path accept
+///  - CallNotifier._take(windowId) / _runTake(windowId): the one fetch + read of a window's pending invite (I-1)
+///  - CallNotifier._maybePrefetch(windowId) / _prefetchRingingWindows(): fetch a ringing window's invite before the answer (I-1)
+///  - CallNotifier._acceptWhenUnlocked(windowId, accept): SC-37 — accept now, or once the app lock opens
+///  - CallAcceptGate / AppLockCallAcceptGate: whether an accept waits for the passcode, and the wait
 ///  - CallNotifier._labelSystemCallWindow(windowId): the system call UI line — name (setting on), safety number in front (iOS)
 ///  - CallNotifier.systemCallLabel(name, sas): that line, "4781 · Alice" / "SnowChat Call · 4781"
 ///  - CallNotifier.deviceCallerName(displayName, snowId): the name in-app call screens show
@@ -166,7 +176,7 @@ import 'package:flutter_callkit_incoming/flutter_callkit_incoming.dart';
 
 import '../../../app/providers.dart';
 import '../../../core/call/call_service.dart';
-import '../../../core/call/call_signaling.dart' show CallSignalingEvent;
+import '../../../core/call/call_signaling.dart' show CallSignaling, CallSignalingEvent;
 import '../../../core/call/callkit_manager.dart';
 import '../../../core/network/api_client.dart';
 import '../../../core/security/app_lock.dart';
@@ -373,6 +383,20 @@ DateTime missedCallTime({DateTime? queuedAt, required DateTime now}) {
 String callStartFailureText(Object error) =>
     error is StateError ? "You're already in a call." : 'Could not start the call.';
 
+/// features/call/CLAUDE.md §3.5: why a call ended, shown for the few seconds
+/// of `ended` before idle — never a duration. [displayName]: the peer.
+/// (QA-12: the ended state is drawn by the active call screen too; the words
+/// lived only in the outgoing screen, which an ended call never reached.)
+String callEndedText(String? endedReason, String displayName) => switch (endedReason) {
+      'busy' => '$displayName is on another call',
+      'declined' => '$displayName declined the call',
+      'timeout' || 'no_answer' => 'No answer',
+      'failed' => 'Call failed',
+      'permission_denied' => 'Microphone permission denied',
+      'offline' => '$displayName is offline',
+      _ => 'Call ended',
+    };
+
 const _months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
 /// How a missed-call row shows [at] (F-25, R-08): "14:05" today, else with
@@ -383,6 +407,74 @@ String missedCallLabel(DateTime at, DateTime now) {
   if (at.year == now.year && at.month == now.month && at.day == now.day) return hm;
   final date = '${_months[at.month - 1]} ${at.day}';
   return at.year == now.year ? '$date, $hm' : '$date ${at.year}, $hm';
+}
+
+/// SC-37 ("Require PIN for calls"): whether an accept of a system call window
+/// must wait for the app lock to open, and that wait. Every accept of a system
+/// call window goes through it (CallNotifier._acceptWhenUnlocked).
+abstract class CallAcceptGate {
+  /// True when the setting is on and the app lock is up, or would come up if
+  /// the app resumed now (the lock is decided at resume, so before it the
+  /// state still says open).
+  Future<bool> mustWaitForUnlock();
+
+  /// Run [onOpen] once, the next time the app lock opens.
+  void whenUnlocked(void Function() onOpen);
+}
+
+/// The app's gate: the stored setting (awaited; unreadable = on) and the app
+/// lock (AppLockController.wouldLockIfResumedNow, appLockProvider).
+class AppLockCallAcceptGate implements CallAcceptGate {
+  AppLockCallAcceptGate(this._ref);
+
+  final Ref _ref;
+
+  @override
+  Future<bool> mustWaitForUnlock() async {
+    final requirePin =
+        await _ref.read(settingsProvider.notifier).callRequirePinForCall();
+    if (!requirePin) return false;
+    return _ref.read(appLockProvider.notifier).wouldLockIfResumedNow(
+          delay: Duration(seconds: _ref.read(settingsProvider).autoLockSeconds),
+        );
+  }
+
+  @override
+  void whenUnlocked(void Function() onOpen) {
+    late final ProviderSubscription<bool> waiting;
+    waiting = _ref.listen<bool>(
+      appLockProvider.select((s) => s.locked),
+      (prev, next) {
+        if (prev == true && !next) {
+          waiting.close();
+          onOpen();
+        }
+      },
+    );
+  }
+}
+
+/// What the one fetch + read of a system window's pending invite came to (I-1).
+enum _TakeOutcome {
+  /// The invite was read and a call rings here ([_Take.callId]).
+  bound,
+
+  /// The invite is gone (expired or already taken, HTTP 410), the list was
+  /// empty, or it was taken but could not be read — nothing to fetch again.
+  gone,
+
+  /// The fetch failed before an answer (network, signaling not ready): the
+  /// server may still hold the invite, so the next trigger asks again.
+  failed,
+}
+
+class _Take {
+  const _Take(this.outcome, [this.callId]);
+
+  final _TakeOutcome outcome;
+
+  /// The call bound by the read ([_TakeOutcome.bound] only).
+  final String? callId;
 }
 
 class CallNotifier extends StateNotifier<CallState> with WidgetsBindingObserver {
@@ -410,12 +502,26 @@ class CallNotifier extends StateNotifier<CallState> with WidgetsBindingObserver 
     Ref? ref,
     Future<bool> Function()? showCallerNameOnSystemUi,
     Future<bool> Function(String snowId)? orgUnconfirmed,
+    CallAcceptGate? acceptGate,
+    Stream<bool>? socketConnection,
+    bool Function()? socketConnected,
+    Future<List<String>?> Function(String windowId)? takePendingEnvelopes,
+    CallSignaling? Function()? pendingSignaling,
   })  : _callService = callService,
         _callKitManager = callKitManager,
         _ref = ref,
         _showCallerNameOnSystemUi = showCallerNameOnSystemUi,
         _orgUnconfirmed = orgUnconfirmed,
+        _acceptGate = acceptGate ?? (ref == null ? null : AppLockCallAcceptGate(ref)),
+        _socketConnected = socketConnected,
+        _takePendingEnvelopes = takePendingEnvelopes,
+        _pendingSignaling = pendingSignaling,
         super(const CallState.idle()) {
+    // I-1: the socket coming up is when a window that rings unread can have
+    // its invite fetched — the later signals of the call then come over it.
+    _socketSub = socketConnection?.listen((up) {
+      if (up) unawaited(_prefetchRingingWindows());
+    });
     _serviceSub = _callService.events.listen(_onServiceEvent);
     _sasSub = _callService.sasEvents.listen(_onSasEvent);
     _unboundEndSub = _callService.unboundEnds.listen(_onUnboundEnd);
@@ -464,8 +570,13 @@ class CallNotifier extends StateNotifier<CallState> with WidgetsBindingObserver 
       _pendingVoipNonce = null;
       _scheduleVoipResume(ref, pending);
     } else if (ref != null) {
-      // Defer via micro-task — async activeCalls() lookup outside ctor.
-      Future.microtask(() => _recoverAcceptedCallFromCallKit(ref));
+      // Defer via micro-task — async activeCalls() lookup outside ctor. I-1:
+      // then a window that only rings (an iOS PushKit cold launch drops its
+      // incoming event) gets its invite fetched.
+      Future.microtask(() async {
+        await _recoverAcceptedCallFromCallKit(ref);
+        await _prefetchRingingWindows();
+      });
     }
 
     // [2026-05-05] Cold-launch DECLINE recovery — Android only.
@@ -551,7 +662,10 @@ class CallNotifier extends StateNotifier<CallState> with WidgetsBindingObserver 
     // Skip when already in a call — we'd already have routed via the
     // socket / state path. Recovery is for the silent-event-loss case.
     if (state.status != CallStatus.idle) return;
-    Future.microtask(() => _recoverAcceptedCallFromCallKit(ref));
+    Future.microtask(() async {
+      await _recoverAcceptedCallFromCallKit(ref);
+      await _prefetchRingingWindows();
+    });
   }
 
   /// Phase I (§25) cold-start recovery: query the active-calls list that
@@ -635,48 +749,50 @@ class CallNotifier extends StateNotifier<CallState> with WidgetsBindingObserver 
     }
   }
 
-  /// Phase I (§25): schedule pending nonce resume — runs immediately or
-  /// waits for PIN unlock, depending on the callRequirePin option.
+  /// Phase I (§25): schedule pending nonce resume — runs immediately or, with
+  /// "Require PIN for calls" on and the app lock up (or coming up at resume),
+  /// once the lock opens (SC-37, [_acceptWhenUnlocked]). Deferred via
+  /// micro-task: it runs outside the ctor, once providers like
+  /// callSignalingProvider are ready.
   void _scheduleVoipResume(Ref ref, String nonce) {
-    unawaited(_scheduleVoipResumeAfterSettings(ref, nonce));
+    unawaited(_acceptWhenUnlocked(nonce, () {
+      // A newer accept stashed by the idle notifier meanwhile is the
+      // rebuilt notifier's to resume.
+      if (_pendingVoipNonce != null) return;
+      Future.microtask(() => _doVoipResume(ref, nonce));
+    }));
   }
 
-  /// SC-37: the stored "Require PIN for calls" is awaited (unreadable = on),
-  /// and the lock is asked whether it is up or would come up if the app
-  /// resumed now — the gate decides at resume, so an app that was in the
-  /// background longer than the delay still reads "open" before that.
-  Future<void> _scheduleVoipResumeAfterSettings(Ref ref, String nonce) async {
-    final requirePin =
-        await ref.read(settingsProvider.notifier).callRequirePinForCall();
-    if (!mounted) return;
-    final lock = ref.read(appLockProvider.notifier);
-    final locked = lock.wouldLockIfResumedNow(
-      delay: Duration(seconds: ref.read(settingsProvider).autoLockSeconds),
-    );
-
-    if (requirePin && locked) {
-      // PIN-require option ON + locked (now or at resume). Resume once, right
-      // after the lock opens — the passcode can be entered over the keyguard.
-      // SC-36: a window the narrowed Fix B closed meanwhile is not resumed.
-      late final ProviderSubscription<bool> waiting;
-      waiting = ref.listen<bool>(
-        appLockProvider.select((s) => s.locked),
-        (prev, next) {
-          if (prev == true && !next) {
-            waiting.close();
-            if (_pendingVoipNonce == null && !_isAppClosed(nonce)) {
-              Future.microtask(() => _doVoipResume(ref, nonce));
-            }
-          }
-        },
-      );
+  /// SC-37: run [accept] now, or — "Require PIN for calls" on and the app lock
+  /// up, or coming up at resume — once the lock opens (the passcode can be
+  /// entered over the keyguard). A window closed meanwhile (the caller gave
+  /// up — SC-36) is not accepted; [accept] checks its own call. Every accept
+  /// of a system call window comes here (I-1 §3.4): before, only a resumed
+  /// accept did, so an accept of a window whose invite was already read went
+  /// straight through.
+  Future<void> _acceptWhenUnlocked(String windowId, void Function() accept) async {
+    final gate = _acceptGate;
+    if (gate == null) {
+      accept();
       return;
     }
-
-    // Default: resume immediately. Defer via micro-task — async runs
-    // outside the ctor and ensures providers like callSignalingProvider
-    // are ready.
-    Future.microtask(() => _doVoipResume(ref, nonce));
+    bool wait;
+    try {
+      wait = await gate.mustWaitForUnlock();
+    } catch (e) {
+      debugPrint('[CallNotifier] accept gate unreadable (${e.runtimeType}) — waits for the passcode');
+      wait = true;
+    }
+    if (!mounted) return;
+    if (!wait) {
+      accept();
+      return;
+    }
+    debugPrint('[CallNotifier] accept waits for the passcode');
+    gate.whenUnlocked(() {
+      if (!mounted || _isAppClosed(windowId)) return;
+      accept();
+    });
   }
 
   Future<void> _doVoipResume(Ref ref, String nonce) async {
@@ -703,6 +819,23 @@ class CallNotifier extends StateNotifier<CallState> with WidgetsBindingObserver 
 
   final CallService _callService;
   final CallKitManager? _callKitManager;
+
+  /// SC-37 for every accept of a system call window (null: none — tests, the
+  /// idle placeholder notifier).
+  final CallAcceptGate? _acceptGate;
+
+  /// I-1: whether the socket is connected now (null: never — no prefetch).
+  final bool Function()? _socketConnected;
+  StreamSubscription<bool>? _socketSub;
+
+  /// I-1: the pending invite fetch (GET /calls/pending/:id) — the envelopes,
+  /// or null when the server answered 410 (expired or taken). Null: the
+  /// app's own (through [_ref]). Tests give their own.
+  final Future<List<String>?> Function(String windowId)? _takePendingEnvelopes;
+
+  /// I-1: the signaling a pending invite is read with — null while this
+  /// isolate's sealed sender is not ready. Null: callSignalingProvider.
+  final CallSignaling? Function()? _pendingSignaling;
 
   /// "Show caller name on calls" (SettingsNotifier.callShowCallerNameForCall),
   /// read per call. Null (the idle placeholder notifier): never a name.
@@ -743,6 +876,24 @@ class CallNotifier extends StateNotifier<CallState> with WidgetsBindingObserver 
   /// accept of the same window while one runs is a no-op; a 410 then means
   /// the envelopes were taken by the accept that is running.
   final Set<String> _voipResumeNonces = {};
+
+  /// I-1: the one fetch + read of each system window's pending invite (lower
+  /// case window id) — the ring-time prefetch, the accept and the decline all
+  /// await the same one; the server hands the list out once. A take that
+  /// failed before an answer is forgotten (the next trigger asks again); the
+  /// others are forgotten when their call ends or after [_windowTakeTtl] (the
+  /// server's pending lifetime). Memory only — no call record (§23).
+  final Map<String, Future<_Take>> _windowTakes = {};
+  final Map<String, Timer> _windowTakeExpiry = {};
+  static const Duration _windowTakeTtl = Duration(seconds: 60);
+
+  /// I-1: a ring-time prefetch is running (one at a time — a second call's
+  /// invite read beside it would be answered busy).
+  bool _prefetching = false;
+
+  /// I-1: the call a take bound — its incoming UI is a system window, so the
+  /// V3 in-app screen never comes up for it.
+  String? _takeBoundCallId;
 
   // V3 (2026-11-21) — iOS in-app incoming screen when no CallKit window came
   // up (VoIP push not delivered). Design:
@@ -870,6 +1021,9 @@ class CallNotifier extends StateNotifier<CallState> with WidgetsBindingObserver 
       if (!mounted) return;
       if (state.status != CallStatus.incoming || state.callId != callId) return;
       if (state.inAppIncoming) return;
+      // I-1: the call was read from a system window's pending invite — that
+      // window is its incoming UI.
+      if (callId == _takeBoundCallId) return;
       final started = _incomingStartedAt;
       final shownAt = _callKitManager?.lastShownIncomingAt;
       if (started != null &&
@@ -962,7 +1116,13 @@ class CallNotifier extends StateNotifier<CallState> with WidgetsBindingObserver 
   Future<void> _onWindowShown(String windowId) async {
     final ckm = _callKitManager;
     final cid = state.callId;
-    if (ckm == null || cid == null) return;
+    if (ckm == null) return;
+    if (cid == null) {
+      // I-1: nothing rings here yet — fetch this window's invite now, so the
+      // window is named while it rings.
+      unawaited(_maybePrefetch(windowId));
+      return;
+    }
     final windowCallId = await _windowCallId(windowId);
     if (!mounted || state.callId != cid || windowCallId != cid.toLowerCase()) {
       return; // another call's window, or nothing rings here any more
@@ -1056,18 +1216,24 @@ class CallNotifier extends StateNotifier<CallState> with WidgetsBindingObserver 
         state.status == CallStatus.incoming) {
       _aliasMap.register(windowId, ringing);
       unawaited(_labelSystemCallWindow(windowId));
-      unawaited(acceptCall(localAlwaysRelay: state.alwaysRelay));
+      unawaited(_acceptWhenUnlocked(windowId, () {
+        if (!mounted ||
+            state.status != CallStatus.incoming ||
+            state.callId != ringing) {
+          return;
+        }
+        unawaited(acceptCall(localAlwaysRelay: state.alwaysRelay));
+      }));
       return;
     }
-    final ref = _ref;
-    if (ref == null || !_voipNoncePattern.hasMatch(windowId)) {
+    if (!_canTake || !_voipNoncePattern.hasMatch(windowId)) {
       _closeSystemWindow(windowId);
       return;
     }
-    unawaited(acceptPendingVoipCall(
-      nonce: windowId,
-      localAlwaysRelay: ref.read(settingsProvider).callAlwaysRelay,
-    ));
+    final relay = _ref?.read(settingsProvider).callAlwaysRelay ?? false;
+    unawaited(_acceptWhenUnlocked(windowId, () {
+      unawaited(acceptPendingVoipCall(nonce: windowId, localAlwaysRelay: relay));
+    }));
   }
   // _elapsedTimer / _activeSince removed (2026-04-19) — replaced by callStartedAt.
 
@@ -1292,7 +1458,10 @@ class CallNotifier extends StateNotifier<CallState> with WidgetsBindingObserver 
       case CallServiceStatus.active:
         state = state.copyWith(
           status: CallStatus.active,
-          callStartedAt: DateTime.now(),
+          // The first time the call came up: ICE reports connected, then
+          // completed (and connected again after a recovery) — each is an
+          // `active`, and each restarted the call's clock at 00:00.
+          callStartedAt: state.callStartedAt ?? DateTime.now(),
         );
         break;
 
@@ -1320,6 +1489,11 @@ class CallNotifier extends StateNotifier<CallState> with WidgetsBindingObserver 
         // this point sees the stale guard correctly.
         _aliasMap.clear();
         _systemWindowLabels.clear();
+        // I-1: the takes of this call's windows are done with.
+        for (final id in endingIds) {
+          _forgetTake(id.toLowerCase());
+        }
+        _takeBoundCallId = null;
         // v214 (2026-05-03): the cached last-shown window goes too — else the
         // next call within its 60 s TTL reads a CallKit window as up (V3).
         _callKitManager?.clearLastShownIncomingId();
@@ -1422,11 +1596,11 @@ class CallNotifier extends StateNotifier<CallState> with WidgetsBindingObserver 
       final ref = _ref;
       // Check whether SealedSender/CallSignaling is initialized — in PIN
       // locked state callSignalingProvider is null so decrypt fails.
-      final signaling = ref?.read(callSignalingProvider);
+      final signaling = _readySignaling();
 
       switch (event.action) {
         case CallKitAction.accept:
-          if (ref == null || signaling == null) {
+          if (!_canTake || signaling == null) {
             // _IdleCallNotifier or SealedSender not initialized (PIN locked).
             // Stash nonce in static + keep CallKit UI (no dismiss).
             // User unlocks PIN → SealedSender init → callProvider rebuild →
@@ -1434,11 +1608,16 @@ class CallNotifier extends StateNotifier<CallState> with WidgetsBindingObserver 
             CallNotifier.rememberPendingNonce(event.callId);
             return;
           }
-          final relay = ref.read(settingsProvider).callAlwaysRelay;
-          unawaited(acceptPendingVoipCall(
-            nonce: event.callId,
-            localAlwaysRelay: relay,
-          ));
+          final relay = ref?.read(settingsProvider).callAlwaysRelay ?? false;
+          final windowId = event.callId;
+          // SC-37: with "Require PIN for calls" on and the app locked, the
+          // accept goes on once the lock opens.
+          unawaited(_acceptWhenUnlocked(windowId, () {
+            unawaited(acceptPendingVoipCall(
+              nonce: windowId,
+              localAlwaysRelay: relay,
+            ));
+          }));
           return;
         case CallKitAction.decline:
         case CallKitAction.timeout:
@@ -1447,7 +1626,7 @@ class CallNotifier extends StateNotifier<CallState> with WidgetsBindingObserver 
           // (declined) at once instead of ringing until its timeout. A ring
           // timeout (no user action) is answered only to a vouched caller
           // (SC-43). A window the app closed never gets here (above).
-          if (ref == null || signaling == null) {
+          if (!_canTake || signaling == null) {
             // _IdleCallNotifier or SealedSender not ready — close only.
             _closeSystemWindow(event.callId);
             CallNotifier._pendingVoipNonce = null;
@@ -1499,7 +1678,18 @@ class CallNotifier extends StateNotifier<CallState> with WidgetsBindingObserver 
           // If we waited until acceptCall enters, the event could arrive in
           // between and be lost (broadcast EventChannel has no buffering).
           _callService.prepareAudioSessionAwaiter();
-          unawaited(acceptCall(localAlwaysRelay: state.alwaysRelay));
+          // SC-37 (I-1 §3.4): this call's invite was read before the answer
+          // (ring-time prefetch, or the socket) — the accept still waits for
+          // the passcode when the setting asks for it.
+          final ringing = state.callId;
+          unawaited(_acceptWhenUnlocked(event.callId, () {
+            if (!mounted ||
+                state.status != CallStatus.incoming ||
+                state.callId != ringing) {
+              return;
+            }
+            unawaited(acceptCall(localAlwaysRelay: state.alwaysRelay));
+          }));
         }
         break;
       case CallKitAction.decline:
@@ -1532,10 +1722,12 @@ class CallNotifier extends StateNotifier<CallState> with WidgetsBindingObserver 
   ///
   /// Order:
   ///  1. `/api/v2/calls/pending/:nonce` GET — one-shot fetch of the sealed
-  ///     envelopes (atomic server GET+DEL → a second fetch returns 410).
+  ///     envelopes (a second fetch returns 410).
   ///  2. `CallSignaling.injectEnvelope(envelope)` — the same unseal + DR
   ///     decrypt + dispatch as the socket path; the invite binds the call
   ///     (CallService.remoteEventsSettled waits for the dispatch).
+  ///     Steps 1-2 are the window's one take ([_take], I-1): when the
+  ///     ring-time prefetch already did them, the accept reuses its result.
   ///  3. Accept — only when the call bound now is the window's own call
   ///     (SC-36: its call id, from the plugin's window list). Anything else
   ///     closes the window.
@@ -1550,8 +1742,7 @@ class CallNotifier extends StateNotifier<CallState> with WidgetsBindingObserver 
     required String nonce,
     required bool localAlwaysRelay,
   }) async {
-    final ref = _ref;
-    if (ref == null) {
+    if (!_canTake) {
       // _IdleCallNotifier — unreachable on the normal path (provider not ready).
       _closeSystemWindow(nonce);
       return;
@@ -1566,35 +1757,35 @@ class CallNotifier extends StateNotifier<CallState> with WidgetsBindingObserver 
       // The window's call id — read before the fetch, while the window is
       // certainly still listed.
       final windowCallId = await _windowCallId(nonce);
-      // Step 1: fetch pending envelope list (one-shot, atomic Redis
-      // LRANGE+DEL). One call consists of consecutive signaling events
-      // (call_invite → rtc_offer ...), all accumulated under the same nonce
-      // by the server. Client processes them in order.
-      final ApiClient apiClient = ref.read(apiClientProvider);
-      final response = await apiClient.dio.get<Map<String, dynamic>>(
-        '/calls/pending/$nonce',
-      );
-      final envelopesRaw = response.data?['envelopes'];
-      final envelopes = envelopesRaw is List
-          ? envelopesRaw.whereType<String>().where((e) => e.isNotEmpty).toList()
-          : <String>[];
-      if (envelopes.isEmpty) {
-        debugPrint('[CallNotifier] accepted window: no envelopes — closed');
-        _closeSystemWindow(nonce);
-        return;
+      // Steps 1-2: the window's one take (I-1) — the fetch of the pending
+      // list (one-shot on the server) and the read of its envelopes in order
+      // (call_invite → incoming, then the rtc_offer to the bound caller's
+      // offer slot). A ring-time prefetch may have done it already, or be
+      // doing it now: this awaits the same one.
+      final take = await _take(nonce);
+      switch (take.outcome) {
+        case _TakeOutcome.failed:
+          debugPrint('[CallNotifier] accepted window: fetch failed — closed');
+          _closeSystemWindow(nonce);
+          if (_callService.status == CallServiceStatus.idle &&
+              state.status != CallStatus.idle) {
+            state = const CallState.idle();
+          }
+          return;
+        case _TakeOutcome.gone:
+          // Expired (past the 60 s pending TTL — a slow cold start, a late
+          // passcode), taken, empty or unreadable. A call running here owns
+          // the window; otherwise nothing will ever answer it — close it
+          // (iOS: the CallKit call, Android: the ACTIVE Telecom connection
+          // and its ongoing notification would stay until the user ended them).
+          if (_callService.status != CallServiceStatus.idle) return;
+          debugPrint('[CallNotifier] accepted window: invite gone — closed');
+          _closeSystemWindow(nonce);
+          if (state.status != CallStatus.idle) state = const CallState.idle();
+          return;
+        case _TakeOutcome.bound:
+          break;
       }
-
-      // Step 2: inject in order — first = call_invite → incoming, then the
-      // rtc_offer goes to the bound caller's offer slot.
-      final signaling = ref.read(callSignalingProvider);
-      if (signaling == null) {
-        _closeSystemWindow(nonce);
-        return;
-      }
-      for (final envelope in envelopes) {
-        await signaling.injectEnvelope(envelope);
-      }
-      await _callService.remoteEventsSettled();
 
       // Step 3: the call bound now must be this window's call.
       final bound = _callService.callId;
@@ -1616,25 +1807,6 @@ class CallNotifier extends StateNotifier<CallState> with WidgetsBindingObserver 
       // the invite is decrypted.
       unawaited(_labelSystemCallWindow(nonce));
       await acceptCall(localAlwaysRelay: localAlwaysRelay);
-    } on DioException catch (e) {
-      if (e.response?.statusCode == 410) {
-        // Expired (past the 60 s pending TTL — a slow cold start, a late
-        // passcode) or already taken. A call running here owns the window;
-        // otherwise nothing will ever answer it — close it (iOS: the
-        // CallKit call, Android: the ACTIVE Telecom connection and its
-        // ongoing notification would stay until the user ended them).
-        if (_callService.status != CallServiceStatus.idle) return;
-        debugPrint('[CallNotifier] accepted window: invite gone (410) — closed');
-        _closeSystemWindow(nonce);
-        return;
-      }
-      debugPrint('[CallNotifier] accepted window: fetch failed '
-          '(${e.response?.statusCode}) — closed');
-      _closeSystemWindow(nonce);
-      if (_callService.status == CallServiceStatus.idle &&
-          state.status != CallStatus.idle) {
-        state = const CallState.idle();
-      }
     } catch (e) {
       // Call metadata is never logged (§23.4.3) — the error type only.
       debugPrint('[CallNotifier] accepted window: failed (${e.runtimeType}) — closed');
@@ -1645,6 +1817,178 @@ class CallNotifier extends StateNotifier<CallState> with WidgetsBindingObserver 
       }
     } finally {
       _voipResumeNonces.remove(key);
+    }
+  }
+
+  /// I-1: whether this notifier can fetch pending invites (the real one, or a
+  /// test's own fetch) — the idle placeholder cannot.
+  bool get _canTake => _takePendingEnvelopes != null || _ref != null;
+
+  /// I-1: the signaling a pending invite is read with — null while this
+  /// isolate's sealed sender is not ready (app passcode not entered, BFU).
+  CallSignaling? _readySignaling() {
+    final given = _pendingSignaling;
+    if (given != null) return given();
+    return _ref?.read(callSignalingProvider);
+  }
+
+  /// I-1: GET /calls/pending/:id — the envelopes in send order, or null when
+  /// the server answered 410 (expired or already taken). Other failures throw.
+  Future<List<String>?> _fetchPendingEnvelopes(String windowId) async {
+    final given = _takePendingEnvelopes;
+    if (given != null) return given(windowId);
+    final ref = _ref;
+    if (ref == null) throw StateError('no pending invite source');
+    try {
+      final ApiClient apiClient = ref.read(apiClientProvider);
+      final response = await apiClient.dio.get<Map<String, dynamic>>(
+        '/calls/pending/$windowId',
+      );
+      final raw = response.data?['envelopes'];
+      return raw is List
+          ? raw.whereType<String>().where((e) => e.isNotEmpty).toList()
+          : <String>[];
+    } on DioException catch (e) {
+      if (e.response?.statusCode == 410) return null;
+      rethrow;
+    }
+  }
+
+  /// I-1: the one take of [windowId]'s pending invite — started now, or the
+  /// one already running or done (see [_windowTakes]).
+  Future<_Take> _take(String windowId) {
+    final key = windowId.toLowerCase();
+    final known = _windowTakes[key];
+    if (known != null) return known;
+    final run = _runTake(key);
+    _windowTakes[key] = run;
+    _windowTakeExpiry.remove(key)?.cancel();
+    _windowTakeExpiry[key] = Timer(_windowTakeTtl, () => _forgetTake(key));
+    unawaited(run.then((take) {
+      // A fetch that failed before an answer may never have reached the
+      // server: the next trigger (or the accept) asks again.
+      if (take.outcome == _TakeOutcome.failed &&
+          identical(_windowTakes[key], run)) {
+        _forgetTake(key);
+      }
+    }));
+    return run;
+  }
+
+  void _forgetTake(String key) {
+    _windowTakes.remove(key);
+    _windowTakeExpiry.remove(key)?.cancel();
+  }
+
+  /// I-1: fetch [key]'s pending list and read it in order, the same way as
+  /// the socket path (unseal + DR decrypt + dispatch). Never throws.
+  Future<_Take> _runTake(String key) async {
+    final signaling = _readySignaling();
+    if (signaling == null) return const _Take(_TakeOutcome.failed);
+    final List<String>? envelopes;
+    try {
+      envelopes = await _fetchPendingEnvelopes(key);
+    } on DioException catch (e) {
+      debugPrint('[CallNotifier] pending invite fetch failed (${e.response?.statusCode})');
+      return const _Take(_TakeOutcome.failed);
+    } catch (e) {
+      debugPrint('[CallNotifier] pending invite fetch failed (${e.runtimeType})');
+      return const _Take(_TakeOutcome.failed);
+    }
+    if (envelopes == null || envelopes.isEmpty) {
+      return const _Take(_TakeOutcome.gone);
+    }
+    try {
+      for (final envelope in envelopes) {
+        await signaling.injectEnvelope(envelope);
+      }
+      await _callService.remoteEventsSettled();
+    } catch (e) {
+      // Taken on the server, so there is nothing to fetch again.
+      debugPrint('[CallNotifier] pending invite unreadable (${e.runtimeType})');
+      return const _Take(_TakeOutcome.gone);
+    }
+    final bound = _callService.status == CallServiceStatus.incoming
+        ? _callService.callId
+        : null;
+    if (bound == null) return const _Take(_TakeOutcome.gone);
+    _takeBoundCallId = bound;
+    return _Take(_TakeOutcome.bound, bound);
+  }
+
+  /// I-1 (design 2026-12-13-i1-ringing-caller-name §3.1): a system call
+  /// window that rings unread gets its invite fetched and read now, before
+  /// the user answers — the call goes `incoming` and the existing naming
+  /// (_bindSystemWindowsOf → _labelSystemCallWindow) names the window while
+  /// it rings; the accept then answers the call already read. Only when:
+  /// the window is listed, ringing (not accepted) and not one the app closed;
+  /// nothing else rings or runs here (a second invite read now would be
+  /// answered busy); this isolate's sealed sender is ready; the socket is
+  /// connected (the call's later signals come over it once the server's list
+  /// is taken). One prefetch at a time.
+  Future<void> _maybePrefetch(String windowId) async {
+    final ckm = _callKitManager;
+    if (ckm == null || !_canTake) return;
+    final key = windowId.toLowerCase();
+    if (!_voipNoncePattern.hasMatch(key)) return;
+    if (_prefetching ||
+        _windowTakes.containsKey(key) ||
+        _voipResumeNonces.contains(key) ||
+        !_prefetchAllowedNow(windowId)) {
+      return;
+    }
+    _prefetching = true;
+    try {
+      List<SystemCallWindow> windows;
+      try {
+        windows = await ckm.systemCallWindows();
+      } catch (e) {
+        debugPrint('[CallNotifier] system call windows unreadable (${e.runtimeType})');
+        return;
+      }
+      SystemCallWindow? window;
+      for (final w in windows) {
+        if (w.windowId.toLowerCase() == key) window = w;
+      }
+      if (window == null || window.accepted) return;
+      if (_windowTakes.containsKey(key) ||
+          _voipResumeNonces.contains(key) ||
+          !_prefetchAllowedNow(windowId)) {
+        return;
+      }
+      debugPrint('[CallNotifier] ringing window: invite read before the answer');
+      await _take(windowId);
+    } finally {
+      _prefetching = false;
+    }
+  }
+
+  bool _prefetchAllowedNow(String windowId) =>
+      mounted &&
+      !_isAppClosed(windowId) &&
+      !_strayCallKitIds.contains(windowId) &&
+      _callService.status == CallServiceStatus.idle &&
+      state.status == CallStatus.idle &&
+      (_socketConnected?.call() ?? false) &&
+      _readySignaling() != null;
+
+  /// I-1: look for a window that rings unread and prefetch it (socket up,
+  /// notifier built, app resumed). Not beside an accepted window — that one
+  /// is the accept path's (cold recovery). The first that qualifies only.
+  Future<void> _prefetchRingingWindows() async {
+    final ckm = _callKitManager;
+    if (ckm == null || !_canTake || state.status != CallStatus.idle) return;
+    List<SystemCallWindow> windows;
+    try {
+      windows = await ckm.systemCallWindows();
+    } catch (e) {
+      debugPrint('[CallNotifier] system call windows unreadable (${e.runtimeType})');
+      return;
+    }
+    if (windows.any((w) => w.accepted)) return;
+    for (final w in windows) {
+      if (!mounted || state.status != CallStatus.idle) return;
+      await _maybePrefetch(w.windowId);
     }
   }
 
@@ -1661,22 +2005,45 @@ class CallNotifier extends StateNotifier<CallState> with WidgetsBindingObserver 
     required String nonce,
     required String reason,
   }) async {
-    final ref = _ref;
-    if (ref == null) {
+    if (!_canTake) {
       _closeSystemWindow(nonce);
       return;
     }
+    // I-1: marked closed before anything else, so a ring-time prefetch does
+    // not start on this window now (it checks before its take, which starts
+    // in the same turn); the window is closed at the end in every case.
+    _markAppClosed(nonce);
+    // I-1: the window's invite was (or is being) read by its take — the
+    // ring-time prefetch or an accept. When that bound this window's call, it
+    // is declined as the call it is (CallService.declineCall: the timeout
+    // answers a vouched caller only, D-3); a take that came to nothing only
+    // closes the window. A take that failed before an answer was forgotten:
+    // the fetch below asks again.
+    final taking = _windowTakes[nonce.toLowerCase()];
+    if (taking != null) {
+      final windowCallId = await _windowCallId(nonce);
+      final take = await taking;
+      if (!mounted) return;
+      final bound = _callService.callId;
+      if (take.outcome == _TakeOutcome.bound &&
+          _callService.status == CallServiceStatus.incoming &&
+          bound != null &&
+          windowCallId == bound.toLowerCase()) {
+        if (bound.toLowerCase() != nonce.toLowerCase()) {
+          _aliasMap.register(nonce, bound);
+        }
+        await _callService.declineCall(reason: reason);
+        return;
+      }
+      if (take.outcome != _TakeOutcome.failed) {
+        _closeSystemWindow(nonce);
+        return;
+      }
+    }
     try {
-      final ApiClient apiClient = ref.read(apiClientProvider);
-      final response = await apiClient.dio.get<Map<String, dynamic>>(
-        '/calls/pending/$nonce',
-      );
-      final envelopesRaw = response.data?['envelopes'];
-      final envelopes = envelopesRaw is List
-          ? envelopesRaw.whereType<String>().where((e) => e.isNotEmpty).toList()
-          : <String>[];
-      final signaling = ref.read(callSignalingProvider);
-      if (envelopes.isEmpty || signaling == null) {
+      final envelopes = await _fetchPendingEnvelopes(nonce.toLowerCase());
+      final signaling = _readySignaling();
+      if (envelopes == null || envelopes.isEmpty || signaling == null) {
         _closeSystemWindow(nonce);
         return;
       }
@@ -1862,6 +2229,12 @@ class CallNotifier extends StateNotifier<CallState> with WidgetsBindingObserver 
     }
     _appClosedExpiry.clear();
     _inAppIncomingTimer?.cancel();
+    _socketSub?.cancel();
+    for (final t in _windowTakeExpiry.values) {
+      t.cancel();
+    }
+    _windowTakeExpiry.clear();
+    _windowTakes.clear();
     if (_ref != null) {
       WidgetsBinding.instance.removeObserver(this);
     }

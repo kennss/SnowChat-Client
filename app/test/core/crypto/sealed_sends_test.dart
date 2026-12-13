@@ -15,7 +15,10 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-11-22
-/// @lastUpdated 2026-12-09 (Sealed Sender v3: the sender fakes give the sealing identity and certificateFor). Earlier 2026-12-08 (a community join request travels as a silent control and surfaces as _isRosterJoinRequest; the fake session manager has ensureFreshSession). Earlier 2026-12-01 (SC-39: a message's link preview is read back without `pad` and only when it passes the
+/// @lastUpdated 2026-12-11 (QA-13: every sealed send names the recipient key it was sealed to; a
+///              RECIPIENT_KEY_CHANGED looks the peer up again and sends once more — a message, a payload, a
+///              control — the second refusal goes to the caller, a group invite is false and not resent).
+///              Earlier 2026-12-09 (Sealed Sender v3: the sender fakes give the sealing identity and certificateFor). Earlier 2026-12-08 (a community join request travels as a silent control and surfaces as _isRosterJoinRequest; the fake session manager has ensureFreshSession). Earlier 2026-12-01 (SC-39: a message's link preview is read back without `pad` and only when it passes the
 ///              receiver's rules — otherwise the body stays and only the preview goes; a peer's own metadata key of
 ///              that name never survives). Earlier 2026-12-01 (privacy switches on — SC-44 §3.1 gates receipts). Earlier 2026-11-29 (A-15: no wire clientMessageId — the socket gets the envelope only, so the
 ///              wire-id cases are gone; the delivery receipt is a silent control read back as
@@ -100,15 +103,23 @@ class _SenderSessions extends Fake implements SignalSessionManager {
 }
 
 class _Sealed {
-  _Sealed(this.recipientId, this.sealedContent, this.control);
+  _Sealed(this.recipientId, this.sealedContent, this.control, this.recipientKey);
   final String recipientId;
   final String sealedContent;
   final bool control;
+  final Uint8List recipientKey;
 }
+
+const _keyChanged = {
+  'error': {'code': 'RECIPIENT_KEY_CHANGED', 'message': 'The recipient has new keys'},
+};
 
 class _Socket extends Fake implements SocketManager {
   final sent = <_Sealed>[];
   bool connected = true;
+
+  /// The server's next answers (then: stored).
+  final answers = <Map<String, dynamic>>[];
 
   @override
   bool get isConnected => connected;
@@ -120,12 +131,13 @@ class _Socket extends Fake implements SocketManager {
   void sendSealedMessage({
     required String recipientId,
     required String sealedContent,
+    required Uint8List recipientIdentityKey,
     int? expiresIn,
     bool control = false,
     Function(dynamic)? onAck,
   }) {
-    sent.add(_Sealed(recipientId, sealedContent, control));
-    onAck?.call({'messageId': 'srv-${sent.length}'});
+    sent.add(_Sealed(recipientId, sealedContent, control, recipientIdentityKey));
+    onAck?.call(answers.isNotEmpty ? answers.removeAt(0) : {'messageId': 'srv-${sent.length}'});
   }
 }
 
@@ -557,6 +569,85 @@ void main() {
         },
       });
       expect(metadata, {'fileName': 'a.txt'});
+    });
+  });
+
+  group('QA-13: the recipient key', () {
+    test('every sealed send names the key it was sealed to', () async {
+      await aliceHandler.sendSealedReadReceipt(recipientId: bob.snowId, readIds: ['r1']);
+      await aliceHandler.sendSealedMessage(
+          conversationId: bob.snowId, recipientId: bob.snowId, text: 'hi', clientMessageId: 'm1');
+      await aliceHandler.sendSealedPayload(
+          recipientId: bob.snowId, payload: {'type': 'contact_removed', 'v': 1}, control: true);
+      await aliceHandler.sendSealedGroupInvite(
+          recipientId: bob.snowId, invite: Uint8List.fromList([1]));
+      expect(socket.sent, hasLength(4));
+      for (final out in socket.sent) {
+        expect(out.recipientKey, bob.signal.identityPublicKey);
+      }
+    });
+
+    test('a message refused for new keys: looked up again, sent once more', () async {
+      socket.answers.add(_keyChanged);
+      final acks = <dynamic>[];
+      await aliceHandler.sendSealedMessage(
+        conversationId: bob.snowId,
+        recipientId: bob.snowId,
+        text: 'hi',
+        clientMessageId: 'm1',
+        onAck: acks.add,
+      );
+      await pumpEventQueue();
+      expect(aliceSessions.refreshed, [bob.snowId]);
+      expect(socket.sent, hasLength(2), reason: 'encrypted and sealed again');
+      expect(aliceSessions.encrypted, hasLength(2));
+      expect(acks, hasLength(1));
+      expect(acks.single['messageId'], 'srv-2', reason: 'the caller sees the second send only');
+    });
+
+    test('refused twice: the caller gets the refusal, no third send', () async {
+      socket.answers.addAll([_keyChanged, _keyChanged]);
+      final acks = <dynamic>[];
+      await aliceHandler.sendSealedMessage(
+        conversationId: bob.snowId,
+        recipientId: bob.snowId,
+        text: 'hi',
+        clientMessageId: 'm1',
+        onAck: acks.add,
+      );
+      await pumpEventQueue();
+      expect(socket.sent, hasLength(2));
+      expect(acks.single['error']['code'], 'RECIPIENT_KEY_CHANGED');
+    });
+
+    test('a sealed payload and a control are sent once more too', () async {
+      socket.answers.add(_keyChanged);
+      final acks = <dynamic>[];
+      await aliceHandler.sendSealedPayload(
+          recipientId: bob.snowId,
+          payload: {'type': 'contact_removed', 'v': 1},
+          control: true,
+          onAck: acks.add);
+      await pumpEventQueue();
+      expect(socket.sent, hasLength(2));
+      expect(acks.single['messageId'], 'srv-2');
+
+      socket.answers.add(_keyChanged);
+      await aliceHandler.sendSealedReadReceipt(recipientId: bob.snowId, readIds: ['r1']);
+      await pumpEventQueue();
+      expect(socket.sent, hasLength(4));
+      expect(socket.sent.last.control, isTrue);
+    });
+
+    test('a group invite refused for new keys is false and not resent', () async {
+      socket.answers.add(_keyChanged);
+      expect(
+        await aliceHandler.sendSealedGroupInvite(
+            recipientId: bob.snowId, invite: Uint8List.fromList([1])),
+        isFalse,
+      );
+      await pumpEventQueue();
+      expect(socket.sent, hasLength(1), reason: 'its outbox sends it again after a lookup');
     });
   });
 }

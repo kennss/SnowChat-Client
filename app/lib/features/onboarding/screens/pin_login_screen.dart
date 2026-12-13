@@ -11,7 +11,11 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-03-30
-/// @lastUpdated 2026-12-08 (text fields ask the keyboard not to learn what is typed — enableIMEPersonalizedLearning: false, W-16). Earlier 2026-12-01 (SC-37: no PinLoginScreen route — the view is AppLockGate's only; a
+/// @lastUpdated 2026-12-13 (the lock screen no longer jumps when it opens: nothing but the background is drawn until the
+///              first read of the passcode kind and the name is done — the keypad and the name arrived a moment later
+///              and moved everything; the column takes the full width — it shrank to its widest child, so without
+///              the keypad the content sat at the left edge and slid to the centre). Earlier 2026-12-08 (text fields ask
+///              the keyboard not to learn what is typed — enableIMEPersonalizedLearning: false, W-16). Earlier 2026-12-01 (SC-37: no PinLoginScreen route — the view is AppLockGate's only; a
 ///              passcode store that cannot be read is said so, and read again on every resume;
 ///              biometrics are not tried by themselves while the app is over the keyguard for a call
 ///              (the system prompt would cover the call screen) — a button offers them).
@@ -27,7 +31,8 @@
 ///
 /// @functions
 ///  - PasscodeLockView: the lock UI (onUnlocked / onForgot)
-///  - _PasscodeLockViewState._load(): read the kind, the wait and the biometric choice (again on resume)
+///  - _PasscodeLockViewState._load(): read the kind, the wait, the biometric choice and the name (again on resume);
+///    the screen shows only its background until the first read is done
 ///  - _PasscodeLockViewState._submit(): check the entry once
 ///  - _PasscodeLockViewState._tryBiometric(): biometric unlock when enabled
 library;
@@ -75,6 +80,14 @@ class _PasscodeLockViewState extends ConsumerState<PasscodeLockView>
 
   /// Biometrics were offered by themselves once already.
   bool _biometricAutoTried = false;
+
+  /// The first [_load] is done (read or found unreadable). Until then only
+  /// the background is drawn: the keypad and the name would otherwise come in
+  /// a moment after the rest and move it.
+  bool _loaded = false;
+
+  /// The user's display name above the prompt; null or empty shows none.
+  String? _name;
   String _entry = '';
   final _textController = TextEditingController();
   bool _checking = false;
@@ -117,11 +130,25 @@ class _PasscodeLockViewState extends ConsumerState<PasscodeLockView>
       biometric = await ref.read(secureStorageProvider).getBiometricLock();
     } catch (e) {
       debugPrint('[Lock] passcode store unreadable: ${e.runtimeType}');
-      if (mounted) setState(() => _unreadable = true);
+      if (mounted) {
+        setState(() {
+          _unreadable = true;
+          _loaded = true;
+        });
+      }
       return;
+    }
+    String? name;
+    try {
+      name = await ref.read(secureStorageProvider).getDisplayName();
+    } catch (_) {
+      // The name is decoration: the lock works without it.
+      name = null;
     }
     if (!mounted) return;
     setState(() {
+      _loaded = true;
+      _name = name;
       _unreadable = false;
       _kind = kind ?? PasscodeKind.numeric;
       _biometricEnabled = biometric;
@@ -237,6 +264,9 @@ class _PasscodeLockViewState extends ConsumerState<PasscodeLockView>
   @override
   Widget build(BuildContext context) {
     final kind = _kind;
+    if (!_loaded) {
+      return const Scaffold(backgroundColor: SnowColors.background);
+    }
     return Scaffold(
       backgroundColor: SnowColors.background,
       body: SafeArea(
@@ -246,7 +276,13 @@ class _PasscodeLockViewState extends ConsumerState<PasscodeLockView>
         child: LayoutBuilder(
           builder: (context, constraints) => SingleChildScrollView(
             child: ConstrainedBox(
-              constraints: BoxConstraints(minHeight: constraints.maxHeight),
+              // Full width: the scroll view gives its child a loose width,
+              // and a column only as wide as its widest child sits at the
+              // left edge.
+              constraints: BoxConstraints(
+                minWidth: constraints.maxWidth,
+                minHeight: constraints.maxHeight,
+              ),
               child: IntrinsicHeight(
                 child: Column(
                   children: [
@@ -344,24 +380,21 @@ class _PasscodeLockViewState extends ConsumerState<PasscodeLockView>
         child: const Icon(Icons.lock_rounded, size: 28, color: SnowColors.primary),
       );
 
-  Widget _displayName() => FutureBuilder<String?>(
-        future: ref.read(secureStorageProvider).getDisplayName(),
-        builder: (context, snap) {
-          final name = snap.data;
-          if (name == null || name.isEmpty) return const SizedBox.shrink();
-          return Padding(
-            padding: const EdgeInsets.only(bottom: 8),
-            child: Text(
-              name,
-              style: const TextStyle(
-                color: SnowColors.primary,
-                fontSize: 18,
-                fontWeight: FontWeight.w600,
-              ),
-            ),
-          );
-        },
-      );
+  Widget _displayName() {
+    final name = _name;
+    if (name == null || name.isEmpty) return const SizedBox.shrink();
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 8),
+      child: Text(
+        name,
+        style: const TextStyle(
+          color: SnowColors.primary,
+          fontSize: 18,
+          fontWeight: FontWeight.w600,
+        ),
+      ),
+    );
+  }
 
   /// Six fixed dots for a six-digit code; for a custom numeric code one dot
   /// per digit typed (the stored length is never shown).

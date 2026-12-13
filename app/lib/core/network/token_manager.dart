@@ -27,7 +27,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-05-03
-/// @lastUpdated 2026-12-09 (R-08: a login refused after close() is logged out on the server with its own access token —
+/// @lastUpdated 2026-12-11 (QA-5: RefreshDeviceReplaced — a refresh refused with 403 DEVICE_REPLACED clears the snapshot at once and emits deviceReplaced, never expiredHard). Earlier 2026-12-09 (R-08: a login refused after close() is logged out on the server with its own access token —
 ///              endRefusedSession). Earlier 2026-12-09 (hardExpired: an expiredHard emitted during start-up, before the app listened, was lost —
 ///              the app had no tokens and never logged in again). Earlier 2026-12-06 (SC-61: close() — terminal for this instance: no refresh, no login, no
 ///              hydrate, no expiredHard, and a refresh already in flight is dropped when it lands; the
@@ -237,6 +237,11 @@ enum TokenEventType {
   /// 3x refresh exhausted — caller MUST re-authenticate. Snapshot cleared.
   expiredHard,
 
+  /// QA-5: the server refused the refresh because a login on another device
+  /// took the account (403 DEVICE_REPLACED). Snapshot cleared, no retry and no
+  /// expiredHard — nothing logs in again by itself; the app tells the user.
+  deviceReplaced,
+
   /// clear() invoked (explicit logout).
   logout,
 }
@@ -264,6 +269,9 @@ class TokenEvent {
       TokenEvent._(TokenEventType.expiredHard, reason: reason);
 
   factory TokenEvent.logout() => const TokenEvent._(TokenEventType.logout);
+
+  factory TokenEvent.deviceReplaced() =>
+      const TokenEvent._(TokenEventType.deviceReplaced, reason: 'device replaced');
 
   @override
   String toString() =>
@@ -310,6 +318,18 @@ class RefreshUpgradeRequired implements Exception {
   const RefreshUpgradeRequired(this.minBuild);
   @override
   String toString() => 'RefreshUpgradeRequired(minBuild=$minBuild)';
+}
+
+/// QA-5: the server refused the refresh with 403 DEVICE_REPLACED — the
+/// account logged in on another device, which signed this one out. Not a
+/// token problem to retry: [TokenManager] clears the snapshot at once, emits
+/// [TokenEventType.deviceReplaced] (never expiredHard, so no automatic login
+/// runs — it would take the account back from the other device, or warn it of
+/// an "attempt") and rethrows.
+class RefreshDeviceReplaced implements Exception {
+  const RefreshDeviceReplaced();
+  @override
+  String toString() => 'RefreshDeviceReplaced';
 }
 
 /// Network-side or transient server failure during a refresh attempt. The
@@ -518,6 +538,12 @@ class TokenManager {
           // The build is too old: retrying cannot help and the tokens are
           // still good for the updated app.
           if (e is RefreshUpgradeRequired) {
+            Error.throwWithStackTrace(e, st);
+          }
+          // QA-5: another device took the account — no retry, no expiredHard.
+          if (e is RefreshDeviceReplaced) {
+            if (!_disposed) _events.add(TokenEvent.deviceReplaced());
+            await _clearInternal(emitLogout: false);
             Error.throwWithStackTrace(e, st);
           }
           final isTransient = e is RefreshTransientFailure;

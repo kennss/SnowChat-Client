@@ -12,7 +12,8 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-12-01
-/// @lastUpdated 2026-12-06 (an unbound call_end that waited in the 1:1 queue carries its server time
+/// @lastUpdated 2026-12-11 (R-03, F-27: an invite the organisation policy refused closes the windows of its call,
+///              silently). Earlier 2026-12-06 (an unbound call_end that waited in the 1:1 queue carries its server time
 ///              to UnboundCallEnd.queuedAt — the time the missed-call row shows; §3.5-1)
 ///
 /// @functions
@@ -373,6 +374,33 @@ void main() {
   });
 
   group('unbound call_end — narrowed Fix B (SC-36)', () {
+    test('R-03 (F-27): an invite the organisation policy refused closes the windows of its call — no missed '
+        'call, nothing sent, no state', () {
+      fakeAsync((async) {
+        final s = service();
+        windows.addAll(const [
+          SystemCallWindow(windowId: _window, callId: _callId, accepted: false),
+          SystemCallWindow(
+              windowId: '11111111-2222-4333-8444-555555555555',
+              callId: _otherCall,
+              accepted: false),
+        ]);
+        signaling.push(CallSignalingEvent(
+          type: 'call_invite',
+          senderSnowchatId: _friend,
+          data: const {'callId': _callId},
+          timestamp: DateTime.now().toIso8601String(),
+          orgRefused: true,
+        ));
+        async.flushMicrotasks();
+        expect(unbound.single.windowIds, [_window]);
+        expect(unbound.single.missedCall, isFalse, reason: 'even for a vouched caller');
+        expect(events, isEmpty);
+        expect(s.status, CallServiceStatus.idle);
+        expect(signaling.sent, isEmpty);
+      });
+    });
+
     test('an unknown account, any call id: no window touched, buffer and state kept', () {
       fakeAsync((async) {
         final s = service();

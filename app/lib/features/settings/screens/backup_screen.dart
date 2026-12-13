@@ -1,23 +1,32 @@
 /// @file        backup_screen.dart
-/// @description Recovery-phrase view screen (settings) — view recovery phrase after biometric auth, tap-to-reveal.
+/// @description Recovery-phrase view screen (settings) — the app passcode is asked first
+///              (PasscodeStore.check: the same store and wait policy as the lock screen), then
+///              tap-to-reveal. Leaving the app locks the screen again and drops the words.
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-03-29
-/// @lastUpdated 2026-12-08 (copies go through SecureClipboard — marked sensitive, a recovery phrase cleared after 2 minutes, W-18). Earlier 2026-05-11 (Removed per-screen ScreenProtector wiring — now
+/// @lastUpdated 2026-12-11 (QA-22: the gate checks the app passcode — it let anyone through before;
+///              no biometrics for this screen; going to the background forgets the words and locks
+///              again). Earlier 2026-12-08 (copies go through SecureClipboard — marked sensitive, a recovery phrase cleared after 2 minutes, W-18). Earlier 2026-05-11 (Removed per-screen ScreenProtector wiring — now
 ///              applied app-wide in main.dart. Earlier 2026-04-26 header +
 ///              inline English translation.)
 ///
 /// @functions
 ///  - BackupScreen: ConsumerStatefulWidget that shows the recovery phrase from settings
+///  - _BackupScreenState._checkPasscode(): verify the app passcode, then read the phrase
+///  - _BackupScreenState._lock(): forget the words and ask for the passcode again
+library;
 
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import '../../../app/providers.dart';
 import '../../../core/privacy/secure_clipboard.dart';
+import '../../../core/security/passcode.dart';
 import '../../../shared/constants/colors.dart';
 import '../../../shared/constants/sizes.dart';
 import '../../../features/onboarding/widgets/phrase_grid.dart';
+import '../../../features/onboarding/widgets/passcode_input.dart';
 
 class BackupScreen extends ConsumerStatefulWidget {
   const BackupScreen({super.key});
@@ -26,20 +35,98 @@ class BackupScreen extends ConsumerStatefulWidget {
   ConsumerState<BackupScreen> createState() => _BackupScreenState();
 }
 
-class _BackupScreenState extends ConsumerState<BackupScreen> {
+class _BackupScreenState extends ConsumerState<BackupScreen>
+    with WidgetsBindingObserver {
   bool _revealed = false;
   bool _authenticated = false;
   List<String>? _mnemonic;
   bool _isLoadingMnemonic = false;
 
+  /// The passcode entry. Only the app passcode opens this screen: the phrase
+  /// is the whole account, and a biometric match only shows that the owner's
+  /// finger or face was near the phone (asleep, forced) — the same rule as
+  /// Change Passcode, which asks for the current passcode only.
+  final _passcode = TextEditingController();
+  PasscodeKind _kind = PasscodeKind.numeric;
+  bool _checking = false;
+  String? _error;
+
   // Screen capture protection (audit P1 A-7) is applied app-wide in main.dart
   // — no per-screen wiring needed here.
 
-  void _authenticate() {
-    // In production, use local_auth for biometric verification
-    setState(() => _authenticated = true);
-    _loadMnemonic();
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    ref.read(passcodeStoreProvider).kind().then((kind) {
+      if (mounted && kind != null) setState(() => _kind = kind);
+    });
   }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _passcode.dispose();
+    _mnemonic = null;
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    // Leaving the app (switcher, home, screen off) locks this screen again:
+    // the words are not kept while someone else may pick the phone up.
+    if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.hidden) {
+      _lock();
+    }
+  }
+
+  /// Forget the words and ask for the passcode again.
+  void _lock() {
+    if (!mounted || !_authenticated) return;
+    setState(() {
+      _authenticated = false;
+      _revealed = false;
+      _mnemonic = null;
+      _isLoadingMnemonic = false;
+    });
+  }
+
+  /// Check the passcode with the lock screen's store: a wrong entry counts
+  /// toward the same waits, and nothing is checked while a wait runs.
+  Future<void> _checkPasscode() async {
+    if (_passcode.text.isEmpty || _checking) return;
+    setState(() => _checking = true);
+    final result = await ref.read(passcodeStoreProvider).check(_passcode.text);
+    if (!mounted) return;
+    _passcode.clear();
+    switch (result) {
+      case PasscodeAccepted():
+        setState(() {
+          _checking = false;
+          _error = null;
+          _authenticated = true;
+        });
+        await _loadMnemonic();
+      case PasscodeRejected(:final wait, :final attemptsLeft):
+        setState(() {
+          _checking = false;
+          _error = wait > Duration.zero
+              ? 'Too many attempts. Try again in ${_waitText(wait)}.'
+              : 'Wrong passcode. $attemptsLeft '
+                  '${attemptsLeft == 1 ? 'attempt' : 'attempts'} left.';
+        });
+      case PasscodeLockedOut(:final wait):
+        setState(() {
+          _checking = false;
+          _error = 'Too many attempts. Try again in ${_waitText(wait)}.';
+        });
+    }
+  }
+
+  static String _waitText(Duration wait) => wait.inSeconds >= 60
+      ? '${(wait.inSeconds / 60).ceil()} min'
+      : '${wait.inSeconds} s';
 
   Future<void> _loadMnemonic() async {
     setState(() => _isLoadingMnemonic = true);
@@ -120,7 +207,7 @@ class _BackupScreenState extends ConsumerState<BackupScreen> {
                       ),
                       const SizedBox(height: SnowSizes.md),
                       const Text(
-                        'Authenticate to view your recovery phrase',
+                        'Enter your passcode to view your recovery phrase',
                         style: TextStyle(
                           color: SnowColors.textSecondary,
                           fontSize: 14,
@@ -128,10 +215,44 @@ class _BackupScreenState extends ConsumerState<BackupScreen> {
                         textAlign: TextAlign.center,
                       ),
                       const SizedBox(height: SnowSizes.lg),
+                      TextField(
+                        key: const ValueKey('backup-passcode'),
+                        enableIMEPersonalizedLearning: false,
+                        controller: _passcode,
+                        autofocus: true,
+                        onChanged: (_) => setState(() {}),
+                        onSubmitted: (_) => _checkPasscode(),
+                        obscureText: true,
+                        autocorrect: false,
+                        enableSuggestions: false,
+                        maxLength: _kind.maxLength,
+                        keyboardType: passcodeKeyboard(_kind),
+                        inputFormatters: passcodeFormatters(_kind),
+                        style: const TextStyle(
+                          color: SnowColors.textPrimary,
+                          fontSize: 18,
+                        ),
+                        decoration: InputDecoration(
+                          hintText: 'Passcode',
+                          hintStyle:
+                              const TextStyle(color: SnowColors.textTertiary),
+                          errorText: _error,
+                          errorMaxLines: 2,
+                          filled: true,
+                          fillColor: SnowColors.surfaceVariant,
+                          border: OutlineInputBorder(
+                            borderRadius: BorderRadius.circular(12),
+                            borderSide: BorderSide.none,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(height: SnowSizes.md),
                       ElevatedButton.icon(
-                        onPressed: _authenticate,
-                        icon: const Icon(Icons.fingerprint_rounded),
-                        label: const Text('Authenticate'),
+                        onPressed: _checking || _passcode.text.isEmpty
+                            ? null
+                            : _checkPasscode,
+                        icon: const Icon(Icons.lock_open_rounded),
+                        label: const Text('Show recovery phrase'),
                         style: ElevatedButton.styleFrom(
                           minimumSize: const Size(200, 48),
                         ),

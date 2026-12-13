@@ -17,7 +17,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-11-22
-/// @lastUpdated 2026-11-22 (the answer to a contact_added; a contact_removed before the restore).
+/// @lastUpdated 2026-12-11 (QA-31: noteAccountNotFound). Earlier 2026-11-22 (the answer to a contact_added; a contact_removed before the restore).
 ///              Earlier 2026-11-22 (the "Account unavailable" count)
 ///
 /// @functions
@@ -294,6 +294,19 @@ void main() {
     expect((await store.entry(_alice))!.isUnavailable, isTrue);
     expect(await store.onContactAdded(_alice), ContactNoticeEffect.none);
     expect((await store.entry(_alice))!.isUnavailable, isFalse);
+  });
+
+  test('QA-31: the directory says the account does not exist — unavailable at once; '
+      'a send the server takes clears it', () async {
+    await store.request(_alice);
+    await store.noteAccountNotFound(_alice);
+    expect((await store.entry(_alice))!.isUnavailable, isTrue);
+    await store.noteAccountNotFound(_alice);
+    expect((await store.entry(_alice))!.notFoundCount, ContactStore.unavailableAfterFailures);
+    await store.noteRecipientReached(_alice);
+    expect((await store.entry(_alice))!.isUnavailable, isFalse);
+    await store.noteAccountNotFound(_bob);
+    expect(await store.entry(_bob), isNull, reason: 'no row is made');
   });
 
   test('an account outside the list is not marked (no row is made)', () async {

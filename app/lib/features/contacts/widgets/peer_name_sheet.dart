@@ -7,7 +7,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-12-07
-/// @lastUpdated 2026-12-08 (text fields ask the keyboard not to learn what is typed — enableIMEPersonalizedLearning: false, W-16). Earlier 2026-12-07 (the safety number line shows the three trust states — design
+/// @lastUpdated 2026-12-11 (the Save button has a finite minimum size — the theme's infinite one next to a Spacer left it untappable). Earlier 2026-12-08 (text fields ask the keyboard not to learn what is typed — enableIMEPersonalizedLearning: false, W-16). Earlier 2026-12-07 (the safety number line shows the three trust states — design
 ///              2026-12-07-peer-trust-shield)
 ///
 /// @functions
@@ -216,6 +216,12 @@ class _PeerNameSheetState extends ConsumerState<_PeerNameSheet> {
                     const Spacer(),
                     ElevatedButton(
                       key: const ValueKey('peer-alias-save'),
+                      // The app theme gives ElevatedButton an infinite minimum
+                      // width (full-width buttons); next to a Spacer in a Row
+                      // that cannot be laid out, and in a release build the
+                      // button took no taps — Save did nothing (found
+                      // 2026-12-11; Done on the keyboard still saved).
+                      style: ElevatedButton.styleFrom(minimumSize: const Size(96, 44)),
                       onPressed:
                           _saving ? null : () => _save(_controller.text),
                       child: _saving

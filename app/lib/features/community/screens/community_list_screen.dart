@@ -7,7 +7,9 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-12-08
-/// @lastUpdated 2026-12-09 (no "Discover communities" on an organisation build — its server lists none, stage 3-2).
+/// @lastUpdated 2026-12-10 (a community with join requests waiting for this admin says how many, on its row and in its
+///              unfolded roster — the row opens the info screen where they are answered). Earlier 2026-12-09 (no "Discover
+///              communities" on an organisation build — its server lists none, stage 3-2).
 ///              Earlier 2026-12-09 ("Discover communities" — public listings, design 2026-12-08 §3.10). Earlier 2026-12-09 (a community a member started over says so — design 2026-12-08 §6.6). Earlier 2026-12-08 (the "+" also joins a community with a request link, scanned or pasted)
 ///
 /// @functions
@@ -188,9 +190,11 @@ class _CommunityTile extends ConsumerWidget {
         ? null
         : gv2OpenValidTitle(row.masterKey, gv2Unhex(row.groupId), row.validTitlePayload!);
     final name = (row.title == null || row.title!.isEmpty) ? 'Unnamed Community' : row.title!;
+    final waiting = _waitingRequests(ref, row.groupId);
     final subtitle = switch (row.membership) {
       Gv2Membership.creating => 'Being created…',
       Gv2Membership.awaitingConfirm => 'Waiting for a member to confirm this device',
+      _ when waiting > 0 => _requestsText(waiting),
       _ => title == null ? null : gv2CategoryName(title.category),
     };
     return Column(
@@ -211,7 +215,13 @@ class _CommunityTile extends ConsumerWidget {
           ),
           subtitle: subtitle == null
               ? null
-              : Text(subtitle, style: const TextStyle(color: SnowColors.textTertiary, fontSize: 12)),
+              : Text(
+                  subtitle,
+                  style: TextStyle(
+                    color: waiting > 0 ? SnowColors.primary : SnowColors.textTertiary,
+                    fontSize: 12,
+                  ),
+                ),
           trailing: Icon(
             expanded ? Icons.expand_less_rounded : Icons.expand_more_rounded,
             color: SnowColors.textTertiary,
@@ -260,6 +270,13 @@ class _CommunityRoster extends ConsumerWidget {
             Padding(
               padding: const EdgeInsets.fromLTRB(SnowSizes.md, 0, SnowSizes.md, SnowSizes.sm),
               child: Text(description, style: const TextStyle(color: SnowColors.textSecondary, fontSize: 13)),
+            ),
+          if (_waitingRequests(ref, groupId) case final waiting when waiting > 0)
+            ListTile(
+              dense: true,
+              leading: const Icon(Icons.person_add_alt_1_rounded, color: SnowColors.primary),
+              title: Text(_requestsText(waiting), style: const TextStyle(color: SnowColors.primary)),
+              onTap: () => context.push('/group-info/$groupId'),
             ),
           ListTile(
             dense: true,
@@ -310,6 +327,14 @@ class _CommunityRoster extends ConsumerWidget {
     );
   }
 }
+
+/// How many join requests of [groupId] wait for an admin of this device.
+int _waitingRequests(WidgetRef ref, String groupId) =>
+    (ref.watch(gv2WaitingRequestsProvider).valueOrNull ?? const [])
+        .where((r) => r.groupId == groupId)
+        .length;
+
+String _requestsText(int n) => n == 1 ? '1 join request' : '$n join requests';
 
 /// A text field for a pasted community link; owns its controller (disposed with the dialog, after its exit).
 class _PasteLinkDialog extends StatefulWidget {

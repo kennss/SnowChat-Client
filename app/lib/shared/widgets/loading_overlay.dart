@@ -3,7 +3,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-03-29
-/// @lastUpdated 2026-04-26 (header English translation)
+/// @lastUpdated 2026-12-11 (a message of more than one line is centred). Earlier 2026-04-26 (header English translation)
 ///
 /// @functions
 ///  - LoadingOverlay: loading overlay StatelessWidget
@@ -49,6 +49,7 @@ class LoadingOverlay extends StatelessWidget {
                     const SizedBox(height: 16),
                     Text(
                       message!,
+                      textAlign: TextAlign.center,
                       style: const TextStyle(
                         color: SnowColors.textSecondary,
                         fontSize: 14,

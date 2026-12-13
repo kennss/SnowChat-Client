@@ -3,7 +3,10 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-03-29
-/// @lastUpdated 2026-12-10 (decrypt keepOpenedAs, openedFor, forgetOpened — Sealed Sender v3 §15.3; no directory lookup on
+/// @lastUpdated 2026-12-11 (QA-25: a bundle fetch answered 404 USER_NOT_FOUND (the account is gone) is not retried — RecipientAccountNotFound; QA-26: uploadPreKeys() returns whether the keys reached the server — an upload
+///              that stopped because this device was not ready returned as if it had, and sign-up went on
+///              with an account without keys). Earlier 2026-12-10 (R-06: a failed session-store write is retried with backoff — 1 s doubling to 60 s — until one
+///              succeeds; saveRetryBackoff for tests). Earlier same day (decrypt keepOpenedAs, openedFor, forgetOpened — Sealed Sender v3 §15.3; no directory lookup on
 ///              receive — §15.8). Earlier 2026-12-09 (attributeFailure — Sealed Sender v3 design §6.2: a failure is the sender's only when this
 ///              device's bound record of it has the certificate's identity key; no network). Earlier 2026-12-08 (ensureFreshSession() replaces refreshPeerIdentity() + ensureSession(): the identity directory is asked once for a group invite or a contact notice, not twice — P5.5). Earlier 2026-12-01 (comments translated to English; SC-43 §2.5: archiveAndResetSession returns whether it ran and records the cooldown when it
 ///              starts; recoverAfterFailedDecrypt() — a reset only for a vouched account within a device-wide 6/min budget,
@@ -20,6 +23,7 @@
 /// @functions
 ///  - SignalSessionManager: Signal session management class
 ///  - SignalSessionManager.initialize(): Restore session store and replenish prekeys
+///  - SignalSessionManager._scheduleSaveRetry(): R-06 — retry a failed session-store write with backoff
 ///  - SignalSessionManager.getDeviceId(): Get/create local device ID
 ///  - SignalSessionManager.uploadPreKeys(): Upload identity key, signed prekey, one-time prekeys to the server
 ///  - SignalSessionManager.handlePreKeysLow(): Replenish when prekeys are low
@@ -49,6 +53,7 @@ import 'package:dio/dio.dart' show DioException;
 import 'package:flutter/foundation.dart';
 import 'package:path_provider/path_provider.dart';
 
+import '../network/account_not_found.dart';
 import '../network/api_client.dart';
 import '../network/api_endpoints.dart';
 import '../storage/secure_storage.dart';
@@ -183,6 +188,47 @@ class SignalSessionManager {
     });
   }
 
+  // ---------------------------------------------------------------------------
+  // R-06 (2026-12-10): a failed session-store write is retried.
+  //
+  // A write can fail (disk full, a file-protection window, a rename race). The
+  // in-memory store is then newer than the file, and before this nothing wrote
+  // it again until the next decrypt or forget happened to schedule a save — a
+  // crash in between lost the opened journal, the retained base keys and
+  // archived sessions on disk. Now every failed write with a store key
+  // installed schedules one retry with exponential backoff (1 s doubling, at
+  // most 60 s) until a write succeeds; any successful write cancels it. A
+  // failure without a store key is an ordering error (the key comes from
+  // initialize()) and is not retried — the first save after the key is set
+  // writes the whole store anyway.
+  final Duration Function(int attempt) _saveRetryBackoff;
+  Timer? _saveRetryTimer;
+  int _saveRetryAttempt = 0;
+  bool _disposed = false;
+
+  static Duration _defaultSaveRetryBackoff(int attempt) {
+    final seconds = 1 << (attempt < 6 ? attempt : 6); // 1, 2, 4 … 64
+    return Duration(seconds: seconds > 60 ? 60 : seconds);
+  }
+
+  void _scheduleSaveRetry() {
+    if (_disposed || _saveRetryTimer != null) return;
+    final delay = _saveRetryBackoff(_saveRetryAttempt);
+    _saveRetryAttempt++;
+    _saveRetryTimer = Timer(delay, () {
+      _saveRetryTimer = null;
+      _saveSessionStore().catchError((Object e) {
+        debugPrint('[SignalSessionManager] save retry failed: $e');
+        if (_signal.hasStoreEncryptionKey) _scheduleSaveRetry();
+        return false;
+      });
+    });
+  }
+
+  /// Whether a failed session-store write is waiting for its retry (tests).
+  @visibleForTesting
+  bool get hasPendingSaveRetry => _saveRetryTimer != null;
+
   Future<void> _flushSaveSessionStore() async {
     if (_saveStoreDebouncer != null) {
       _saveStoreDebouncer!.cancel();
@@ -198,7 +244,9 @@ class SignalSessionManager {
     required IdentityManager identityManager,
     required SessionStore sessionStore,
     Future<String> Function()? sessionStorePath,
+    Duration Function(int attempt)? saveRetryBackoff,
   })  : _storePathOverride = sessionStorePath,
+        _saveRetryBackoff = saveRetryBackoff ?? _defaultSaveRetryBackoff,
         _signal = signalService,
         _apiClient = apiClient,
         _secureStorage = secureStorage,
@@ -339,7 +387,10 @@ class SignalSessionManager {
   /// paths near-simultaneously; without this, we generate 100 X25519 pairs
   /// twice (~15s wasted). In-flight uploads merge into the same Future so
   /// late callers just await the first upload's result.
-  Future<void>? _uploadPreKeysInFlight;
+  ///
+  /// True when the upload that ran put keys on the server (a merged caller
+  /// gets the running upload's answer).
+  Future<bool>? _uploadPreKeysInFlight;
 
   /// Generate identity key pair, signed pre-key, and one-time pre-keys,
   /// then upload them to the server.
@@ -348,7 +399,13 @@ class SignalSessionManager {
   /// Server endpoint: POST /api/v2/keys/prekeys
   /// Server expects: { signedPreKey: { keyId, publicKey(b64), signature(b64) },
   ///                   oneTimePreKeys: [{ keyId, publicKey(b64) }] }
-  Future<void> uploadPreKeys() async {
+  ///
+  /// Returns true when the keys reached the server, false when nothing was
+  /// sent because this device is not ready (no identity binding yet, or the
+  /// private keys could not be saved first — INV-2). Network failures throw.
+  /// Sign-up must not go on with false (QA-26): the account would have no
+  /// keys; the other callers try again on the next connect.
+  Future<bool> uploadPreKeys() async {
     // Merge concurrent calls: if an upload is already running, just await it.
     final inFlight = _uploadPreKeysInFlight;
     if (inFlight != null) {
@@ -358,13 +415,13 @@ class SignalSessionManager {
     final future = _doUploadPreKeys();
     _uploadPreKeysInFlight = future;
     try {
-      await future;
+      return await future;
     } finally {
       _uploadPreKeysInFlight = null;
     }
   }
 
-  Future<void> _doUploadPreKeys() async {
+  Future<bool> _doUploadPreKeys() async {
     final _sw = Stopwatch()..start();
 
     // P1-4 (2026-04-18): defensively ensure the session store encryption key
@@ -467,7 +524,7 @@ class SignalSessionManager {
     if (binding == null || identityPublicKey == null) {
       debugPrint('[SignalSessionManager] _doUploadPreKeys: identity binding '
           'unavailable (no deviceId / keys yet) — aborting upload');
-      return;
+      return false;
     }
 
     // P1 ordering fix (2026-05-05): persist private keys to disk BEFORE the
@@ -503,7 +560,7 @@ class SignalSessionManager {
     if (!await _saveSessionStore()) {
       debugPrint('[SignalSessionManager] _doUploadPreKeys: session store not '
           'persisted — aborting upload (will retry once identity is durable)');
-      return;
+      return false;
     }
     debugPrint('[Perf]   _saveSessionStore (pre-upload persist): '
         '${_sw.elapsedMilliseconds}ms');
@@ -538,6 +595,7 @@ class SignalSessionManager {
       debugPrint(
           '[SignalSessionManager] Uploaded signed prekey #$signedPreKeyId + '
           '$preKeyBatchSize one-time prekeys to server');
+      return true;
     } catch (e) {
       debugPrint('[SignalSessionManager] Failed to upload pre-keys: $e');
       rethrow;
@@ -988,26 +1046,40 @@ class SignalSessionManager {
         _identityRejections[recipientSnowchatId] =
             (at: DateTime.now(), error: e);
         rethrow; // never retried
-      } catch (e) {
-        final is404 = e.toString().contains('404') ||
-            e.toString().contains('DEVICE_NOT_FOUND') ||
-            e.toString().contains('No devices');
-
-        if (is404 && attempt < _ensureSessionMaxRetries) {
-          debugPrint(
-              '[SignalSessionManager] Prekey bundle not ready for '
-              '${logRef(recipientSnowchatId)}, retry ${attempt + 1}/$_ensureSessionMaxRetries '
-              'in ${_ensureSessionRetryDelays[attempt].inSeconds}s');
-          await Future.delayed(_ensureSessionRetryDelays[attempt]);
-          continue; // Retry
+      } on DioException catch (e) {
+        // QA-25: the account does not exist (deleted or suspended) — no key
+        // upload is coming, so nothing to wait for.
+        if (isAccountNotFoundResponse(e)) {
+          debugPrint('[SignalSessionManager] no such account: '
+              '${logRef(recipientSnowchatId)}');
+          throw const RecipientAccountNotFound();
         }
-
-        debugPrint(
-            '[SignalSessionManager] Failed to ensure session with '
-            '${logRef(recipientSnowchatId)} after ${attempt + 1} attempts: $e');
-        rethrow;
+        if (!await _retryBundle(e, attempt, recipientSnowchatId)) rethrow;
+      } catch (e) {
+        if (!await _retryBundle(e, attempt, recipientSnowchatId)) rethrow;
       }
     }
+  }
+
+  /// Whether a failed bundle fetch ([e], attempt [attempt]) is tried again — a
+  /// 404 of a peer that may still be uploading its keys — after its wait.
+  Future<bool> _retryBundle(Object e, int attempt, String recipientSnowchatId) async {
+    final is404 = e.toString().contains('404') ||
+        e.toString().contains('DEVICE_NOT_FOUND') ||
+        e.toString().contains('No devices');
+
+    if (is404 && attempt < _ensureSessionMaxRetries) {
+      debugPrint(
+          '[SignalSessionManager] Prekey bundle not ready for '
+          '${logRef(recipientSnowchatId)}, retry ${attempt + 1}/$_ensureSessionMaxRetries '
+          'in ${_ensureSessionRetryDelays[attempt].inSeconds}s');
+      await Future.delayed(_ensureSessionRetryDelays[attempt]);
+      return true;
+    }
+    debugPrint(
+        '[SignalSessionManager] Failed to ensure session with '
+        '${logRef(recipientSnowchatId)} after ${attempt + 1} attempts: $e');
+    return false;
   }
 
   /// B-2: throw (without network) when [snowId] is in the hard-rejection
@@ -1648,6 +1720,9 @@ class SignalSessionManager {
       await _flushSaveSessionStore();
       await _saveSessionStore();
     }
+    _disposed = true;
+    _saveRetryTimer?.cancel();
+    _saveRetryTimer = null;
   }
 
   // ---------------------------------------------------------------------------
@@ -1719,7 +1794,15 @@ class SignalSessionManager {
   /// callers can fail closed (INV-2).
   Future<bool> _saveSessionStore() async {
     final path = await _sessionStorePath();
-    return _signal.saveSessionStore(path);
+    final written = await _signal.saveSessionStore(path);
+    if (written) {
+      _saveRetryTimer?.cancel();
+      _saveRetryTimer = null;
+      _saveRetryAttempt = 0;
+    } else if (_signal.hasStoreEncryptionKey) {
+      _scheduleSaveRetry(); // R-06: the file is older than memory — write again
+    }
+    return written;
   }
 
   Future<void> _deleteSessionStore() async {
@@ -1752,9 +1835,10 @@ class SignalSessionManager {
     if (inFlight != null) {
       debugPrint('[SignalSessionManager] _uploadOneTimePreKeys merged with '
           'in-flight upload');
-      return inFlight;
+      await inFlight;
+      return;
     }
-    final future = _doUploadOneTimePreKeys();
+    final future = _doUploadOneTimePreKeys().then((_) => true);
     _uploadPreKeysInFlight = future;
     try {
       await future;
@@ -1910,7 +1994,7 @@ class SignalSessionManager {
     if (retired > 0) await _saveSessionStore();
     final last = _signal.lastSignedPreKeyAcceptedAt;
     if (last != null && DateTime.now().difference(last) < signedPreKeyRotation) return;
-    final future = _doRotateSignedPreKey();
+    final future = _doRotateSignedPreKey().then((_) => true);
     _uploadPreKeysInFlight = future;
     try {
       await future;

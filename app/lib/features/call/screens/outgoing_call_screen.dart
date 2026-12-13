@@ -5,7 +5,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-04-17
-/// @lastUpdated 2026-04-26 (header + inline English translation; UI: portrait lock + Stack/Center layout — landscape break fix)
+/// @lastUpdated 2026-12-11 (QA-12: the ended words come from callEndedText()). Earlier 2026-04-26 (header + inline English translation; UI: portrait lock + Stack/Center layout — landscape break fix)
 ///
 /// @functions
 ///  - OutgoingCallScreen.build(): outgoing-call UI
@@ -15,6 +15,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../app/providers.dart';
+import '../providers/call_provider.dart' show callEndedText;
 
 
 class OutgoingCallScreen extends ConsumerStatefulWidget {
@@ -49,24 +50,7 @@ class _OutgoingCallScreenState extends ConsumerState<OutgoingCallScreen> {
   /// returns to idle after 3s — meanwhile show the user exactly "why it ended".
   String _statusLabel(CallState state, String displayName) {
     if (state.status != CallStatus.ended) return 'Calling…';
-    switch (state.endedReason) {
-      case 'busy':
-        return '$displayName is on another call';
-      case 'declined':
-        return '$displayName declined the call';
-      case 'timeout':
-      case 'no_answer':
-        return 'No answer';
-      case 'failed':
-        return 'Call failed';
-      case 'permission_denied':
-        return 'Microphone permission denied';
-      case 'offline':
-        return '$displayName is offline';
-      case 'ended':
-      default:
-        return 'Call ended';
-    }
+    return callEndedText(state.endedReason, displayName);
   }
 
   @override

@@ -7,7 +7,8 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-12-09
-/// @lastUpdated 2026-12-09
+/// @lastUpdated 2026-12-10 (a listing with no category and no description shows no empty second line — the name
+///              sat at the top, out of line with the icon). Earlier 2026-12-09
 ///
 /// @functions
 ///  - DiscoverCommunitiesScreen: the screen
@@ -199,15 +200,20 @@ class _DiscoverCommunitiesScreenState extends ConsumerState<DiscoverCommunitiesS
         }
         final l = _listings[i];
         final category = gv2CategoryName(l.category);
+        // No category and no description: no second line — an empty subtitle kept the row two lines tall with the
+        // name pushed to the top, out of line with the icon.
+        final details = [?category, if (l.description.isNotEmpty) l.description].join(' · ');
         return ListTile(
           leading: const Icon(Icons.groups_rounded, color: SnowColors.textSecondary),
           title: Text(l.name, style: const TextStyle(color: SnowColors.textPrimary)),
-          subtitle: Text(
-            [?category, if (l.description.isNotEmpty) l.description].join(' · '),
-            maxLines: 2,
-            overflow: TextOverflow.ellipsis,
-            style: const TextStyle(color: SnowColors.textTertiary, fontSize: 12),
-          ),
+          subtitle: details.isEmpty
+              ? null
+              : Text(
+                  details,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(color: SnowColors.textTertiary, fontSize: 12),
+                ),
           onTap: () => _open(l),
         );
       },

@@ -9,7 +9,8 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-04-09
-/// @lastUpdated 2026-12-09 (a call that cannot start says so in words — callStartFailureText). Earlier 2026-12-09 (a received request shows the requester's organisation status — §6.4). Earlier 2026-12-08 (moved from features/channels — communities left the server; friends live in contacts). Earlier 2026-12-07 (a row shows the trust shield after the name — green verified, grey not verified, red
+/// @lastUpdated 2026-12-11 (QA-21: the More sheet shows "Their name: …" under a name this user gave; QA-12: Cancel on the first-call policy calls nobody; accepting a request from an account the organisation has not confirmed asks first — R-03,
+///              F-17). Earlier 2026-12-09 (a call that cannot start says so in words — callStartFailureText). Earlier 2026-12-09 (a received request shows the requester's organisation status — §6.4). Earlier 2026-12-08 (moved from features/channels — communities left the server; friends live in contacts). Earlier 2026-12-07 (a row shows the trust shield after the name — green verified, grey not verified, red
 ///              a refused key; a tap opens the safety number — design 2026-12-07-peer-trust-shield).
 ///              Earlier 2026-12-07 (the friend sheet offers "Edit name" — the name this user gives the account; a row
 ///              shows a mark after the name of an account whose safety number was verified; the name a
@@ -48,7 +49,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
-import '../../../app/providers.dart' show callProvider, shortSnowId;
+import '../../../app/providers.dart'
+    show callProvider, nameCertServiceProvider, orgProofServiceProvider, shortSnowId;
 import '../../../shared/constants/colors.dart';
 import '../../../shared/constants/sizes.dart';
 import '../../../shared/widgets/snow_avatar.dart';
@@ -61,6 +63,7 @@ import '../contact_provider.dart';
 import '../widgets/peer_name_sheet.dart';
 import '../../security/peer_trust.dart';
 import '../../settings/settings_provider.dart';
+import '../../org/org_confirm.dart';
 import '../../org/org_status.dart';
 
 /// The name a row of the list shows: its name, else the short snowId.
@@ -375,12 +378,24 @@ class _FriendListScreenState extends ConsumerState<FriendListScreen> {
     ));
   }
 
-  Future<void> _accept(Contact c) => _run(
-        c,
-        () => _contacts.accept(c.snowChatId),
-        done: 'You and ${friendListName(c)} are friends now.',
-        failure: 'Could not accept the request.',
-      );
+  /// R-03 (F-17): accepting vouches for the account — the group pickers then
+  /// list it with the people this user knows — so an organisation build asks
+  /// first for an account the organisation has not confirmed.
+  Future<void> _accept(Contact c) async {
+    final go = await confirmOrgUnconfirmed(
+      context: context,
+      proofs: ref.read(orgProofServiceProvider),
+      snowId: c.snowChatId,
+      action: OrgConfirmAction.acceptFriend,
+    );
+    if (!go || !mounted) return;
+    await _run(
+      c,
+      () => _contacts.accept(c.snowChatId),
+      done: 'You and ${friendListName(c)} are friends now.',
+      failure: 'Could not accept the request.',
+    );
+  }
 
   /// Hidden here; nothing is sent to the requester.
   Future<void> _decline(Contact c) => _run(
@@ -505,7 +520,17 @@ class _FriendListScreenState extends ConsumerState<FriendListScreen> {
                     displayName: friendListName(c),
                   ),
                   const SizedBox(width: 12),
-                  Expanded(child: _nameBlock(c)),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        _nameBlock(c),
+                        // QA-21: under a name this user gave, the name the
+                        // account goes by.
+                        _TheirNameLine(peer: c.snowChatId),
+                      ],
+                    ),
+                  ),
                 ],
               ),
             ),
@@ -599,7 +624,8 @@ class _FriendListScreenState extends ConsumerState<FriendListScreen> {
       return;
     }
     if (!mounted) return;
-    await VoipPolicyDialog.showIfNeeded(context);
+    // QA-12: Cancel on the first-call policy calls nobody.
+    if (!await VoipPolicyDialog.showIfNeeded(context)) return;
     if (!mounted) return;
     final notifier = ref.read(callProvider.notifier);
     final alwaysRelay = ref.read(settingsProvider).callAlwaysRelay;
@@ -651,6 +677,55 @@ class _FriendListScreenState extends ConsumerState<FriendListScreen> {
             ),
           ],
         ),
+      ),
+    );
+  }
+}
+
+/// QA-21: "Their name: …" — the name of [peer]'s own certificate — when this
+/// user gave it another name (an alias); nothing otherwise. Read once.
+class _TheirNameLine extends ConsumerStatefulWidget {
+  const _TheirNameLine({required this.peer});
+
+  final String peer;
+
+  @override
+  ConsumerState<_TheirNameLine> createState() => _TheirNameLineState();
+}
+
+class _TheirNameLineState extends ConsumerState<_TheirNameLine> {
+  String? _own;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  Future<void> _load() async {
+    try {
+      final names = ref.read(nameCertServiceProvider);
+      final alias = await names.aliasOf(widget.peer);
+      final own = await names.certifiedNameOf(widget.peer);
+      if (!mounted || alias == null || own == null || own.isEmpty || own == alias) return;
+      setState(() => _own = own);
+    } catch (_) {
+      // Nothing to add: the sheet shows the name it has.
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final own = _own;
+    if (own == null) return const SizedBox.shrink();
+    return Padding(
+      padding: const EdgeInsets.only(top: 2),
+      child: Text(
+        'Their name: $own',
+        key: const ValueKey('their-name'),
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        style: const TextStyle(color: SnowColors.textSecondary, fontSize: 12),
       ),
     );
   }

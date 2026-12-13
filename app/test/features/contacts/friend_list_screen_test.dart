@@ -6,11 +6,14 @@
 ///              remove, the friend sheet's Remove (after "Your messages are kept") → remove; an
 ///              account refused again and again reads "Account unavailable"; the empty state. The
 ///              friend sheet's "Resend friend request" → resend; Block at the 5,000-account cap
-///              says so. The rows come from a FakeContactNotifier — no store, outbox or server.
+///              says so. The rows come from a FakeContactNotifier — no store, outbox or server. R-03 (F-17): in an
+///              organisation build, accepting a requester the organisation has not confirmed asks first (Cancel
+///              accepts nothing); a confirmed one, or any on a public build, is accepted at once.
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-11-22
-/// @lastUpdated 2026-12-08 (moved with the screen to features/contacts). Earlier 2026-11-22 (Resend on a friend; the block cap message)
+/// @lastUpdated 2026-12-11 (R-03, F-17: the confirmation before accepting an unconfirmed requester). Earlier 2026-12-08
+///              (moved with the screen to features/contacts). Earlier 2026-11-22 (Resend on a friend; the block cap message)
 ///
 /// @functions
 ///  - main(): the cases above
@@ -19,7 +22,9 @@ library;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:snowchat/app/providers.dart' show shortSnowId;
+import 'package:snowchat/app/providers.dart' show orgProofServiceProvider, shortSnowId;
+import 'package:snowchat/core/config/server_profile.dart' show OrgUnprovenPolicy;
+import 'package:snowchat/core/org/org_proof_service.dart';
 import 'package:snowchat/core/contacts/contact_store.dart';
 import 'package:snowchat/features/contacts/screens/friend_list_screen.dart';
 import 'package:snowchat/features/contacts/contact_provider.dart';
@@ -30,16 +35,35 @@ const _alice = 'snow0123456789abcdef0123456789abcdef';
 const _bob = 'snow1123456789abcdef0123456789abcdef';
 const _carol = 'snow2123456789abcdef0123456789abcdef';
 
+/// An organisation build's proof service: [confirmed] accounts are the organisation's.
+class _OrgProofs extends Fake implements OrgProofService {
+  _OrgProofs(this.confirmed);
+  final Set<String> confirmed;
+
+  @override
+  OrgUnprovenPolicy? get policy => OrgUnprovenPolicy.warn;
+
+  @override
+  Future<OrgPeerStatus?> statusOf(String snowId) async =>
+      confirmed.contains(snowId) ? OrgPeerStatus.confirmed : OrgPeerStatus.notConfirmed;
+
+  @override
+  Stream<String> get changes => const Stream.empty();
+}
+
 void main() {
   late FakeContactNotifier contacts;
 
-  Future<void> show(WidgetTester tester, List<Contact> rows) async {
+  Future<void> show(WidgetTester tester, List<Contact> rows, {OrgProofService? orgProofs}) async {
     tester.view.physicalSize = const Size(1080, 3000);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
     contacts = FakeContactNotifier(rows);
     await tester.pumpWidget(ProviderScope(
-      overrides: [contactProvider.overrideWith((ref) => contacts)],
+      overrides: [
+        contactProvider.overrideWith((ref) => contacts),
+        if (orgProofs != null) orgProofServiceProvider.overrideWithValue(orgProofs),
+      ],
       child: const MaterialApp(home: FriendListScreen()),
     ));
     await tester.pump();
@@ -173,5 +197,29 @@ void main() {
     await show(tester, [contactOf(_bob, name: 'bob', label: ContactLabel.requestReceived)]);
     expect(find.text('Friends (0)'), findsOneWidget);
     expect(find.textContaining('No friends yet.'), findsOneWidget);
+  });
+
+  testWidgets('F-17: accepting a requester the organisation has not confirmed asks first', (tester) async {
+    await show(tester, rows, orgProofs: _OrgProofs({}));
+    await tester.tap(find.byKey(const ValueKey('accept:$_bob')));
+    await tester.pumpAndSettle();
+    expect(find.byType(AlertDialog), findsOneWidget);
+    expect(find.descendant(of: find.byType(AlertDialog), matching: find.text('Not confirmed by your organisation')), findsOneWidget);
+    await tester.tap(find.descendant(of: find.byType(AlertDialog), matching: find.widgetWithText(TextButton, 'Cancel')));
+    await tester.pumpAndSettle();
+    expect(contacts.calls, isEmpty, reason: 'Cancel accepts nothing');
+    await tester.tap(find.byKey(const ValueKey('accept:$_bob')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('org_unconfirmed_confirm')));
+    await tester.pumpAndSettle();
+    expect(contacts.calls, [('accept', _bob)]);
+  });
+
+  testWidgets('F-17: a requester the organisation confirmed is accepted at once', (tester) async {
+    await show(tester, rows, orgProofs: _OrgProofs({_bob}));
+    await tester.tap(find.byKey(const ValueKey('accept:$_bob')));
+    await tester.pumpAndSettle();
+    expect(find.byType(AlertDialog), findsNothing);
+    expect(contacts.calls, [('accept', _bob)]);
   });
 }

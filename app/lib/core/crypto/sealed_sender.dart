@@ -6,7 +6,10 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-04-11
-/// @lastUpdated 2026-12-10 (design §15: windows per context — 8 days for 1:1/group (7-day retention + skew), 5 min for
+/// @lastUpdated 2026-12-10 (R-06: F-20 — the certificate's expiry is judged at the receive time clamped to
+///              [envelope time - skew, now]; A2 — an in-memory record lasts one millisecond past the window, the last
+///              instant unseal accepts; sealedMaxWindowMs, the largest window, from which the base-key retention and
+///              the opened journal's lifetime are derived). Earlier 2026-12-10 (design §15: windows per context — 8 days for 1:1/group (7-day retention + skew), 5 min for
 ///              calls; timestamps outside (0, 2^53) refused; certificate expiry at the server's receive time; the
 ///              in-memory consumed record kept per sender). Earlier 2026-12-09 (envelope v3 — version byte 0x03 (0x02 is the group v2 envelope), ephemeral + static
 ///              layers, nonces derived and never read from the wire, a call context 0x03 checked by every unseal,
@@ -102,6 +105,11 @@ const int sealedCallWindowMs = 5 * 60 * 1000;
 /// The time window of [messageContext].
 int sealedWindowMsFor(int messageContext) =>
     messageContext == sealedTypeCall ? sealedCallWindowMs : sealedEnvelopeWindowMs;
+
+/// The largest of the windows above. What must outlive any envelope still accepted — the base keys of incoming
+/// prekey messages (2 x this, F-09), the opened journal (this) — is derived from it, never set apart.
+const int sealedMaxWindowMs =
+    sealedEnvelopeWindowMs > sealedCallWindowMs ? sealedEnvelopeWindowMs : sealedCallWindowMs;
 
 /// Envelope timestamps outside (0, 2^53) are refused — a value near 2^63 overflowed the window arithmetic (§15.1).
 const int _maxTimestampMs = 9007199254740992;
@@ -352,8 +360,10 @@ class SealedSenderService {
   /// identity key is the one the static layer proved. Every failure is the same StateError, with no side effect.
   /// The consumed-envelope check is the caller's ([isConsumed]).
   ///
-  /// [receivedAtMs] is when the server took the envelope in (a queued row's `serverTimestamp`); the certificate must
-  /// be valid then (design §15.2). Null — a live delivery — means now.
+  /// [receivedAtMs] is when the server took the envelope in (a queued row's `serverTimestamp`, a group row's day);
+  /// the certificate must be valid then (design §15.2). Null — a live delivery — means now. It is the server's word,
+  /// so it is clamped to [envelope timestamp - [sealedClockSkewMs], now] (F-20): a rewritten receive time buys at
+  /// most the skew before the envelope's own authenticated time, and one in the future counts as now.
   UnsealedMessage unseal({
     required SealingIdentity receiver,
     required Uint8List sealedEnvelope,
@@ -428,8 +438,10 @@ class SealedSenderService {
     final certificate = SenderCertificate.fromBytes(certBytes);
     // Expiry when the server took the envelope in (design §15.2): a message that waited in the queue past the
     // certificate's expiry is still the sender's, and a sender cannot date an envelope back to before its
-    // certificate expired.
-    certificate.verify(trustedServerKeys, atMs: receivedAtMs ?? nowMs);
+    // certificate expired. F-20: the server's receive time is bounded by the envelope's own time minus the skew,
+    // and by now.
+    final judgedAtMs = min(max(receivedAtMs ?? nowMs, timestampMs - sealedClockSkewMs), nowMs);
+    certificate.verify(trustedServerKeys, atMs: judgedAtMs);
     if (!constantTimeEquals(certificate.senderIdentityKey, senderIk)) throw const _Rejected();
 
     return UnsealedMessage(
@@ -456,11 +468,12 @@ class SealedSenderService {
   }
 
   /// Record [message]'s envelope as consumed once its outcome is final (design §7.1, §15.5): decrypted, or a failure
-  /// attributed to its sender handled — never an unattributed failure. Kept until the envelope's time window closes.
+  /// attributed to its sender handled — never an unattributed failure. Kept until the envelope's time window closes:
+  /// one millisecond past timestamp + window, the last instant unseal still accepts it (A2).
   void markConsumed(UnsealedMessage message) => _replayCache.record(
         message.ekSeal,
         message.senderSnowchatId,
-        message.timestampMs + sealedWindowMsFor(message.messageContext),
+        message.timestampMs + sealedWindowMsFor(message.messageContext) + 1,
         _nowMs(),
       );
 

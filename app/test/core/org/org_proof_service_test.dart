@@ -4,11 +4,14 @@
 ///              and the account is "confirmed"; one for another key, a malformed or oversized one is not kept; once
 ///              the organisation revoked the key that signed it the account is "not confirmed" again, until a
 ///              carry-over proof signed by the new key arrives; ORG_UNPROVEN_POLICY block refuses an unconfirmed
-///              account, warn refuses nothing; a public build sends, keeps and shows nothing.
+///              account, warn refuses nothing; a public build sends, keeps and shows nothing. R-03 (F-03): a well-formed
+///              proof that does not verify yet is kept and confirms once the key state learns its key; it never
+///              displaces a proof that verifies; it asks for a key refresh and is judged again after it.
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-12-09
-/// @lastUpdated 2026-12-09
+/// @lastUpdated 2026-12-11 (R-03, F-03: proofs that do not verify on arrival are kept as pending and judged again; the
+///              refresh callback; profiles pin ORG_ID — R-02)
 library;
 
 import 'dart:convert';
@@ -38,8 +41,10 @@ void main() {
   String b64(String k) => base64Encode(_h(proofs[k] as String));
   final account = pub('account');
   final accountSnow = KeyDerivation.deriveSnowChatId(account);
+  final orgIdB64 = base64Encode(_h(v['orgIdHex'] as String));
   final org = ServerProfile.fromDefines({
     ...devProfileDefines,
+    ServerProfileKeys.orgId: orgIdB64,
     ServerProfileKeys.orgKeys: base64Encode(pub('org1')),
     ServerProfileKeys.orgReserveKeys: base64Encode(pub('org2')),
     ServerProfileKeys.orgRecoveryKey: base64Encode(pub('recovery')),
@@ -48,12 +53,19 @@ void main() {
   late SnowDatabase db;
   late InMemorySecureStorage storage;
   late Map<String, Uint8List> confirmed;
-  OrgProofService service({ServerProfile? profile}) => OrgProofService(
+  OrgProofService service({ServerProfile? profile, Future<void> Function()? refreshKeys}) => OrgProofService(
         db: db,
         storage: storage,
         confirmedAccountKey: (snowId) async => confirmed[snowId],
         profile: profile ?? org,
+        refreshKeys: refreshKeys,
       );
+  final pins = OrgKeyPins.ofProfile(org)!;
+  final r = v['rotate'] as Map<String, dynamic>;
+  final x = v['revoke'] as Map<String, dynamic>;
+  final rotate = parseOrgKeyStatement(Uint8List.fromList(
+      [..._h(r['messageHex'] as String), ..._h(r['sigOldHex'] as String), ..._h(r['sigNewHex'] as String)]))!;
+  final revoke = parseOrgKeyStatement(Uint8List.fromList([..._h(x['messageHex'] as String), ..._h(x['sigHex'] as String)]))!;
 
   setUp(() {
     db = SnowDatabase(NativeDatabase.memory());
@@ -97,15 +109,7 @@ void main() {
     await s.receive(accountSnow, b64('inviteHex'));
     expect(await s.statusOf(accountSnow), OrgPeerStatus.confirmed);
     // The organisation rotates to org2 and revokes org1 (the vector chain).
-    final pins = OrgKeyPins.ofProfile(org)!;
-    final r = v['rotate'] as Map<String, dynamic>;
-    final x = v['revoke'] as Map<String, dynamic>;
-    var state = OrgKeyState.initial(pins);
-    state = applyOrgKeyStatement(state, pins, parseOrgKeyStatement(Uint8List.fromList([
-      ..._h(r['messageHex'] as String), ..._h(r['sigOldHex'] as String), ..._h(r['sigNewHex'] as String)]))!)!;
-    state = applyOrgKeyStatement(state, pins, parseOrgKeyStatement(Uint8List.fromList([
-      ..._h(x['messageHex'] as String), ..._h(x['sigHex'] as String)]))!)!;
-    await OrgKeyStateStore(storage).save(pins, state);
+    await OrgKeyStateStore(storage).keep(pins, [rotate, revoke]);
     s.keysChanged();
     expect(await s.statusOf(accountSnow), OrgPeerStatus.notConfirmed);
     await s.receive(accountSnow, b64('carryOverHex'));
@@ -123,6 +127,7 @@ void main() {
       () async {
     final block = ServerProfile.fromDefines({
       ...devProfileDefines,
+      ServerProfileKeys.orgId: orgIdB64,
       ServerProfileKeys.orgKeys: base64Encode(pub('org1')),
       ServerProfileKeys.orgReserveKeys: base64Encode(pub('org2')),
       ServerProfileKeys.orgRecoveryKey: base64Encode(pub('recovery')),
@@ -137,6 +142,51 @@ void main() {
     expect(w.policy, OrgUnprovenPolicy.warn);
     expect(await w.refuses(KeyDerivation.deriveSnowChatId(pub('other'))), isFalse);
     expect(service(profile: ServerProfile.dev).policy, isNull);
+  });
+
+  test('F-03: a proof signed by a key this device does not know yet is kept, and confirms once the keys learn it',
+      () async {
+    final s = service();
+    // The carry-over proof is signed by org2, which this device does not hold in force before the rotate.
+    await s.receive(accountSnow, b64('carryOverHex'));
+    expect(await s.statusOf(accountSnow), OrgPeerStatus.notConfirmed);
+    await OrgKeyStateStore(storage).keep(pins, [rotate]);
+    s.keysChanged();
+    expect(await s.statusOf(accountSnow), OrgPeerStatus.confirmed, reason: 'no new proof needed');
+  });
+
+  test('F-03: a newer proof that does not verify yet never displaces one that verifies', () async {
+    final s = service();
+    await s.receive(accountSnow, b64('inviteHex'));
+    await s.receive(accountSnow, b64('carryOverHex'));
+    expect(await s.statusOf(accountSnow), OrgPeerStatus.confirmed, reason: 'the invite proof still verifies');
+    // Then the organisation revokes org1: the pending carry-over proof takes over.
+    await OrgKeyStateStore(storage).keep(pins, [rotate, revoke]);
+    s.keysChanged();
+    expect(await s.statusOf(accountSnow), OrgPeerStatus.confirmed);
+    final row = await db.select(db.orgPeerProofs).getSingle();
+    expect(row.proof, _h(proofs['carryOverHex'] as String), reason: 'the pending proof was promoted');
+  });
+
+  test('F-03: a proof that does not verify asks for a key refresh and is judged after it', () async {
+    var refreshes = 0;
+    final s = service(
+      profile: ServerProfile.fromDefines({...devProfileDefines,
+        ServerProfileKeys.orgId: orgIdB64,
+        ServerProfileKeys.orgKeys: base64Encode(pub('org1')),
+        ServerProfileKeys.orgReserveKeys: base64Encode(pub('org2')),
+        ServerProfileKeys.orgRecoveryKey: base64Encode(pub('recovery')),
+        ServerProfileKeys.orgUnprovenPolicy: 'block'}),
+      refreshKeys: () async {
+        refreshes++;
+        await OrgKeyStateStore(storage).keep(pins, [rotate]);
+      },
+    );
+    await s.receive(accountSnow, b64('carryOverHex'));
+    expect(refreshes, 1);
+    expect(await s.refuses(accountSnow), isFalse, reason: 'under block the message carrying it goes through');
+    await s.receive(accountSnow, b64('carryOverHex'));
+    expect(refreshes, 1, reason: 'a proof that verifies asks for nothing');
   });
 
   test('a public build sends, keeps and shows nothing', () async {

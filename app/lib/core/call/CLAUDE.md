@@ -265,6 +265,16 @@ await FlutterCallkitIncoming.showCallkitIncoming(CallKitParams(
 - **꺼짐**: 어떤 시스템 통화 화면도 "SnowChat Call"만 보인다(전엔 Android 메인 isolate 경로가 이름을 보였다). iOS 발신 창도 마찬가지. 앱 안 화면(Incoming/ActiveCallScreen)은 설정과 무관하게 이름을 보인다.
 - **안전번호 (2026-12-06, 오너 결정 A, iOS만)**: 잠긴 아이폰은 CallKit 화면만 보이므로, 안전번호가 계산되면(`CallService.sasEvents`) 그 통화의 CallKit 창 이름 줄을 `"4781 · 이름"`(이름 설정 꺼짐: `"SnowChat Call · 4781"`)으로 바꾼다(`CallNotifier.systemCallLabel`). 안전번호는 사람을 특정하지 않는 값(소리 내어 맞춰 보는 값)이라 이름 설정과 무관하다. 줄은 바뀔 때만 보낸다(창마다 마지막 줄을 기억). Android는 통화 중 앱 화면이 잠금 위에 올라와 안전번호를 보이므로 시스템 UI는 이름만.
 - **조직이 확인하지 않은 계정 (2026-12-09, 오너 결정, 조직 빌드의 ORG_UNPROVEN_POLICY warn만)**: 시스템 통화 화면의 이름 줄 앞에 `⚠ Unconfirmed`(`kUnconfirmedCallMark`)를 울릴 때부터 붙인다 — `"⚠ Unconfirmed · 이름"`, 이름 설정 꺼짐이면 `"SnowChat Call · ⚠ Unconfirmed"`, 안전번호가 붙으면(iOS) `"4781 · ⚠ Unconfirmed · 이름"` / `"SnowChat Call · 4781 · ⚠ Unconfirmed"`(`CallNotifier.systemCallLabel(unconfirmed:)`). 판정은 초대에 실린 조직 증명을 먼저 처리한 뒤(`OrgProofService`, 설계 2026-12-08 §6.4). 안전번호처럼 사람을 특정하지 않으므로 이름 설정과 무관하다. 이름과 같은 한계 — 메인 isolate가 초대를 복호하기 전에는 익명 줄 그대로다. block 정책에서는 그런 통화가 울리지 않는다.
+- **울리는 동안 초대 읽기 (I-1, 2026-12-13, 오너 결정)**: 초대를 아직 읽지 않은 창이 울리고 있으면, 메인 isolate가 받기를 기다리지 않고 그 창의 대기 목록을 가져와(`GET /calls/pending`) 읽는다. 그러면 통화가 `incoming`이 되고, 위 규칙대로 창에 이름·안전번호가 붙는다(`CallNotifier._maybePrefetch`).
+  - 조건: 창이 울리는 중(받지 않음)이고, 앱이 닫은 창이 아니며, 이 기기에 다른 통화가 없다. 메인 isolate의 sealed sender가 준비돼 있어야 하고, **소켓이 연결돼 있어야 한다**. 서버 목록을 가져간 뒤의 신호는 소켓으로 오기 때문이다.
+  - 계기: 창이 뜸(`incomingShown`), 소켓 (재)연결, notifier 생성, 앱 복귀.
+  - 가져오기는 창마다 한 번(`_take`)이다. 미리 가져오기, 받기, 거절이 같은 결과를 기다린다. 응답 전에 실패한 가져오기만 다시 묻는다.
+  - 백그라운드 isolate는 여전히 복호하지 않는다. 그래서 Android에서 앱 프로세스가 죽어 있으면 이름은 받은 뒤에야 붙는다(BFU, 패스코드 전도 같다).
+  - 백그라운드에서 다시 연결되는 소켓은 연결 즉시 `app_state=background`를 보낸다(`SocketManager` onConnect). 서버는 소켓이 끊기면 그 기록을 지우기 때문이다. 보내지 않으면 가져간 뒤 거는 쪽의 end가 소켓 중계로만 간다.
+  - 서버(S-1): 가져간 통화는 봉투 없는 표시로 원래 60초 끝까지 남는다. 그래서 그 뒤 거는 쪽의 `end`도 Android 취소 푸시를 받는다.
+  - 설계 `Documentation/TO-DO/2026-12-13-i1-ringing-caller-name-design.md`.
+- **시스템 창의 받기는 모두 "Require PIN for calls"(SC-37)를 따른다 (I-1, 2026-12-13)**: `CallNotifier._acceptWhenUnlocked` / `CallAcceptGate`. 전에는 다시 시작한 받기에만 있었다. 그래서 초대를 이미 읽은 통화(소켓으로 온 초대 포함)는 잠금 화면에서 패스코드 없이 받아졌다.
+- **울림 시간 초과의 call_end는 보증한 계정에만 보낸다 (D-3, 2026-12-13)**: `CallService.declineCall(reason: 'timeout')`. 초대를 읽기 전(`declinePendingVoipCall`)과 같은 규칙이다(SC-43). 부재중 줄 규칙은 바뀌지 않는다.
 - 설정 값을 읽을 수 없으면(부팅 후 첫 잠금 해제 전) 꺼짐으로 다룬다(`SettingsNotifier.callShowCallerNameForCall`). 콜드 스타트에서 저장값을 읽기 전의 기본값(켜짐)이 저장된 "꺼짐"을 대신하지 않도록 저장값을 기다린다.
 - 이름·id는 로그에 남기지 않는다(네이티브 포함).
 
@@ -391,7 +401,9 @@ await _callSignaling.sendSealedSignaling(
 - **복호 실패 복구**: `SignalSessionManager.recoverAfterFailedDecrypt(knownPeer: CallService.isCallPeer)` — 아는 상대에게만, 쿨다운·기기 전체 분당 6번, 리셋이 실제로 돌았을 때만 `retry_receipt`. 최근 끝난 callId의 초대에 대한 `call_end`도 vouch한 상대에게만.
 - 설계: `Documentation/TO-DO/2026-11-30-audit-1130-fixes-design.md` §1.1·§2.5.
 
-서버 측 단일 이벤트 `sealed_call_signaling`만 존재하며, 이벤트 타입은 봉투 내부. 평문으로 전달되는 것은 **수신자 ID (`recipientSnowchatId`)** 뿐 (라우팅 필수).
+서버 측 단일 이벤트 `sealed_call_signaling`만 존재하며, 이벤트 타입은 봉투 내부. 평문으로 전달되는 것은 **수신자 ID (`recipientSnowchatId`)** 와 **봉인한 수신자 신원 키(`recipientIdentityKey`, 2026-12-11 QA-13)** — 둘 다 받는 쪽에 대한 것이고 서버가 이미 아는 값이다(신원 키는 `/keys/identity`로 공개). 거는 쪽에 대한 것은 없다.
+
+**받는 쪽 키가 바뀐 신호 (QA-13, 2026-12-11)**: 받는 쪽이 복구 문구로 새 기기에 복원하면 기기 신원 키가 바뀐다. 옛 키로 봉인한 신호는 열 수 없고 보낸 사람도 알 수 없어 조용히 사라진다(초대면 아무것도 울리지 않는다). 서버는 `recipientIdentityKey`가 받는 계정 기기 키 중 하나가 아니면 `RECIPIENT_KEY_CHANGED`로 답하고 중계·푸시·대기 저장을 하지 않는다(필드가 없는 옛 앱은 확인 안 함). `CallSignaling.sendSealedSignaling`은 그 답에 `ensureFreshSession`으로 키를 다시 찾고 **한 번 더** 보낸다 — 거절된 초대는 중계되지 않았으므로 두 번 울리지 않는다. 키 확인은 차단·접속 여부와 무관해서 W-14(ack가 받는 쪽 상태를 말하지 않음)를 깨지 않는다. 설계: `Documentation/TO-DO/2026-12-11-qa-high-fixes.md`.
 
 ### 3.4 봉투 형식
 
@@ -413,6 +425,7 @@ await _callSignaling.sendSealedSignaling(
 {
   'recipientSnowchatId': 'snow...',      // ✓ 평문 (라우팅 필수)
   'envelope': 'base64-sealed-ciphertext', // ✓ Sealed Sender 봉투
+  'recipientIdentityKey': 'base64 32B',   // ✓ 봉인한 받는 쪽 신원 키 (QA-13 — 공개 키, 서버가 이미 앎)
   // ❌ senderSnowchatId 없음 — Sealed Sender가 내부에 은폐
   // ❌ messageType 없음 — Sealed Sender 내부에 포함
 }
@@ -655,6 +668,11 @@ Future<void> handleIncomingCall(CallInvitePayload payload) async {
 ### 9.4 마이크 권한 (2026-11-22 개정)
 
 - **첫 실행에 한 번 묻는다** — `core/permissions/microphone_permission.dart`의 `askMicrophoneOnce()`. 시작 때 권한 창은 `askStartupPrompts()` 한 곳에서만 차례로 띄운다(알림 → 마이크, `PushService.initialize`). 안드로이드는 권한 창이 떠 있는 동안 들어온 두 번째 요청을 창 없이 "거부"로 답한다 — 1005 첫 실행에서 알림 요청이 두 곳(FirebaseMessaging·로컬 알림 플러그인)에서 동시에 나가 마이크가 보이지 않는 거부로 끝났다. 잠금 화면에서 CallKit으로 받는 첫 통화는 앱이 앞에 없어 권한 창을 띄울 수 없다: `getUserMedia`가 아무도 못 보는 창을 기다리고, `call_answer`가 안 가서 거는 쪽은 타임아웃까지 울렸다(1003 TestFlight 실기 시험).
+  - 2026-12-11 QA-1: `askStartupPrompts()`는 `allowStartupPrompts()`가 불릴 때까지 기다린다. 메인 화면(`_MainShell`)이 허용한다.
+    - 이미 물은 설치는 바로 허용한다.
+    - 계정은 있는데 아직 묻지 않은 설치는 짧은 설명("Two permissions") 뒤에 허용한다.
+    - 계정이 없는 Welcome에서는 묻지 않는다.
+    - 마이크를 첫 실행에 묻는 원칙은 그대로다.
 - **받을 때 마이크를 못 열면 바로 끝낸다** — `CallService._acceptCallImpl`: 권한이 없으면 `call_end` reason `permission_denied`, 그 밖의 실패는 `failed`(`microphoneGranted()`로 구분). 거는 쪽 OutgoingCallScreen이 사유를 보여 준다.
 - 권한 창은 `record` 패키지(`AudioRecorder.hasPermission`)로 띄운다 — 음성 메시지와 같은 권한. **통화 코드(core/call, features/call)는 `record`를 import하지 않는다**(§2.3): 헬퍼는 core/permissions에 있고 통화 코드는 `microphoneGranted()`만 부른다. 녹음은 하지 않는다.
 - `permission_handler`는 쓰지 않는다: iOS에서 권한마다 Podfile 매크로(`PERMISSION_MICROPHONE=1`)로 켜야 하고, 없으면 묻지도 않고 거부를 돌려준다.
@@ -882,4 +900,7 @@ Phase E (PushKit/CallKit/ConnectionService)
 | 2026-12-06 | **iOS 수신 받기가 통하지 않던 회귀(1010·1011)** — `FlutterCallkitIncoming.onEvent`는 들을 때마다 네이티브 싱크를 갈아 끼우는데(마지막 구독자만 받는다), `VoipPushService`가 토큰을 듣느라 CallKitManager 뒤에 구독해 수락·창 표시 이벤트를 모두 가져갔다. 앱 수신 화면에서 한 번 더 받아야 했고, 잠금에선 계속 울렸다(1012 진단 빌드의 식별자 없는 trace로 확정). 구독은 CallKitManager 한 곳, 토큰은 `CallKitManager.voipTokenUpdates`로. §10 8번 + 가드 시험. |
 | 2026-12-09 | F-15: Android 취소 푸시는 거는 쪽 자신의 대기 통화(초대의 callId)에만 서버가 보내고, 백그라운드 isolate는 푸시의 callId **와** nonce가 그 창을 띄운 푸시와 같을 때만 끈다(`VoipPushHandler.handleCancel`, 창의 extra `pushNonce`). 통화 봉투는 base64 글자만(F-16). 통화 대기 장부에 출발 대역(IPv6 /48, IPv4 주소)별 몫 16 MiB, 전역 상한이 차면 가장 많이 가진 대역의 오래된 통화부터 밀어냄(R-03). |
 | 2026-12-09 | 조직 빌드(ORG_UNPROVEN_POLICY warn): 조직이 확인하지 않은 계정의 전화는 시스템 통화 줄에 `⚠ Unconfirmed`를 울릴 때부터 붙인다(오너 결정). §2.6.1. 설계 2026-12-08 §6.4. |
+| 2026-12-11 | R-03 (F-27, 2026-12-10 보안 보고서): ORG_UNPROVEN_POLICY block에서 확인 안 된 거는 쪽의 초대 — 거절·울림 시한 경로의 `parseEnvelope`도 정책을 적용해 null(아무것도 보내지 않고 창만 닫음, 초대의 증명은 먼저 처리), 메인 isolate가 초대를 읽으면 그 callId의 시스템 창을 조용히 닫는다(`CallSignalingEvent.orgRefused` → `CallService._closeRefusedInvite` → 좁힌 Fix B, 부재중 행 없음). 메인 isolate가 돌지 않는 잠긴 기기는 사용자가 누를 때까지 울린다. 설계 `Documentation/TO-DO/2026-12-10-r02-r03-org-key-state-proofs.md`. |
+| 2026-12-11 | QA-13 — 통화 신호가 봉인한 받는 쪽 신원 키(`recipientIdentityKey`)를 함께 보낸다. 받는 쪽이 새 기기로 복원해 키가 바뀌었으면 서버가 `RECIPIENT_KEY_CHANGED`로 거절(중계·푸시 없음), 거는 쪽은 키를 다시 찾아 한 번 더 보낸다. §3.4·§3.5. 거는 쪽 메타데이터는 늘지 않는다(받는 쪽의 공개 키). |
+| 2026-12-13 | I-1 — 울리는 동안 초대 읽기(이름이 울릴 때부터), 가져오기는 창마다 한 번, SC-37을 모든 시스템 창 받기로, 울림 시간 초과 call_end는 보증한 계정에만(D-3), 서버 S-1(가져간 통화 표시로 Android 취소 푸시 유지). §2.6.1. 설계 `Documentation/TO-DO/2026-12-13-i1-ringing-caller-name-design.md`. |
 | 2026-11-23 | **`includesCallsInRecents` 위반 수정**(§7.1·§7.3·§10) — iOS의 어느 경로도 값을 넘기지 않았고 포크 기본값이 `true`여서 통화가 Phone 앱 최근 기록에 남았다. PushKit dict·모든 `IOSParams`에 `false` 명시, 포크 `Call.swift` 기본값 `false`, 포크 Dart `IOSParams`에 필드 추가. **시스템 통화 화면의 이름 설정**(§2.6.1, 오너 결정, 기본 켜짐) — 모든 창은 익명으로 띄우고, 메인 isolate가 복호한 뒤 켜져 있으면 기기의 이름으로 `updateCallerName`(포크 새 메서드: iOS `CXCallUpdate.localizedCallerName`, Android Telecom 표시 이름·알림·전체 화면, 이름은 메모리에만). 꺼지면 "SnowChat Call"만(Android 메인 isolate 경로 포함). iOS 발신 창도 설정을 따르고 handle은 비운다(snowId 없음). 포크의 Telecom 로그에서 이름 제거. |

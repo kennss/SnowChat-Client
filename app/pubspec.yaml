@@ -1,7 +1,7 @@
 name: snowchat
 description: E2EE Messenger
 publish_to: 'none'
-version: 1.0.0+1022
+version: 1.0.0+1025
 
 environment:
   sdk: ^3.11.0
@@ -18,7 +18,6 @@ dependencies:
 
   # State management
   flutter_riverpod: ^2.5.0
-  riverpod_annotation: ^2.3.0
 
   # Routing
   go_router: ^14.0.0
@@ -28,15 +27,15 @@ dependencies:
   socket_io_client: ^2.0.3
 
   # Local DB
-  drift: ^2.16.0
-  # At-rest encryption (2026-11-11): SQLCipher replaces the stock sqlite3
-  # native library for the drift DB. 0.6.x is the last line compatible with
-  # package:sqlite3 2.x (drift < 2.32); the package is EOL upstream — the
-  # successor is drift >= 2.32 + sqlite3 3.x with the sqlite3mc build hook,
-  # which needs the analyzer / codegen stack upgraded first. SQLCipher files
-  # stay readable by sqlite3mc (cipher=sqlcipher, legacy=4), so no data reset.
-  sqlcipher_flutter_libs: ^0.6.8
-  sqlite3: ^2.9.4   # direct import of open.dart (SQLCipher library override)
+  drift: ^2.36.0
+  # At-rest encryption: the drift DB is encrypted by SQLite3 Multiple Ciphers
+  # (sqlite3mc), bundled by package:sqlite3's build hook (`hooks:` section at
+  # the end of this file). The file format stays SQLCipher 4 (cipher=sqlcipher,
+  # legacy=4, set before the key on every open), so databases written by
+  # builds up to 1023 (sqlcipher_flutter_libs / SQLCipher 4.10) open unchanged
+  # and a rollback to those builds still reads ours.
+  # Design: Documentation/TO-DO/2026-12-11-f30-sqlite3mc-migration-design.md
+  sqlite3: ^3.9.3
 
   # Secure storage
   flutter_secure_storage: ^9.0.0
@@ -96,8 +95,6 @@ dependencies:
   http: ^1.2.0
 
   # Util
-  freezed_annotation: ^2.4.0
-  json_annotation: ^4.8.0
   path_provider: ^2.1.0
   path: ^1.9.1                    # path joins (was used transitively; storage layer imports it directly)
   share_plus: ^12.0.1          # 2026-05-11: 7.x → 12.x. iOS 26 iPhone share sheet silent fail
@@ -160,12 +157,9 @@ dev_dependencies:
   # Timer-driven tests (call ring timeouts) — the version flutter_test pins.
   fake_async: ^1.3.3
   flutter_lints: ^6.0.0
-  build_runner: ^2.4.0
-  freezed: ^2.4.0
-  json_serializable: ^6.7.0
-  riverpod_generator: ^2.3.0
-  drift_dev: ^2.16.0
-  mockito: ^5.4.0
+  # Code generation is drift's only (tables, DAOs).
+  build_runner: ^2.17.1
+  drift_dev: ^2.36.0
   flutter_launcher_icons: ^0.14.4
 
 # Snowchat 앱 아이콘 — Snowchat.ico/png/snowchat-1024.png 소스로 iOS+Android 일괄 생성
@@ -180,6 +174,19 @@ flutter_launcher_icons:
 
 flutter:
   uses-material-design: true
+  # iOS plugins stay on CocoaPods. Flutter 3.47's migrator would move ~20
+  # of them (Firebase included) to Swift Package Manager — a change of how
+  # push, camera and pickers are linked that needs its own device test.
+  config:
+    enable-swift-package-manager: false
   # Phase J (Phase 8.2 §26): VoIP ringback / busy tone 에셋 (sine wave 합성, 라이선스 무관)
   assets:
     - assets/audio/
+
+# Native library of package:sqlite3 — SQLite3 Multiple Ciphers, the
+# maintainer's prebuilt binaries (sha256-pinned inside package:sqlite3).
+# Changing this changes the encryption library of the message database.
+hooks:
+  user_defines:
+    sqlite3:
+      source: sqlite3mc

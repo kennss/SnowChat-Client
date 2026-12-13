@@ -3,7 +3,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-03-29
-/// @lastUpdated 2026-12-01 (SC-39 §2.1: the link preview is the one that came inside the message (its row's
+/// @lastUpdated 2026-12-11 (QA-25: recipientGone — a failed message to an account that no longer exists says so, with no retry). Earlier 2026-12-01 (SC-39 §2.1: the link preview is the one that came inside the message (its row's
 ///              metadata, checked again with LinkPreview.fromMetadata) — the bubble no longer takes a
 ///              LinkPreviewService or fetches anything for a URL in the text). Earlier 2026-11-21 (onRetry: a failed message of this user shows "Not sent — tap to retry"
 ///              under the bubble — the 1:1 outbox sends it again). Earlier 2026-08-03 (F7: wrap the text bubble Container in Flexible so a
@@ -63,6 +63,11 @@ class MessageBubble extends StatelessWidget {
   /// as "Not sent — tap to retry" under the bubble; null: no retry offered.
   final VoidCallback? onRetry;
 
+  /// QA-25: the 1:1 peer no longer exists (the server refused the send and
+  /// the identity directory does not know the account): a failed message of
+  /// this user says so under the bubble, with no retry.
+  final bool recipientGone;
+
   const MessageBubble({
     super.key,
     required this.message,
@@ -74,6 +79,7 @@ class MessageBubble extends StatelessWidget {
     this.isTranslating = false,
     this.replyToSenderDisplayName,
     this.onRetry,
+    this.recipientGone = false,
   });
 
   /// Whether this file message contains an image based on mimeType or fileName extension.
@@ -91,6 +97,31 @@ class MessageBubble extends StatelessWidget {
   Widget build(BuildContext context) {
     final bubble = _buildBubble(context);
     final retry = onRetry;
+    if (isMine && message.status == MessageStatus.failed && recipientGone) {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.end,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          bubble,
+          const Padding(
+            padding: EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(Icons.person_off_outlined, size: 14, color: SnowColors.error),
+                SizedBox(width: 4),
+                Flexible(
+                  child: Text(
+                    'Not delivered — this account no longer exists',
+                    style: TextStyle(color: SnowColors.error, fontSize: 12),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+      );
+    }
     if (!isMine || message.status != MessageStatus.failed || retry == null) {
       return bubble;
     }

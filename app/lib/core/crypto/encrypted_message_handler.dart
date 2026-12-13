@@ -3,7 +3,16 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-03-29
-/// @lastUpdated 2026-12-10 (Sealed Sender v3 §15: the plaintext is kept with the ratchet state and used when a copy
+/// @lastUpdated 2026-12-11 (QA-19: the receive steps are MainIsolateProbe phases. QA-13: every sealed send names the recipient identity key it was sealed to; when the
+///              server answers RECIPIENT_KEY_CHANGED (the peer restored its account on a new device) the peer's
+///              identity is looked up again (ensureFreshSession, one lookup per peer at a time) and the envelope
+///              sent once more, sealed to the new key — a message, a sealed payload and a control; a group invite
+///              is answered false and sent again by its outbox, which looks the identity up first).
+///              Earlier 2026-12-10 (R-06: a blocked or unconfirmed sender's kept plaintext is forgotten before the refusal, and
+///              a payload that cannot be read (_messageFromPayload, pure) is refused in its sender's name and forgotten
+///              — SealedPayloadRefusedException (F-11); a message that does not parse is SealedMalformedException (A1);
+///              a copy carries its certified sender (F-08); sealedSenderOf — the certified sender of a row's envelope,
+///              unsealed only (F-08)). Earlier 2026-12-10 (Sealed Sender v3 §15: the plaintext is kept with the ratchet state and used when a copy
 ///              arrives before the result was stored; the certificate is checked at the server's receive time).
 ///              Earlier 2026-12-09 (Sealed Sender v3: sends take this device's sealing identity and a certificate for it before
 ///              they encrypt (_sealingReady); unseal with the identity, context 1:1; a copy of an opened message is
@@ -62,6 +71,9 @@
 ///  - EncryptedMessageHandler.sendSealedReadReceipt() / sendSealedDeliveryReceipt() / sendSealedUnsend() / sendSealedDeleteChat(): silent sealed controls
 ///  - EncryptedMessageHandler.sendSealedGroupInvite(): the group protocol v2 invite over the sealed 1:1 path
 ///  - EncryptedMessageHandler.decryptSealedMessage(): Sealed Sender unseal + DR decrypt -> return Message
+///  - EncryptedMessageHandler.sealedSenderOf(): the certified sender of a row's sealed envelope (unseal only), or null
+///  - EncryptedMessageHandler._messageFromPayload(): the message / control / notice a decrypted payload stands for
+///  - SealedDuplicateException / SealedMalformedException / SealedPayloadRefusedException: the queue's terminal outcomes
 ///  - maxReceiptIds: the most ids a peer's read / delivery receipt is read with
 ///  - encodeSealedPlaintext(): the inner JSON as UTF-8, padded with spaces to a multiple of
 ///    sealedPlaintextBlock
@@ -87,10 +99,13 @@ import 'file_encryptor.dart';
 import 'identity_binding_exception.dart';
 import 'sealed_sender.dart';
 import 'sender_certificate_manager.dart';
-import 'signal_protocol_service.dart' show DuplicatePreKeyMessageException, SignalProtocolException;
+import 'signal_protocol_service.dart'
+    show DuplicatePreKeyMessageException, MalformedMessageException, SignalProtocolException;
 import 'double_ratchet.dart' show DuplicateMessageException;
 import 'sender_certificate.dart' show SenderCertificate;
 import 'signal_session_manager.dart';
+import '../diagnostics/log_ref.dart';
+import '../diagnostics/main_isolate_probe.dart';
 
 /// Thrown when a Sealed Sender message unsealed successfully (so the sender is
 /// certificate-authenticated) but the inner Signal (X3DH/Double Ratchet)
@@ -127,13 +142,40 @@ class SealedUnopenedException implements Exception {
   String toString() => 'SealedUnopenedException';
 }
 
-/// A sealed 1:1 message that is a copy of one already opened (Sealed Sender v3 design §7.2) — the queue
-/// acknowledges and drops it, with no placeholder, retry or reset.
+/// A sealed 1:1 message that is a copy of one already opened (Sealed Sender v3 design §7.2) — the queue drops it,
+/// with no placeholder, retry or reset. [senderSnowchatId] is its certified sender (null only from a source that does
+/// not know it): the queue records the envelope consumed in that name before it acknowledges it (F-08, R-06).
 class SealedDuplicateException implements Exception {
-  const SealedDuplicateException();
+  const SealedDuplicateException([this.senderSnowchatId]);
 
+  final String? senderSnowchatId;
+
+  // The sender is not in the text: it ends up in log lines.
   @override
   String toString() => 'SealedDuplicateException';
+}
+
+/// A sealed 1:1 envelope that unsealed but whose Double Ratchet or prekey message does not parse
+/// (MalformedMessageException — A1, R-06). It says nothing about its sender: the queue acknowledges it with no
+/// record, retry, placeholder or session reset.
+class SealedMalformedException implements Exception {
+  const SealedMalformedException();
+
+  @override
+  String toString() => 'SealedMalformedException';
+}
+
+/// A sealed 1:1 message that decrypted but whose payload cannot be read (not a JSON object, a field of the wrong
+/// type — F-11, R-06). Its kept plaintext is already forgotten. Final and its sender's: the queue records it and
+/// acknowledges it, with no retry, placeholder or session reset.
+class SealedPayloadRefusedException implements Exception {
+  const SealedPayloadRefusedException(this.senderSnowchatId);
+
+  final String senderSnowchatId;
+
+  // The sender is not in the text: it ends up in log lines.
+  @override
+  String toString() => 'SealedPayloadRefusedException';
 }
 
 /// Every sealed 1:1 plaintext is padded to a multiple of this many bytes
@@ -360,6 +402,46 @@ class EncryptedMessageHandler {
     LinkPreview? linkPreview,
     Function(dynamic)? onAck,
   }) async {
+    // QA-13: one more attempt, sealed to the new key, when the server says
+    // the recipient has other keys now. Encrypted again from scratch: the
+    // refused envelope never reached anyone.
+    Future<void> attempt({required bool mayRefresh}) => _sendSealedMessageOnce(
+          recipientId: recipientId,
+          text: text,
+          clientMessageId: clientMessageId,
+          attachmentFileKey: attachmentFileKey,
+          type: type,
+          metadata: metadata,
+          ttlSeconds: ttlSeconds,
+          replyToId: replyToId,
+          replyToPreview: replyToPreview,
+          replyToSenderId: replyToSenderId,
+          nameCert: nameCert,
+          linkPreview: linkPreview,
+          onAck: _refreshOnKeyChange(
+            recipientId,
+            onAck,
+            mayRefresh ? () => attempt(mayRefresh: false) : null,
+          ),
+        );
+    await attempt(mayRefresh: true);
+  }
+
+  Future<void> _sendSealedMessageOnce({
+    required String recipientId,
+    required String text,
+    required String clientMessageId,
+    String? attachmentFileKey,
+    required MessageType type,
+    Map<String, dynamic>? metadata,
+    int? ttlSeconds,
+    String? replyToId,
+    String? replyToPreview,
+    String? replyToSenderId,
+    String? nameCert,
+    LinkPreview? linkPreview,
+    required Function(dynamic) onAck,
+  }) async {
     if (_sealedSenderService == null || _senderCertificateManager == null) {
       throw StateError('SealedSenderService or SenderCertificateManager not configured');
     }
@@ -436,9 +518,62 @@ class EncryptedMessageHandler {
     _socketManager.sendSealedMessage(
       recipientId: recipientId,
       sealedContent: base64Encode(sealedEnvelope),
+      recipientIdentityKey: recipientIdentityPubKey,
       expiresIn: ttlSeconds,
       onAck: onAck,
     );
+  }
+
+  /// QA-13: what the server answers for an envelope sealed to an identity
+  /// key the recipient no longer has (it restored its account on a new
+  /// device). The envelope was not stored: nobody could ever open it.
+  static const String recipientKeyChanged = 'RECIPIENT_KEY_CHANGED';
+
+  static bool _isRecipientKeyChanged(Object? response) =>
+      response is Map &&
+      response['error'] is Map &&
+      (response['error'] as Map)['code'] == recipientKeyChanged;
+
+  /// Directory lookups in progress after a RECIPIENT_KEY_CHANGED, one per
+  /// peer: the refusals of several envelopes in flight share it.
+  final Map<String, Future<void>> _keyRefreshes = {};
+
+  Future<void> _refreshRecipientKeys(String recipientId) =>
+      _keyRefreshes[recipientId] ??= _sessionManager
+          .ensureFreshSession(recipientId)
+          // A block body: a callback returning the removed future would make
+          // whenComplete wait for itself.
+          .whenComplete(() {
+            _keyRefreshes.remove(recipientId);
+          });
+
+  /// The ack handler of one sealed send. A RECIPIENT_KEY_CHANGED looks the
+  /// peer's identity up again (the session with the old identity is put
+  /// aside) and runs [resend] — the same content, sealed to the new key —
+  /// whose own ack then goes to [onAck]. Without [resend] (the second
+  /// attempt), or when the lookup or the resend fails, [onAck] gets the
+  /// refusal: the caller tries again later as for any refusal.
+  Function(dynamic) _refreshOnKeyChange(
+    String recipientId,
+    Function(dynamic)? onAck,
+    Future<void> Function()? resend,
+  ) {
+    return (response) {
+      if (!_isRecipientKeyChanged(response) || resend == null) {
+        onAck?.call(response);
+        return;
+      }
+      debugPrint('[E2EE:Sealed] ${logRef(recipientId)} has new keys — looking them up');
+      unawaited(() async {
+        try {
+          await _refreshRecipientKeys(recipientId);
+          await resend();
+        } catch (e) {
+          debugPrint('[E2EE:Sealed] resend after new keys failed (${e.runtimeType})');
+          onAck?.call(response);
+        }
+      }());
+    };
   }
 
   /// Seal [payload] — a whole inner JSON object with its own `type` (a
@@ -462,6 +597,27 @@ class EncryptedMessageHandler {
     required Map<String, dynamic> payload,
     required bool control,
     Function(dynamic)? onAck,
+  }) async {
+    // QA-13: one more attempt when the keys changed between the lookup and
+    // the send.
+    Future<void> attempt({required bool mayRefresh}) => _sendSealedPayloadOnce(
+          recipientId: recipientId,
+          payload: payload,
+          control: control,
+          onAck: _refreshOnKeyChange(
+            recipientId,
+            onAck,
+            mayRefresh ? () => attempt(mayRefresh: false) : null,
+          ),
+        );
+    await attempt(mayRefresh: true);
+  }
+
+  Future<void> _sendSealedPayloadOnce({
+    required String recipientId,
+    required Map<String, dynamic> payload,
+    required bool control,
+    required Function(dynamic) onAck,
   }) async {
     if (_sealedSenderService == null || _senderCertificateManager == null) {
       throw StateError('Sealed Sender not active');
@@ -502,6 +658,7 @@ class EncryptedMessageHandler {
     _socketManager.sendSealedMessage(
       recipientId: recipientId,
       sealedContent: base64Encode(sealedEnvelope),
+      recipientIdentityKey: recipientIdentityPubKey,
       control: control,
       onAck: onAck,
     );
@@ -655,6 +812,7 @@ class EncryptedMessageHandler {
   Future<bool> _sendSealedControl({
     required String recipientId,
     required Map<String, dynamic> payload,
+    bool mayRefresh = true,
   }) async {
     if (_sealedSenderService == null || _senderCertificateManager == null) {
       throw StateError(
@@ -700,7 +858,18 @@ class EncryptedMessageHandler {
     _socketManager.sendSealedMessage(
       recipientId: recipientId,
       sealedContent: base64Encode(sealedEnvelope),
+      recipientIdentityKey: recipientIdentityPubKey,
       control: true,
+      // QA-13: sent once more, sealed to the new key, when the peer has
+      // other keys now (a receipt, an unsend, a reset — best effort still).
+      onAck: _refreshOnKeyChange(
+        recipientId,
+        null,
+        mayRefresh
+            ? () => _sendSealedControl(
+                recipientId: recipientId, payload: payload, mayRefresh: false)
+            : null,
+      ),
     );
     return true;
   }
@@ -780,6 +949,9 @@ class EncryptedMessageHandler {
     _socketManager.sendSealedMessage(
       recipientId: recipientId,
       sealedContent: base64Encode(sealedEnvelope),
+      recipientIdentityKey: recipientIdentityPubKey,
+      // A RECIPIENT_KEY_CHANGED (QA-13) is false like any refusal: the v2
+      // outbox sends the invite again, after a fresh directory lookup.
       onAck: (response) {
         if (accepted.isCompleted) return;
         accepted.complete(response is Map && response['messageId'] is String);
@@ -900,11 +1072,14 @@ class EncryptedMessageHandler {
     // key made this envelope) — reveals sender identity + DR ciphertext.
     final UnsealedMessage unsealed;
     try {
-      unsealed = _sealedSenderService!.unseal(
-        receiver: receiver,
-        sealedEnvelope: sealedEnvelope,
-        expectedContext: sealedType1to1,
-        receivedAtMs: _serverReceivedAtMs(socketEvent),
+      unsealed = MainIsolateProbe.phaseSync(
+        'sealed.unseal',
+        () => _sealedSenderService!.unseal(
+          receiver: receiver,
+          sealedEnvelope: sealedEnvelope,
+          expectedContext: sealedType1to1,
+          receivedAtMs: _serverReceivedAtMs(socketEvent),
+        ),
       );
     } on StateError {
       // Design §6.2: no sender is known — nothing in anyone's name. It is not
@@ -939,9 +1114,12 @@ class EncryptedMessageHandler {
       // INSIDE the try so a Step-9 rejection (or a malformed prekey header) is
       // logged + rethrown on the same handled path as any decrypt failure; a
       // non-JSON ciphertext instead degrades to messageType 1 inside the helper.
-      final messageType = _sessionManager.signal.resolveSealedMessageType(
-        unsealed.drCiphertext,
-        unsealed.senderIdentityKey,
+      final messageType = MainIsolateProbe.phaseSync(
+        'sealed.messageType',
+        () => _sessionManager.signal.resolveSealedMessageType(
+          unsealed.drCiphertext,
+          unsealed.senderIdentityKey,
+        ),
       );
 
       // Step 5: Decrypt with Double Ratchet. The plaintext is kept with the
@@ -951,14 +1129,17 @@ class EncryptedMessageHandler {
       // is used — only a copy with nothing kept is a real duplicate.
       Uint8List plaintextBytes;
       try {
-        plaintextBytes = await _sessionManager.decrypt(
-          senderId,
-          senderDeviceId,
-          unsealed.drCiphertext,
-          messageType,
-          certifiedIdentityKey: unsealed.senderIdentityKey,
-          envelopeDeviceId: senderDeviceId,
-          keepOpenedAs: ekHash,
+        plaintextBytes = await MainIsolateProbe.phase(
+          messageType == 2 ? 'sealed.decrypt.prekey' : 'sealed.decrypt',
+          () => _sessionManager.decrypt(
+            senderId,
+            senderDeviceId,
+            unsealed.drCiphertext,
+            messageType,
+            certifiedIdentityKey: unsealed.senderIdentityKey,
+            envelopeDeviceId: senderDeviceId,
+            keepOpenedAs: ekHash,
+          ),
         );
       } on DuplicateMessageException {
         final kept = _sessionManager.openedFor(ekHash);
@@ -975,33 +1156,50 @@ class EncryptedMessageHandler {
       // X1: the certificate-authenticated sender is an account this user
       // blocked — refused before anything of it is acted on (a read
       // receipt, an unsend, a group invite, a contact notice, a message).
-      if (await _isBlocked(senderId)) throw const BlockedSenderException();
+      // F-11 (R-06): its kept plaintext goes at once — a refused message leaves
+      // no text behind.
+      if (await _isBlocked(senderId)) {
+        _sessionManager.forgetOpened(ekHash);
+        throw const BlockedSenderException();
+      }
 
       // A prekey message: the peer started a new session (first contact, a
       // reinstall, a reset) and may have lost what it knew of this account.
       if (messageType == 2) {
         try {
-          await onNewInboundSession?.call(senderId);
+          final noteSession = onNewInboundSession;
+          if (noteSession != null) {
+            await MainIsolateProbe.phase('sealed.newInboundSession', () => noteSession(senderId));
+          }
         } catch (e) {
           debugPrint('[E2EE:Sealed] new session not noted: ${e.runtimeType}');
         }
       }
 
-      // Step 6: Parse the decrypted JSON payload
-      final payload = jsonDecode(utf8.decode(plaintextBytes))
-          as Map<String, dynamic>;
+      // Step 6: Parse the decrypted JSON payload. One that is not a JSON
+      // object is refused in the sender's name (F-11, R-06): final, not a
+      // decrypt failure — no retry, placeholder or reset.
+      final Map<String, dynamic> payload;
+      try {
+        final decoded = jsonDecode(utf8.decode(plaintextBytes));
+        if (decoded is! Map<String, dynamic>) throw const FormatException('not a JSON object');
+        payload = decoded;
+      } catch (_) {
+        throw _refusePayload(senderId, ekHash);
+      }
 
       // Stage 4 (§6.4): the sender's organisation proof, whatever the payload
       // is — checked for the sender's confirmed key, kept when it verifies.
       final orgProof = payload['orgProof'];
       if (orgProof is String && onPeerOrgProof != null) {
         try {
-          await onPeerOrgProof!(senderId, orgProof);
+          await MainIsolateProbe.phase('sealed.orgProof', () => onPeerOrgProof!(senderId, orgProof));
         } catch (e) {
           debugPrint('[E2EE:Sealed] organisation proof not kept: ${e.runtimeType}');
         }
       }
       if (refuseUnconfirmed != null && await refuseUnconfirmed!(senderId)) {
+        _sessionManager.forgetOpened(ekHash);
         throw const BlockedSenderException();
       }
 
@@ -1009,231 +1207,18 @@ class EncryptedMessageHandler {
       // conversation id the envelope names.
       final resolvedConversationId = senderId;
 
-      // Sealed read receipt (2026-07-15): silent E2EE control — the peer
-      // read our messages. Surfaced via metadata so MessageQueue's control
-      // branch can flip outgoingStatus='read' and ACK. Detected BEFORE the
-      // generic Message build so it can never render as a phantom bubble.
-      if (payload['type'] == 'read_receipt') {
-        final rawIds = payload['readIds'];
-        final readIds = rawIds is List
-            ? rawIds.whereType<String>().take(maxReceiptIds).toList()
-            : <String>[];
-        return Message(
-          id: messageId,
-          conversationId: resolvedConversationId,
-          senderSnowchatId: senderId,
-          plaintext: '',
+      try {
+        return _messageFromPayload(
+          payload,
+          messageId: messageId,
+          senderId: senderId,
+          resolvedConversationId: resolvedConversationId,
           timestamp: timestamp,
-          type: MessageType.system,
-          status: MessageStatus.delivered,
-          metadata: {
-            '_isReadReceipt': true,
-            'readIds': readIds,
-          },
         );
+      } catch (_) {
+        // F-11 (R-06): a field of the wrong type — the payload is the sender's, the session is fine.
+        throw _refusePayload(senderId, ekHash);
       }
-
-      // Sealed delivery receipt (A-15): the peer stored our messages. Silent
-      // like the read receipt; surfaced via metadata so MessageQueue's control
-      // branch flips outgoingStatus 'sent' → 'delivered' and ACKs.
-      if (payload['type'] == 'delivery_receipt') {
-        final rawIds = payload['deliveredIds'];
-        final deliveredIds = rawIds is List
-            ? rawIds.whereType<String>().take(maxReceiptIds).toList()
-            : <String>[];
-        return Message(
-          id: messageId,
-          conversationId: resolvedConversationId,
-          senderSnowchatId: senderId,
-          plaintext: '',
-          timestamp: timestamp,
-          type: MessageType.system,
-          status: MessageStatus.delivered,
-          metadata: {
-            '_isDeliveryReceipt': true,
-            'deliveredIds': deliveredIds,
-          },
-        );
-      }
-
-      // Sealed unsend (2026-07-15): the sender is deleting-for-everyone. Silent
-      // E2EE control — surfaced via metadata so MessageQueue's control branch
-      // physically removes the referenced rows. Detected BEFORE the generic
-      // Message build so it can never render as a phantom bubble.
-      if (payload['type'] == 'delete') {
-        final rawIds = payload['deleteIds'];
-        final deleteIds =
-            rawIds is List ? rawIds.whereType<String>().toList() : <String>[];
-        return Message(
-          id: messageId,
-          conversationId: resolvedConversationId,
-          senderSnowchatId: senderId,
-          plaintext: '',
-          timestamp: timestamp,
-          type: MessageType.system,
-          status: MessageStatus.delivered,
-          metadata: {
-            '_isUnsend': true,
-            'deleteIds': deleteIds,
-          },
-        );
-      }
-
-      // Sealed session reset (2026-11-22): the peer re-established the
-      // session; decrypting this prekey message built it here. Surfaced via
-      // metadata so MessageQueue consumes it silently — never a bubble.
-      if (payload['type'] == 'session_reset') {
-        return Message(
-          id: messageId,
-          conversationId: resolvedConversationId,
-          senderSnowchatId: senderId,
-          plaintext: '',
-          timestamp: timestamp,
-          type: MessageType.system,
-          status: MessageStatus.delivered,
-          metadata: const {'_isSessionReset': true},
-        );
-      }
-
-      // Sealed delete-chat (2026-09-04): the peer deleted the whole 1:1 room.
-      // Silent E2EE control — surfaced via metadata so MessageQueue's control
-      // branch wipes the room + Signal session. Detected BEFORE the generic
-      // Message build so it can never render as a phantom bubble.
-      if (payload['type'] == 'delete_chat') {
-        return Message(
-          id: messageId,
-          conversationId: resolvedConversationId,
-          senderSnowchatId: senderId,
-          plaintext: '',
-          timestamp: timestamp,
-          type: MessageType.system,
-          status: MessageStatus.delivered,
-          metadata: const {'_isDeleteChat': true},
-        );
-      }
-
-      // Group protocol v2 invite: not a chat message. Surfaced via metadata
-      // so MessageQueue hands it to the v2 group actions and consumes it —
-      // detected BEFORE the generic Message build so it can never render as
-      // a bubble or create a 1:1 room.
-      if (payload['type'] == gv2InviteInnerType) {
-        final invite = payload['invite'];
-        return Message(
-          id: messageId,
-          conversationId: resolvedConversationId,
-          senderSnowchatId: senderId,
-          plaintext: '',
-          timestamp: timestamp,
-          type: MessageType.system,
-          status: MessageStatus.delivered,
-          metadata: {
-            '_isGroupInviteV2': true,
-            'invite': ?(invite is String ? invite : null),
-          },
-        );
-      }
-
-      // A community join request (design 2026-12-08 §3.5, appendix A.9):
-      // never a chat message — MessageQueue keeps it for the group actions,
-      // which check it. The requester is the authenticated sender; the name
-      // certificate rides along.
-      if (payload['type'] == gv2JoinRequestInnerType) {
-        final link = payload['link'];
-        final cert = payload['nameCert'];
-        return Message(
-          id: messageId,
-          conversationId: resolvedConversationId,
-          senderSnowchatId: senderId,
-          plaintext: '',
-          timestamp: timestamp,
-          type: MessageType.system,
-          status: MessageStatus.delivered,
-          metadata: {
-            '_isRosterJoinRequest': true,
-            'link': ?(link is String && payload['v'] == gv2JoinRequestVersion ? link : null),
-          },
-          peerNameCert: cert is String ? cert : null,
-        );
-      }
-
-      // Contact notices (design 2026-11-22 §5.2): the peer added this user
-      // (a request, or the acceptance of this user's request) or removed
-      // them. Never a chat message: surfaced via metadata so MessageQueue
-      // hands it to the contact store and consumes it — no room, no bubble,
-      // no unread. The name certificate rides along (§12.4).
-      final innerType = payload['type'];
-      if (innerType == contactAddedType || innerType == contactRemovedType) {
-        final cert = payload['nameCert'];
-        return Message(
-          id: messageId,
-          conversationId: resolvedConversationId,
-          senderSnowchatId: senderId,
-          plaintext: '',
-          timestamp: timestamp,
-          type: MessageType.system,
-          status: MessageStatus.delivered,
-          metadata: {
-            '_isContactNotice': true,
-            'notice': innerType,
-            'answer': contactNoticeIsAnswer(payload),
-          },
-          peerNameCert: cert is String ? cert : null,
-        );
-      }
-
-      // A message. An inner `type` this build does not know (a later build's
-      // structured payload) is consumed and never shown — no room, no
-      // bubble, no notification (§12.4).
-      final msgType =
-          innerType == null ? MessageType.text : _parseMessageType(innerType);
-      if (msgType == null) {
-        return Message(
-          id: messageId,
-          conversationId: resolvedConversationId,
-          senderSnowchatId: senderId,
-          plaintext: '',
-          timestamp: timestamp,
-          type: MessageType.system,
-          status: MessageStatus.delivered,
-          metadata: const {'_isUnknownType': true},
-        );
-      }
-      final text = payload['text'] as String? ?? '';
-      // SC-39 §2.1-3: the link preview the sender built, kept only when it
-      // passes the receiver's rules (a text message, an https url written in
-      // the body, the field limits, a JPEG of at most 16 KiB) — otherwise only
-      // the preview goes. Stored in the metadata without `pad`; a key of that
-      // name in the peer's own metadata never survives.
-      final msgMetadata = withLinkPreview(
-        _peerMetadata(payload['metadata']),
-        msgType == MessageType.text ? LinkPreview.accept(payload[linkPreviewWireKey], text) : null,
-      );
-      final ttlSeconds = payload['ttl'] as int?;
-      final replyToId = payload['replyToId'] as String?;
-      final replyToPreview = payload['replyToPreview'] as String?;
-      final replyToSenderId = payload['replyToSenderId'] as String?;
-      final peerClientId = payload['cid'] as String?;
-      final cert = payload['nameCert'];
-
-      return Message(
-        id: messageId,
-        conversationId: resolvedConversationId,
-        senderSnowchatId: senderId,
-        plaintext: text,
-        timestamp: timestamp,
-        type: msgType,
-        status: MessageStatus.delivered,
-        metadata: msgMetadata,
-        expiresAt: ttlSeconds != null
-            ? timestamp.add(Duration(seconds: ttlSeconds))
-            : null,
-        ttlSeconds: ttlSeconds,
-        replyToId: replyToId,
-        replyToPreview: replyToPreview,
-        replyToSenderId: replyToSenderId,
-        peerClientId: peerClientId,
-        peerNameCert: cert is String ? cert : null,
-      );
     } on IdentityBindingInvalidException {
       // B-2 hard failure — must reach the queue unwrapped so it is ACKed as a
       // terminal rejection (no retry request, no session reset).
@@ -1241,12 +1226,20 @@ class EncryptedMessageHandler {
     } on BlockedSenderException {
       // X1 — terminal as well: unwrapped, acknowledged, never answered.
       rethrow;
+    } on SealedPayloadRefusedException {
+      // F-11 (R-06) — terminal: recorded and acknowledged by the queue.
+      rethrow;
     } catch (e, st) {
+      // A1 (R-06): a Double Ratchet or prekey message that does not parse says
+      // nothing about its sender — refused, nothing in anyone's name.
+      if (e is MalformedMessageException) throw const SealedMalformedException();
       // Sealed Sender v3 design §7.2: a copy of a message already opened —
-      // dropped silently by the queue, no failure of anyone's.
+      // dropped silently by the queue, no failure of anyone's. It carries the
+      // certified sender (F-08): a session established with that identity key
+      // recognised it, so the queue records it before the ACK.
       if (e is DuplicateMessageException ||
           (e is DuplicatePreKeyMessageException && e.alreadySeen)) {
-        throw const SealedDuplicateException();
+        throw SealedDuplicateException(senderId);
       }
       // X1 (Sealed Sender v3 design §6.3): a failure of an account this user
       // blocked leaves no trace either — no placeholder, retry or reset.
@@ -1259,6 +1252,274 @@ class EncryptedMessageHandler {
       // usual and, at the end, drops it without a placeholder or a reset.
       final attributed = await _sessionManager.attributeFailure(senderId, unsealed.senderIdentityKey);
       throw SealedDecryptException(attributed ? senderId : null, senderDeviceId, e);
+    }
+  }
+
+  /// F-11 (R-06): a decrypted payload that cannot be read — forgotten from the opened journal at once (the refused
+  /// plaintext is not kept), refused in its sender's name: the outcome is final, so the queue records it and
+  /// acknowledges it, with no retry, placeholder or session reset (the session is fine; the payload is not).
+  SealedPayloadRefusedException _refusePayload(String senderId, Uint8List ekHash) {
+    _sessionManager.forgetOpened(ekHash);
+    return SealedPayloadRefusedException(senderId);
+  }
+
+  /// The message, control or notice a decrypted 1:1 [payload] of [senderId] stands for (contract §12.4). Pure: it
+  /// reads the payload only, so whatever it throws (a field of the wrong type) is the payload's — the caller refuses
+  /// it ([_refusePayload]).
+  Message _messageFromPayload(
+    Map<String, dynamic> payload, {
+    required String messageId,
+    required String senderId,
+    required String resolvedConversationId,
+    required DateTime timestamp,
+  }) {
+    // Sealed read receipt (2026-07-15): silent E2EE control — the peer
+    // read our messages. Surfaced via metadata so MessageQueue's control
+    // branch can flip outgoingStatus='read' and ACK. Detected BEFORE the
+    // generic Message build so it can never render as a phantom bubble.
+    if (payload['type'] == 'read_receipt') {
+      final rawIds = payload['readIds'];
+      final readIds = rawIds is List
+          ? rawIds.whereType<String>().take(maxReceiptIds).toList()
+          : <String>[];
+      return Message(
+        id: messageId,
+        conversationId: resolvedConversationId,
+        senderSnowchatId: senderId,
+        plaintext: '',
+        timestamp: timestamp,
+        type: MessageType.system,
+        status: MessageStatus.delivered,
+        metadata: {
+          '_isReadReceipt': true,
+          'readIds': readIds,
+        },
+      );
+    }
+
+    // Sealed delivery receipt (A-15): the peer stored our messages. Silent
+    // like the read receipt; surfaced via metadata so MessageQueue's control
+    // branch flips outgoingStatus 'sent' → 'delivered' and ACKs.
+    if (payload['type'] == 'delivery_receipt') {
+      final rawIds = payload['deliveredIds'];
+      final deliveredIds = rawIds is List
+          ? rawIds.whereType<String>().take(maxReceiptIds).toList()
+          : <String>[];
+      return Message(
+        id: messageId,
+        conversationId: resolvedConversationId,
+        senderSnowchatId: senderId,
+        plaintext: '',
+        timestamp: timestamp,
+        type: MessageType.system,
+        status: MessageStatus.delivered,
+        metadata: {
+          '_isDeliveryReceipt': true,
+          'deliveredIds': deliveredIds,
+        },
+      );
+    }
+
+    // Sealed unsend (2026-07-15): the sender is deleting-for-everyone. Silent
+    // E2EE control — surfaced via metadata so MessageQueue's control branch
+    // physically removes the referenced rows. Detected BEFORE the generic
+    // Message build so it can never render as a phantom bubble.
+    if (payload['type'] == 'delete') {
+      final rawIds = payload['deleteIds'];
+      final deleteIds =
+          rawIds is List ? rawIds.whereType<String>().toList() : <String>[];
+      return Message(
+        id: messageId,
+        conversationId: resolvedConversationId,
+        senderSnowchatId: senderId,
+        plaintext: '',
+        timestamp: timestamp,
+        type: MessageType.system,
+        status: MessageStatus.delivered,
+        metadata: {
+          '_isUnsend': true,
+          'deleteIds': deleteIds,
+        },
+      );
+    }
+
+    // Sealed session reset (2026-11-22): the peer re-established the
+    // session; decrypting this prekey message built it here. Surfaced via
+    // metadata so MessageQueue consumes it silently — never a bubble.
+    if (payload['type'] == 'session_reset') {
+      return Message(
+        id: messageId,
+        conversationId: resolvedConversationId,
+        senderSnowchatId: senderId,
+        plaintext: '',
+        timestamp: timestamp,
+        type: MessageType.system,
+        status: MessageStatus.delivered,
+        metadata: const {'_isSessionReset': true},
+      );
+    }
+
+    // Sealed delete-chat (2026-09-04): the peer deleted the whole 1:1 room.
+    // Silent E2EE control — surfaced via metadata so MessageQueue's control
+    // branch wipes the room + Signal session. Detected BEFORE the generic
+    // Message build so it can never render as a phantom bubble.
+    if (payload['type'] == 'delete_chat') {
+      return Message(
+        id: messageId,
+        conversationId: resolvedConversationId,
+        senderSnowchatId: senderId,
+        plaintext: '',
+        timestamp: timestamp,
+        type: MessageType.system,
+        status: MessageStatus.delivered,
+        metadata: const {'_isDeleteChat': true},
+      );
+    }
+
+    // Group protocol v2 invite: not a chat message. Surfaced via metadata
+    // so MessageQueue hands it to the v2 group actions and consumes it —
+    // detected BEFORE the generic Message build so it can never render as
+    // a bubble or create a 1:1 room.
+    if (payload['type'] == gv2InviteInnerType) {
+      final invite = payload['invite'];
+      return Message(
+        id: messageId,
+        conversationId: resolvedConversationId,
+        senderSnowchatId: senderId,
+        plaintext: '',
+        timestamp: timestamp,
+        type: MessageType.system,
+        status: MessageStatus.delivered,
+        metadata: {
+          '_isGroupInviteV2': true,
+          'invite': ?(invite is String ? invite : null),
+        },
+      );
+    }
+
+    // A community join request (design 2026-12-08 §3.5, appendix A.9):
+    // never a chat message — MessageQueue keeps it for the group actions,
+    // which check it. The requester is the authenticated sender; the name
+    // certificate rides along.
+    if (payload['type'] == gv2JoinRequestInnerType) {
+      final link = payload['link'];
+      final cert = payload['nameCert'];
+      return Message(
+        id: messageId,
+        conversationId: resolvedConversationId,
+        senderSnowchatId: senderId,
+        plaintext: '',
+        timestamp: timestamp,
+        type: MessageType.system,
+        status: MessageStatus.delivered,
+        metadata: {
+          '_isRosterJoinRequest': true,
+          'link': ?(link is String && payload['v'] == gv2JoinRequestVersion ? link : null),
+        },
+        peerNameCert: cert is String ? cert : null,
+      );
+    }
+
+    // Contact notices (design 2026-11-22 §5.2): the peer added this user
+    // (a request, or the acceptance of this user's request) or removed
+    // them. Never a chat message: surfaced via metadata so MessageQueue
+    // hands it to the contact store and consumes it — no room, no bubble,
+    // no unread. The name certificate rides along (§12.4).
+    final innerType = payload['type'];
+    if (innerType == contactAddedType || innerType == contactRemovedType) {
+      final cert = payload['nameCert'];
+      return Message(
+        id: messageId,
+        conversationId: resolvedConversationId,
+        senderSnowchatId: senderId,
+        plaintext: '',
+        timestamp: timestamp,
+        type: MessageType.system,
+        status: MessageStatus.delivered,
+        metadata: {
+          '_isContactNotice': true,
+          'notice': innerType,
+          'answer': contactNoticeIsAnswer(payload),
+        },
+        peerNameCert: cert is String ? cert : null,
+      );
+    }
+
+    // A message. An inner `type` this build does not know (a later build's
+    // structured payload) is consumed and never shown — no room, no
+    // bubble, no notification (§12.4).
+    final msgType =
+        innerType == null ? MessageType.text : _parseMessageType(innerType);
+    if (msgType == null) {
+      return Message(
+        id: messageId,
+        conversationId: resolvedConversationId,
+        senderSnowchatId: senderId,
+        plaintext: '',
+        timestamp: timestamp,
+        type: MessageType.system,
+        status: MessageStatus.delivered,
+        metadata: const {'_isUnknownType': true},
+      );
+    }
+    final text = payload['text'] as String? ?? '';
+    // SC-39 §2.1-3: the link preview the sender built, kept only when it
+    // passes the receiver's rules (a text message, an https url written in
+    // the body, the field limits, a JPEG of at most 16 KiB) — otherwise only
+    // the preview goes. Stored in the metadata without `pad`; a key of that
+    // name in the peer's own metadata never survives.
+    final msgMetadata = withLinkPreview(
+      _peerMetadata(payload['metadata']),
+      msgType == MessageType.text ? LinkPreview.accept(payload[linkPreviewWireKey], text) : null,
+    );
+    final ttlSeconds = payload['ttl'] as int?;
+    final replyToId = payload['replyToId'] as String?;
+    final replyToPreview = payload['replyToPreview'] as String?;
+    final replyToSenderId = payload['replyToSenderId'] as String?;
+    final peerClientId = payload['cid'] as String?;
+    final cert = payload['nameCert'];
+
+    return Message(
+      id: messageId,
+      conversationId: resolvedConversationId,
+      senderSnowchatId: senderId,
+      plaintext: text,
+      timestamp: timestamp,
+      type: msgType,
+      status: MessageStatus.delivered,
+      metadata: msgMetadata,
+      expiresAt: ttlSeconds != null
+          ? timestamp.add(Duration(seconds: ttlSeconds))
+          : null,
+      ttlSeconds: ttlSeconds,
+      replyToId: replyToId,
+      replyToPreview: replyToPreview,
+      replyToSenderId: replyToSenderId,
+      peerClientId: peerClientId,
+      peerNameCert: cert is String ? cert : null,
+    );
+  }
+
+  /// F-08 (R-06): the certified sender of a 1:1 row's sealed envelope — unsealed only, no decrypt and no state
+  /// change — or null when it does not unseal (or there is no envelope, no service or no identity yet). The queue
+  /// checks a redelivered row's envelope against the sender of the row it stored before it records it consumed.
+  String? sealedSenderOf(Map<String, dynamic> event) {
+    final service = _sealedSenderService;
+    final receiver = _sessionManager.signal.sealingIdentity;
+    if (service == null || receiver == null) return null;
+    try {
+      final envelope = sealedEnvelopeOf(event);
+      if (envelope == null) return null;
+      return service
+          .unseal(
+            receiver: receiver,
+            sealedEnvelope: envelope,
+            expectedContext: sealedType1to1,
+            receivedAtMs: _serverReceivedAtMs(event),
+          )
+          .senderSnowchatId;
+    } catch (_) {
+      return null;
     }
   }
 

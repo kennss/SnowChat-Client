@@ -10,11 +10,14 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-11-22
-/// @lastUpdated 2026-11-22 (askStartupPrompts — notifications then the microphone, one prompt at a time: two notification requests at once made Android answer the microphone \"denied\" behind the dialog on the first 1005 run). Earlier 2026-11-22
+/// @lastUpdated 2026-12-11 (QA-1: the start prompts wait for allowStartupPrompts() — the main screen allows them at once for an install that asked before, after an explanation for one that never did; nothing is asked on Welcome). Earlier 2026-11-22 (askStartupPrompts — notifications then the microphone, one prompt at a time: two notification requests at once made Android answer the microphone \"denied\" behind the dialog on the first 1005 run). Earlier 2026-11-22
 ///
 /// @functions
 ///  - askStartupPrompts(): the system prompts of a start, one at a time —
-///    notifications, then the microphone (once)
+///    notifications, then the microphone (once) — after allowStartupPrompts()
+///  - allowStartupPrompts() / startupPromptsAllowed / startupPromptsAsked(): QA-1 — the prompts wait
+///    until the app says so: at once for an install that asked before, after the explanation for one
+///    that has an account but never asked; never before there is an account (Welcome)
 ///  - askMicrophoneOnce(): the system prompt on the first run; nothing after
 ///  - microphoneGranted(): whether the microphone may be used now (no prompt)
 ///
@@ -45,6 +48,7 @@
 ///    every start after a "deny".
 library;
 
+import 'dart:async';
 import 'dart:io';
 
 import 'package:firebase_messaging/firebase_messaging.dart';
@@ -58,6 +62,31 @@ const String _markerName = 'microphone_permission_asked';
 Future<void>? _asking;
 Future<void>? _startup;
 
+/// QA-1: completed when the start prompts may be shown (allowStartupPrompts).
+final Completer<void> _promptsAllowed = Completer<void>();
+
+/// QA-1: the start prompts may be shown now. The first run asked them before
+/// Welcome, with nothing on screen to say why; now the main screen allows them
+/// — at once when this install asked before, after a short explanation when
+/// it never did. Safe to call more than once.
+void allowStartupPrompts() {
+  if (!_promptsAllowed.isCompleted) _promptsAllowed.complete();
+}
+
+/// Whether [allowStartupPrompts] was called.
+bool get startupPromptsAllowed => _promptsAllowed.isCompleted;
+
+/// Whether this install has asked the start prompts before (the microphone
+/// marker). False when that cannot be read.
+Future<bool> startupPromptsAsked() async {
+  try {
+    final dir = await getApplicationDocumentsDirectory();
+    return await File(p.join(dir.path, _markerName)).exists();
+  } catch (_) {
+    return false;
+  }
+}
+
 /// The system prompts of a start, one at a time: notifications (asked on
 /// every start; the system shows nothing once decided — iOS also registers
 /// for APNs on it), then the microphone on the first run. The only place
@@ -65,6 +94,8 @@ Future<void>? _startup;
 Future<void> askStartupPrompts() => _startup ??= _askStartup();
 
 Future<void> _askStartup() async {
+  // QA-1: not before the app allows it (an account exists, the user was told).
+  await _promptsAllowed.future;
   try {
     final settings = await FirebaseMessaging.instance.requestPermission(
       alert: true,

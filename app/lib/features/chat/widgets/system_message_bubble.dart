@@ -4,7 +4,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-03-31
-/// @lastUpdated 2026-12-09 (a group line falls back to the names written with it — byName / aboutName, I-8 — before a short snowId). Earlier 2026-12-07 (_PeerRenamedLine: a 1:1 peer's rename — "<from> changed their name to <to>", the
+/// @lastUpdated 2026-12-11 (QA-17: an acted-on "you" is lower case; QA-8: an acted-on account nobody here knows reads "someone"). Earlier 2026-12-09 (a group line falls back to the names written with it — byName / aboutName, I-8 — before a short snowId). Earlier 2026-12-07 (_PeerRenamedLine: a 1:1 peer's rename — "<from> changed their name to <to>", the
 ///              name this user gives the peer first when there is one, "Same account — SnowChat ID
 ///              unchanged" under it; a tap opens the safety number — design
 ///              2026-12-07-nickname-rename-notice-alias §3).
@@ -378,9 +378,12 @@ class _Gv2EventLine extends ConsumerWidget {
     final known = ref.watch(gv2KnownNamesProvider);
     final members = ref.watch(groupDetailProvider(message.conversationId)).members;
 
-    String name(Object? snowId, Object? written) {
-      if (snowId is! String || snowId.isEmpty) return 'Someone';
-      if (snowId == me) return 'You';
+    // QA-17: the acting account begins the line ("You"); the one acted on
+    // sits in the middle ("you"). QA-8: an account acted on that nobody here
+    // knows a name for reads "someone", never a short id.
+    String name(Object? snowId, Object? written, {bool object = false}) {
+      if (snowId is! String || snowId.isEmpty) return object ? 'someone' : 'Someone';
+      if (snowId == me) return object ? 'you' : 'You';
       String? nickname;
       for (final m in members) {
         if (m.snowchatId == snowId) nickname = m.displayName;
@@ -388,18 +391,19 @@ class _Gv2EventLine extends ConsumerWidget {
       // The name written with the line (the sink's, I-8) comes after the
       // names known now: it is what this device knew of a member that has
       // no row any more.
-      return gv2DisplayName(
-        snowId,
-        known: known,
-        nickname: nickname ?? (written is String && written.isNotEmpty ? written : null),
-      );
+      final fallback = nickname ?? (written is String && written.isNotEmpty ? written : null);
+      final knownName = known[snowId];
+      if (object && fallback == null && (knownName == null || knownName.isEmpty)) {
+        return 'someone';
+      }
+      return gv2DisplayName(snowId, known: known, nickname: fallback);
     }
 
     final title = metadata['title'];
     final text = gv2EventText(
       event: metadata['gv2Event'] as String,
       by: name(metadata['by'], metadata['byName']),
-      about: name(metadata['about'], metadata['aboutName']),
+      about: name(metadata['about'], metadata['aboutName'], object: true),
       title: title is String ? title : null,
     );
     return SystemMessageBubble._plainLine(text ?? message.plaintext);

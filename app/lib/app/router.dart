@@ -3,7 +3,9 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-03-29
-/// @lastUpdated 2026-12-09 (/org-enroll[?restore=true]: joining an organisation — OrgEnrollScreen, stage 3-2).
+/// @lastUpdated 2026-12-11 (_CallRouteHost pops at idle only while /call is the top route — after the listener popped it, a second pop took the chat under it; QA-1: the main shell allows the start prompts — explained first to an install that never asked; the restore notice waits for it). Earlier 2026-12-10 (the Communities tab shows a badge: the join requests waiting for this admin and the
+///              community invitations waiting for this account). Earlier 2026-12-09 (/org-enroll[?restore=true]: joining an
+///              organisation — OrgEnrollScreen, stage 3-2).
 ///              Earlier 2026-12-09 (/discover-communities: public listings — DiscoverCommunitiesScreen, design 2026-12-08 §3.10). Earlier 2026-12-09 (/create-group?startOver=<groupId>: start a group over, design 2026-12-08 §6.6). Earlier 2026-12-08 (/join?l=<link>: a community request link — JoinCommunityScreen; communities are group protocol v2 rosters: /contacts is CommunityListScreen (?expand=<groupId>), /create-community, /create-group?roster=<groupId>; the server community routes — /add-channel, /create-channel, /channel-info, /channel-admin, /invite, /join-with-code, /invite-link — are gone; the friend screens live in features/contacts). Earlier 2026-12-01 (SC-37: no /pin-login or /pin-reset — the app lock is AppLockGate alone,
 ///              over every route, the cold start included; the start route is /chat (or onboarding /
 ///              passcode setup); no deeplink rewrite in redirect / errorBuilder — Flutter's own deep
@@ -59,6 +61,9 @@ import '../features/group/screens/add_group_members_screen.dart';
 import '../features/community/screens/community_list_screen.dart';
 import '../features/community/screens/join_community_screen.dart';
 import '../features/community/screens/discover_communities_screen.dart';
+import '../features/group/providers/gv2_group_provider.dart'
+    show gv2InvitesProvider, gv2WaitingRequestsProvider;
+import '../core/group_v2/gv2_keys.dart' show Gv2GroupKind;
 import '../features/contacts/screens/friend_list_screen.dart';
 import '../features/contacts/screens/add_friend_screen.dart';
 import '../features/contacts/screens/blocked_contacts_screen.dart';
@@ -74,6 +79,7 @@ import '../features/ai/screens/ai_onboarding_screen.dart';
 import '../features/call/screens/call_screen_for.dart';
 import '../features/security/screens/verify_identity_screen.dart';
 import 'providers.dart';
+import 'startup_prompts_explainer.dart';
 import 'viewing_route_observer.dart';
 
 /// Public so app.dart's securityAlert and other global dialog sites can use it.
@@ -387,6 +393,13 @@ class _MainShellState extends ConsumerState<_MainShell> {
   @override
   void initState() {
     super.initState();
+    // QA-1: the start prompts (notifications, microphone) only now that there
+    // is an account — explained first when this install never asked. Before
+    // the restore notice, so the two never stack.
+    _startupPrompts = Future<void>(() async {
+      await WidgetsBinding.instance.endOfFrame;
+      if (mounted) await allowStartupPromptsFromShell(context);
+    });
     // The contact restore of a new install is told once (design §5.10) —
     // also when it finished before this shell was built.
     _restoreNotice = ref.listenManual<AsyncValue<ContactRestoreReport?>>(
@@ -399,6 +412,10 @@ class _MainShellState extends ConsumerState<_MainShell> {
     );
   }
 
+  /// QA-1: the start prompts' explanation (see initState); the restore notice
+  /// waits for it.
+  late final Future<void> _startupPrompts;
+
   @override
   void dispose() {
     _restoreNotice?.close();
@@ -409,6 +426,7 @@ class _MainShellState extends ConsumerState<_MainShell> {
     if (_restoreNoticeShown) return;
     _restoreNoticeShown = true;
     WidgetsBinding.instance.addPostFrameCallback((_) async {
+      await _startupPrompts;
       if (!mounted) return;
       final retry = await showContactRestoreNotice(context, report);
       final backup = ref.read(contactBackupProvider);
@@ -432,6 +450,11 @@ class _MainShellState extends ConsumerState<_MainShell> {
     final currentIndex = _tabOf(widget.location);
     // Received friend requests waiting for an answer (this device's list).
     final friendBadge = ref.watch(pendingFriendBadgeProvider).valueOrNull ?? 0;
+    // What waits on the Communities tab: join requests this admin decides and
+    // community invitations this account has not answered.
+    final communityBadge =
+        (ref.watch(gv2WaitingRequestsProvider).valueOrNull?.length ?? 0) +
+            ref.watch(gv2InvitesProvider).where((i) => i.kind == Gv2GroupKind.roster).length;
 
     return Scaffold(
       body: widget.child,
@@ -466,9 +489,17 @@ class _MainShellState extends ConsumerState<_MainShell> {
               ),
               label: 'Friends',
             ),
-            const BottomNavigationBarItem(
-              icon: Icon(Icons.forum_rounded),
-              activeIcon: Icon(Icons.forum_rounded),
+            BottomNavigationBarItem(
+              icon: Badge(
+                isLabelVisible: communityBadge > 0,
+                label: Text(communityBadge > 99 ? '99+' : '$communityBadge'),
+                child: const Icon(Icons.forum_rounded),
+              ),
+              activeIcon: Badge(
+                isLabelVisible: communityBadge > 0,
+                label: Text(communityBadge > 99 ? '99+' : '$communityBadge'),
+                child: const Icon(Icons.forum_rounded),
+              ),
               label: 'Communities',
             ),
             const BottomNavigationBarItem(
@@ -540,7 +571,13 @@ class _CallRouteHost extends ConsumerWidget {
     // listener never fires. Scheduling a pop every time the router build
     // itself hits idle covers every path.
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (context.mounted && context.canPop()) {
+      // Only while /call is still the top route: when the listener above
+      // already popped it (the usual end of a call), this build runs during
+      // its exit — a second pop took the chat under it too, and the user
+      // landed one screen further back after every call.
+      if (context.mounted &&
+          (ModalRoute.of(context)?.isCurrent ?? false) &&
+          context.canPop()) {
         context.pop();
       }
     });

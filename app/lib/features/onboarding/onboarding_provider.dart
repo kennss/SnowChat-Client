@@ -3,7 +3,16 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-03-29
-/// @lastUpdated 2026-12-09 (an organisation's refused or missing enrolment is told as such in createIdentity()
+/// @lastUpdated 2026-12-11 (QA-4: the "account in use" text names what the user can do — reset the other phone, or try again when it is offline (there is no Log out); QA-30: a restore that stops after it wrote the identity (the account is in use on
+///              another device — 403 — or any later failure) takes the identity off this device again: "Create New
+///              Identity" reused it and tried to log in to that other account. QA-26: the prekey upload has no time limit of its own — making 100 keys on a slow
+///              phone took longer than the 30 s that covered it, sign-up said it failed and the upload
+///              finished afterwards; only network errors and an upload that did not run are retried, and
+///              uploadPreKeys() saying "not sent" is a failure. Errors have a kind (OnboardingErrorKind):
+///              the screen offers "Try again" for one that may pass next time. A new account is
+///              remembered (signupNewAccountKey) until its contact backup is written, so a retry the
+///              server answers "already exists" is still a new account — no false "No backup found").
+///              Earlier 2026-12-09 (an organisation's refused or missing enrolment is told as such in createIdentity()
 ///              and registerAndAuthenticate() — stage 3-2). Earlier 2026-12-07 (setProfile keeps the name the server answers for PUT /users/profile — as stored,
 ///              not as typed; a name claimed at registration is set from this account's own name
 ///              certificate — NameCertService.onOwnName; design 2026-12-07-nickname-rename-notice-alias
@@ -31,7 +40,8 @@
 ///  - restoreIdentity(): restore identity from mnemonic, authenticate, upload prekeys
 ///  - proceedToVerify(): advance to verification step
 ///  - completeVerification(): finish verification and complete onboarding
-///  - _uploadPreKeysWithRetry(): upload prekeys (up to 3 retries)
+///  - _uploadPreKeysWithRetry(): upload prekeys (3 attempts on network errors; no time limit on making the keys)
+///  - OnboardingErrorKind: what the user can do about an error (try again, change the nickname, nothing here)
 
 import 'dart:async';
 import 'dart:io';
@@ -48,6 +58,27 @@ import '../../core/diagnostics/log_ref.dart';
 import '../../core/org/org_enrollment.dart';
 
 // --- Onboarding state ---
+
+/// What the user can do about an onboarding error.
+enum OnboardingErrorKind {
+  /// May pass when tried again (network, server, key registration).
+  retry,
+
+  /// The nickname is taken: choose another.
+  nickname,
+
+  /// Trying again changes nothing (an organisation refused the enrolment,
+  /// another device holds the account, no recovery phrase on this device).
+  stop,
+}
+
+/// The prekey upload did not succeed after its attempts (QA-26).
+class PreKeyUploadFailed implements Exception {
+  const PreKeyUploadFailed(this.reason);
+  final String reason;
+  @override
+  String toString() => 'PreKeyUploadFailed: $reason';
+}
 
 enum OnboardingStep {
   welcome,
@@ -66,6 +97,9 @@ class OnboardingState {
   final bool isLoading;
   final String? error;
 
+  /// What the user can do about [error] (null when there is none).
+  final OnboardingErrorKind? errorKind;
+
   /// True if restore created a new user on server (needs nickname setup).
   final bool isNewUserFromRestore;
 
@@ -76,6 +110,7 @@ class OnboardingState {
     this.displayName,
     this.isLoading = false,
     this.error,
+    this.errorKind,
     this.isNewUserFromRestore = false,
   });
 
@@ -86,6 +121,7 @@ class OnboardingState {
     String? displayName,
     bool? isLoading,
     String? error,
+    OnboardingErrorKind? errorKind,
     bool? isNewUserFromRestore,
   }) {
     return OnboardingState(
@@ -95,6 +131,8 @@ class OnboardingState {
       displayName: displayName ?? this.displayName,
       isLoading: isLoading ?? this.isLoading,
       error: error,
+      // Like [error], cleared unless given — and only kept with an error.
+      errorKind: error == null ? null : (errorKind ?? OnboardingErrorKind.retry),
       isNewUserFromRestore:
           isNewUserFromRestore ?? this.isNewUserFromRestore,
     );
@@ -104,7 +142,12 @@ class OnboardingState {
 class OnboardingNotifier extends StateNotifier<OnboardingState> {
   final Ref _ref;
 
-  OnboardingNotifier(this._ref) : super(const OnboardingState());
+  OnboardingNotifier(this._ref, {Duration uploadRetryStep = const Duration(seconds: 2)})
+      : _uploadRetryStep = uploadRetryStep,
+        super(const OnboardingState());
+
+  /// The wait before upload attempt n + 1 is n times this.
+  final Duration _uploadRetryStep;
 
   /// Store the nickname and the app passcode ([kind], salted Argon2id —
   /// PasscodeStore; never the passcode itself), and keep displayName in
@@ -204,6 +247,7 @@ class OnboardingNotifier extends StateNotifier<OnboardingState> {
             isLoading: false,
             error: 'This device holds an account without its recovery phrase. '
                 'Restore it instead.',
+            errorKind: OnboardingErrorKind.stop,
           );
           return;
         }
@@ -220,12 +264,17 @@ class OnboardingNotifier extends StateNotifier<OnboardingState> {
       var newAccount = true;
       try {
         await authService.register(displayName: name);
+        await _rememberNewAccount();
         debugPrint('[Onboarding] Server registration successful');
       } on OrgEnrollmentRefused catch (e) {
-        state = state.copyWith(isLoading: false, error: e.message);
+        state = state.copyWith(
+            isLoading: false, error: e.message, errorKind: OnboardingErrorKind.stop);
         return;
       } on OrgEnrollmentRequired {
-        state = state.copyWith(isLoading: false, error: _enrollmentRequired);
+        state = state.copyWith(
+            isLoading: false,
+            error: _enrollmentRequired,
+            errorKind: OnboardingErrorKind.stop);
         return;
       } catch (e) {
         // Extract error message from DioException response body
@@ -235,21 +284,26 @@ class OnboardingNotifier extends StateNotifier<OnboardingState> {
         }
         if (hadIdentity && errMsg.contains('already exists')) {
           // The identity on this device is an account the server knows:
-          // log in with it (never a new one in its place).
-          newAccount = false;
-          debugPrint('[Onboarding] Account exists, proceeding to auth');
+          // log in with it (never a new one in its place). It is still a new
+          // account when an earlier attempt on this device registered it and
+          // stopped before its contact backup was written (QA-26).
+          newAccount = await _isRememberedNewAccount();
+          debugPrint('[Onboarding] Account exists, proceeding to auth '
+              '(new account: $newAccount)');
         } else if (errMsg.contains('nickname') || errMsg.contains('already taken') ||
             errMsg.contains('displayname') || errMsg.contains('duplicate')) {
           state = state.copyWith(
             isLoading: false,
             error: 'This nickname is already taken. Please choose a different one.',
+            errorKind: OnboardingErrorKind.nickname,
           );
           return;
         } else {
           debugPrint('[Onboarding] Server registration failed: $e');
           state = state.copyWith(
             isLoading: false,
-            error: 'Registration failed. Please try again.',
+            error: 'Registration failed. Check your connection and try again.',
+            errorKind: OnboardingErrorKind.retry,
           );
           return;
         }
@@ -275,15 +329,18 @@ class OnboardingNotifier extends StateNotifier<OnboardingState> {
         if (newAccount) {
           await _ref.read(contactBackupProvider).markNewAccount();
         }
-      } on StateError catch (e) {
-        // PreKey upload exhausted retries — placeholder identity would
-        // remain on the server, breaking group E2EE. Stop the flow and
-        // show a real error so the user can retry the entire onboarding.
+        await _forgetNewAccount();
+      } on PreKeyUploadFailed catch (e) {
+        // PreKey upload exhausted its attempts — placeholder identity would
+        // remain on the server, breaking E2EE. Stop the flow and show a real
+        // error; "Try again" runs createIdentity() again with the same
+        // identity (the server already knows it: it logs in and uploads).
         debugPrint('[Onboarding] PreKey upload fatal: $e');
         state = state.copyWith(
           isLoading: false,
           error: 'Could not register encryption keys with the server. '
               'Please check your connection and try again.',
+          errorKind: OnboardingErrorKind.retry,
         );
         return;
       } catch (e) {
@@ -291,6 +348,7 @@ class OnboardingNotifier extends StateNotifier<OnboardingState> {
         state = state.copyWith(
           isLoading: false,
           error: 'Authentication failed. Please try again.',
+          errorKind: OnboardingErrorKind.retry,
         );
         return;
       }
@@ -305,6 +363,7 @@ class OnboardingNotifier extends StateNotifier<OnboardingState> {
       state = state.copyWith(
         isLoading: false,
         error: 'Failed to create identity: $e',
+        errorKind: OnboardingErrorKind.retry,
       );
     }
   }
@@ -312,6 +371,18 @@ class OnboardingNotifier extends StateNotifier<OnboardingState> {
   /// Restore identity from mnemonic words, then authenticate with server.
   Future<void> restoreIdentity(List<String> words) async {
     state = state.copyWith(isLoading: true, error: null);
+
+    // QA-30: whether this restore wrote the identity — then a restore that
+    // stops leaves nothing of that account on this device.
+    var restoredHere = false;
+    Future<void> undoRestore() async {
+      if (!restoredHere) return;
+      try {
+        await _ref.read(identityManagerProvider).deleteIdentity();
+      } catch (e) {
+        debugPrint('[Onboarding] restored identity not removed: ${e.runtimeType}');
+      }
+    }
 
     final _swTotal = Stopwatch()..start();
     final _swStep = Stopwatch()..start();
@@ -331,6 +402,10 @@ class OnboardingNotifier extends StateNotifier<OnboardingState> {
 
       // Step 1: Restore keypair from mnemonic
       final snowId = await identityManager.restoreIdentity(words);
+      restoredHere = true;
+      // The identity on this device is the restored account's now: a mark
+      // of an earlier sign-up attempt (QA-26) is not about it.
+      await _forgetNewAccount();
       _mark('identityManager.restoreIdentity (BIP39 + 4 writes)');
 
       debugPrint('[Onboarding] Identity restored: ${logRef(snowId)}');
@@ -400,10 +475,12 @@ class OnboardingNotifier extends StateNotifier<OnboardingState> {
             final msg =
                 e.response?.data?['error']?['message'] as String? ?? '';
             if (msg.contains('already logged in')) {
+              await undoRestore();
               state = state.copyWith(
                 isLoading: false,
-                error: 'Another device is already using this account. '
-                    'Log out from the other device first.',
+                error: 'Another phone is using this account right now. Reset SnowChat '
+                    'on that phone first (Settings → Reset App), or try again when it is offline.',
+                errorKind: OnboardingErrorKind.stop,
               );
               return;
             }
@@ -422,9 +499,11 @@ class OnboardingNotifier extends StateNotifier<OnboardingState> {
         isNewUserFromRestore: isNewUser,
       );
     } catch (e) {
+      await undoRestore();
       state = state.copyWith(
         isLoading: false,
         error: 'Failed to restore identity: $e',
+        errorKind: OnboardingErrorKind.retry,
       );
     }
   }
@@ -441,12 +520,17 @@ class OnboardingNotifier extends StateNotifier<OnboardingState> {
       var newAccount = true;
       try {
         await authService.register(displayName: displayName);
+        await _rememberNewAccount();
         debugPrint('[Onboarding] Server registration successful');
       } on OrgEnrollmentRefused catch (e) {
-        state = state.copyWith(isLoading: false, error: e.message);
+        state = state.copyWith(
+            isLoading: false, error: e.message, errorKind: OnboardingErrorKind.stop);
         return false;
       } on OrgEnrollmentRequired {
-        state = state.copyWith(isLoading: false, error: _enrollmentRequired);
+        state = state.copyWith(
+            isLoading: false,
+            error: _enrollmentRequired,
+            errorKind: OnboardingErrorKind.stop);
         return false;
       } catch (e) {
         String errMsg = e.toString().toLowerCase();
@@ -458,15 +542,22 @@ class OnboardingNotifier extends StateNotifier<OnboardingState> {
           state = state.copyWith(
             isLoading: false,
             error: 'This nickname is already taken. Please choose a different one.',
+            errorKind: OnboardingErrorKind.nickname,
           );
           return false;
         }
         if (errMsg.contains('already exists')) {
-          // User already registered (race condition) — skip to auth
-          newAccount = false;
-          debugPrint('[Onboarding] User already exists, proceeding to auth');
+          // Already registered — an earlier attempt on this device (then it
+          // is still a new account, QA-26) or a race: skip to auth.
+          newAccount = await _isRememberedNewAccount();
+          debugPrint('[Onboarding] User already exists, proceeding to auth '
+              '(new account: $newAccount)');
         } else {
-          state = state.copyWith(isLoading: false, error: 'Registration failed: $e');
+          state = state.copyWith(
+            isLoading: false,
+            error: 'Registration failed. Check your connection and try again.',
+            errorKind: OnboardingErrorKind.retry,
+          );
           return false;
         }
       }
@@ -481,12 +572,17 @@ class OnboardingNotifier extends StateNotifier<OnboardingState> {
         if (e is DioException && e.response?.statusCode == 403) {
           state = state.copyWith(
             isLoading: false,
-            error: 'Another device is already using this account. '
-                'Log out from the other device first.',
+            error: 'Another phone is using this account right now. Reset SnowChat '
+                'on that phone first (Settings → Reset App), or try again when it is offline.',
+            errorKind: OnboardingErrorKind.stop,
           );
           return false;
         }
-        state = state.copyWith(isLoading: false, error: 'Authentication failed: $e');
+        state = state.copyWith(
+          isLoading: false,
+          error: 'Authentication failed. Please try again.',
+          errorKind: OnboardingErrorKind.retry,
+        );
         return false;
       }
 
@@ -494,12 +590,13 @@ class OnboardingNotifier extends StateNotifier<OnboardingState> {
       // Phase 8.7 round 4: rethrow on final failure (was silent before).
       try {
         await _uploadPreKeysWithRetry();
-      } on StateError catch (e) {
+      } on PreKeyUploadFailed catch (e) {
         debugPrint('[Onboarding] PreKey upload fatal during register: $e');
         state = state.copyWith(
           isLoading: false,
           error: 'Could not register encryption keys with the server. '
               'Please check your connection and try again.',
+          errorKind: OnboardingErrorKind.retry,
         );
         return false;
       }
@@ -507,11 +604,16 @@ class OnboardingNotifier extends StateNotifier<OnboardingState> {
       if (newAccount) {
         await _ref.read(contactBackupProvider).markNewAccount();
       }
+      await _forgetNewAccount();
 
       state = state.copyWith(isLoading: false);
       return true;
     } catch (e) {
-      state = state.copyWith(isLoading: false, error: 'Failed: $e');
+      state = state.copyWith(
+        isLoading: false,
+        error: 'Failed: $e',
+        errorKind: OnboardingErrorKind.retry,
+      );
       return false;
     }
   }
@@ -534,50 +636,57 @@ class OnboardingNotifier extends StateNotifier<OnboardingState> {
     state = state.copyWith(step: OnboardingStep.complete);
   }
 
-  /// Upload initial E2EE pre-key bundle with retry logic.
-  /// Retries up to 3 times with exponential backoff (1s, 2s, 4s).
-  /// Failure is non-fatal: prekeys will be uploaded on next app start.
-  /// Phase 8.7 round 4 — Layer C2: actually retry, with a wider timeout
-  /// and a hard rethrow on final failure.
+  /// Upload the initial E2EE pre-key bundle; throws [PreKeyUploadFailed]
+  /// when it did not reach the server after [maxAttempts] attempts.
   ///
-  /// Previous behaviour ignored the maxRetries parameter (single try),
-  /// timed out at 5 seconds (too tight for cold-start emulators where the
-  /// generateOneTimePreKeys batch and the HTTP roundtrip serialize through
-  /// secure-storage I/O), and swallowed the failure as 'non-fatal' — the
-  /// server then had a placeholder identityKey row that nothing came back
-  /// to fix because prekey-count was already 100 from a stale attempt.
+  /// QA-26 (2026-12-11): there is no time limit around the whole upload. It
+  /// covered making the 100 one-time keys too (an isolate, CPU only) — 160 s
+  /// on a slow phone — so sign-up said it failed while the upload went on
+  /// and finished (Future.timeout does not stop it, and the next attempts
+  /// only joined the same running upload). The network is bounded by the
+  /// API client's own connect / receive timeouts.
   ///
-  /// New behaviour:
-  ///  - 30 second per-attempt timeout (still bounded — never infinite)
-  ///  - Exponential backoff between attempts (2s, 4s, 6s)
-  ///  - rethrow on final failure so the onboarding caller can surface a
-  ///    real error to the user instead of finishing with a broken device
-  Future<void> _uploadPreKeysWithRetry({int maxRetries = 3}) async {
+  /// Tried again: a network error, and an upload that did not run because
+  /// this device was not ready (uploadPreKeys() false). Anything else is a
+  /// bug and is not hidden behind retries. Phase 8.7 round 4 still holds:
+  /// the last failure is thrown, never swallowed — an account without keys
+  /// must not finish sign-up.
+  Future<void> _uploadPreKeysWithRetry({int maxAttempts = 3}) async {
     final sessionManager = _ref.read(signalSessionManagerProvider);
-    Object? lastError;
-    for (var attempt = 1; attempt <= maxRetries; attempt++) {
+    var reason = 'not attempted';
+    for (var attempt = 1; attempt <= maxAttempts; attempt++) {
       try {
-        await sessionManager
-            .uploadPreKeys()
-            .timeout(const Duration(seconds: 30));
-        debugPrint('[Onboarding] PreKey upload successful (attempt $attempt)');
-        return;
-      } catch (e) {
-        lastError = e;
-        debugPrint('[Onboarding] PreKey upload attempt $attempt FAILED: $e');
-        if (attempt < maxRetries) {
-          await Future<void>.delayed(Duration(seconds: 2 * attempt));
+        if (await sessionManager.uploadPreKeys()) {
+          debugPrint('[Onboarding] PreKey upload successful (attempt $attempt)');
+          return;
         }
+        reason = 'device not ready';
+      } on DioException catch (e) {
+        reason = 'network: ${e.type.name}';
+      }
+      debugPrint('[Onboarding] PreKey upload attempt $attempt failed ($reason)');
+      if (attempt < maxAttempts) {
+        await Future<void>.delayed(_uploadRetryStep * attempt);
       }
     }
-    debugPrint('[Onboarding] PreKey upload exhausted $maxRetries retries; '
-        'rethrowing: $lastError');
-    throw StateError(
-      'PreKey upload failed after $maxRetries attempts: $lastError. '
-      'The device will not be able to receive group messages until this '
-      'succeeds. Retry by restarting the onboarding flow.',
-    );
+    throw PreKeyUploadFailed(reason);
   }
+
+  /// QA-26: this device registered a new account that has not written its
+  /// contact backup yet. Kept in secure storage so a retry — even after the
+  /// app was closed — treats the account as new when the server answers
+  /// "already exists". App reset and account deletion clear all of secure
+  /// storage.
+  static const String signupNewAccountKey = 'signup_new_account_pending';
+
+  Future<void> _rememberNewAccount() =>
+      _ref.read(secureStorageProvider).write(signupNewAccountKey, '1');
+
+  Future<bool> _isRememberedNewAccount() =>
+      _ref.read(secureStorageProvider).containsKey(signupNewAccountKey);
+
+  Future<void> _forgetNewAccount() =>
+      _ref.read(secureStorageProvider).delete(signupNewAccountKey);
 
   void clearError() {
     state = state.copyWith(error: null);

@@ -8,8 +8,9 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-11-20
-/// @lastUpdated 2026-12-09 (the inviter's organisation status; accepting an invite from an account the organisation
-///              has not confirmed asks first — §6.4). Earlier 2026-12-09 (an invite that pairs with a group a member started over says "Moved from …", and accepting it offers to leave the old one — a chat group the way the group screens leave it, its chat going too — design 2026-12-08 §6.6). Earlier 2026-12-09 (B-2: while groups are not running on this device — no runtime yet — Accept and Decline are off and the tile says so; a tap that still meets no runtime says so instead of doing nothing). Earlier 2026-12-08 (a community invite says so — joining shows this account to everyone in it; the group's picture)
+/// @lastUpdated 2026-12-11 (QA-20: a failed answer logs its reject code; the confirmation is the shared one — org_confirm.dart, R-03). Earlier 2026-12-09 (the
+///              inviter's organisation status; accepting an invite from an account the organisation has not confirmed
+///              asks first — §6.4). Earlier 2026-12-09 (an invite that pairs with a group a member started over says "Moved from …", and accepting it offers to leave the old one — a chat group the way the group screens leave it, its chat going too — design 2026-12-08 §6.6). Earlier 2026-12-09 (B-2: while groups are not running on this device — no runtime yet — Accept and Decline are off and the tile says so; a tap that still meets no runtime says so instead of doing nothing). Earlier 2026-12-08 (a community invite says so — joining shows this account to everyone in it; the group's picture)
 ///
 /// @functions
 ///  - Gv2InviteTile: the tile
@@ -39,8 +40,8 @@ import '../../chat/providers/chat_provider.dart';
 import '../../chat/providers/conversation_list_provider.dart';
 import '../providers/gv2_group_provider.dart';
 import 'gv2_group_avatar.dart';
+import '../../org/org_confirm.dart';
 import '../../org/org_status.dart';
-import '../../../core/org/org_proof_service.dart';
 
 class Gv2InviteTile extends ConsumerStatefulWidget {
   final Gv2InviteView invite;
@@ -80,29 +81,13 @@ class _Gv2InviteTileState extends ConsumerState<Gv2InviteTile> {
     // under block such an invite never arrives).
     final inviter = widget.invite.inviterSnowId;
     if (accept && inviter != null) {
-      final proofs = ref.read(orgProofServiceProvider);
-      if (proofs.policy != null && await proofs.statusOf(inviter) != OrgPeerStatus.confirmed) {
-        if (!mounted) return;
-        final go = await showDialog<bool>(
-          context: context,
-          builder: (dialogContext) => AlertDialog(
-            title: const Text('Not confirmed by your organisation'),
-            content: const Text(
-              'The account that invited you is not confirmed as one of your organisation\'s. It may be someone '
-              'outside it. Join anyway?',
-            ),
-            actions: [
-              TextButton(onPressed: () => Navigator.of(dialogContext).pop(false), child: const Text('Cancel')),
-              TextButton(
-                key: const Key('org_unconfirmed_join_anyway'),
-                onPressed: () => Navigator.of(dialogContext).pop(true),
-                child: const Text('Join anyway'),
-              ),
-            ],
-          ),
-        );
-        if (go != true || !mounted) return;
-      }
+      final go = await confirmOrgUnconfirmed(
+        context: context,
+        proofs: ref.read(orgProofServiceProvider),
+        snowId: inviter,
+        action: OrgConfirmAction.joinGroup,
+      );
+      if (!go || !mounted) return;
     }
     setState(() => _busy = true);
     final groupId = widget.invite.groupId;
@@ -117,7 +102,7 @@ class _Gv2InviteTileState extends ConsumerState<Gv2InviteTile> {
       failure = e;
       // The kind of failure only: no group, no account.
       debugPrint('[Gv2Invite] answer failed: ${e.runtimeType} '
-          '${e is Gv2GroupException ? e.reason.name : ''}');
+          '${e is Gv2GroupException ? '${e.reason.name} ${e.code ?? ''}' : ''}');
     }
     // What counts is where the group stands now: an ACCEPT the server took
     // made this account a member, whatever a later step ran into.

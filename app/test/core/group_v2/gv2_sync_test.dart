@@ -11,7 +11,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-11-13
-/// @lastUpdated 2026-12-08 (title and member payload format v2; a change notice followed without the server — applyNotice). Earlier 2026-11-21 (the result names the inviter of each member that joined). Earlier 2026-11-20 (an invalid_entry freeze judged again by a later build)
+/// @lastUpdated 2026-12-11 (QA-20: a removal before the held point is notReadable; a removal over several pages is followed to its end). Earlier 2026-12-08 (title and member payload format v2; a change notice followed without the server — applyNotice). Earlier 2026-11-21 (the result names the inviter of each member that joined). Earlier 2026-11-20 (an invalid_entry freeze judged again by a later build)
 ///
 /// @functions
 ///  - main(): the test groups below.
@@ -453,6 +453,33 @@ void main() {
       expect(row.title, 'Snow', reason: 'what happened afterwards is hidden');
       expect(row.lastRemovalRevision, 2);
       expect((await d.sync().sync(g.id)).status, Gv2SyncStatus.upToDate);
+    });
+
+    test('QA-20: removed once, invited again, that invite taken back — the server goes by the old removal '
+        'and serves nothing past it: notReadable, not up to date', () async {
+      g.accept(bob); // 1
+      g.change(alice, [Gv2Remove(bob.ciphertext)]); // 2
+      g.invite(alice, bob); // 3
+      g.change(alice, [Gv2RevokeInvite(bob.ciphertext)]); // 4
+      await d.invited(bob, 3);
+      server.removedAt = 2;
+      final result = await d.sync().sync(g.id);
+      expect(result.status, Gv2SyncStatus.notReadable);
+      final row = await d.row();
+      expect(row.revision, 3, reason: 'nothing the server did not show is applied');
+      expect(row.membership, Gv2Membership.invited);
+    });
+
+    test('a removal served over several pages is followed to its end', () async {
+      g.accept(bob); // 1
+      g.change(alice, const [Gv2SetTitle()], newTitle: 'Before'); // 2
+      g.change(alice, [Gv2Remove(bob.ciphertext)]); // 3
+      await d.invited(bob, 0);
+      server.removedAt = 3;
+      server.pageSize = 1;
+      final result = await d.sync().sync(g.id);
+      expect(result.membership, Gv2Membership.removed);
+      expect(result.toRevision, 3);
     });
 
     test('left, when the leave in the log is this account\'s own', () async {

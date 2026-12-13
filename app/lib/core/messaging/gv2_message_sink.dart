@@ -11,7 +11,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-11-13
-/// @lastUpdated 2026-12-09 (system lines and the moved line name an account as the screens do — the name this user knows it by (knownName: NameCertService.nameOf), else the name it joined with, else its nickname, else a short snowId; names are looked up before the transaction — I-8). Earlier 2026-12-09 (a moved notice of a chat group becomes a system line, not a message — design 2026-12-08 §6.6; mySnowId: this account's lines read "You" also after its own leave, when its member row is gone — they read its short snowId). Earlier 2026-12-08 (a roster — a community — gets no conversation row). Earlier 2026-12-01 (SC-39 §2.1: the payload may carry the sender-built link preview — top-level
+/// @lastUpdated 2026-12-11 (QA-8: a member whose row the sync took out is named by the name the store kept (departedName); an account nobody knows is "someone" where it is acted on; QA-17: an acted-on "you" is lower case). Earlier 2026-12-09 (system lines and the moved line name an account as the screens do — the name this user knows it by (knownName: NameCertService.nameOf), else the name it joined with, else its nickname, else a short snowId; names are looked up before the transaction — I-8). Earlier 2026-12-09 (a moved notice of a chat group becomes a system line, not a message — design 2026-12-08 §6.6; mySnowId: this account's lines read "You" also after its own leave, when its member row is gone — they read its short snowId). Earlier 2026-12-08 (a roster — a community — gets no conversation row). Earlier 2026-12-01 (SC-39 §2.1: the payload may carry the sender-built link preview — top-level
 ///              `linkPreview`, the same fixed-size wire object as a 1:1 message; tryDecode keeps it only when it
 ///              passes LinkPreview.accept against the text (otherwise only the preview goes, never the message);
 ///              message() stores it in the row's metadata without `pad`, and a `linkPreview` key of the sender's
@@ -291,6 +291,16 @@ class Gv2AppMessageSink implements Gv2MessageSink {
   /// The name a system line gives [snowId]: the name this user knows it by, else the name it joined the
   /// group with ([row]'s), else its nickname (I-8 — the order of gv2DisplayName); null when none (the line
   /// then uses a short snowId).
+  /// QA-8: the name of [snowId] when its member row is already gone — kept
+  /// by the store from the advance that took it out (left, removed).
+  String? _departedNameOf(String groupId, String snowId) {
+    final d = _groups.departedName(groupId, snowId);
+    for (final n in [d?.joinName, d?.nickname]) {
+      if (n != null && n.isNotEmpty) return n;
+    }
+    return null;
+  }
+
   Future<String?> _nameOf(String snowId, Gv2MemberRow? row) async {
     String? known;
     try {
@@ -593,14 +603,24 @@ class Gv2AppMessageSink implements Gv2MessageSink {
         for (final e in events) {
           for (final account in [e.by, e.about]) {
             if (account == null || account == me || names.containsKey(account)) continue;
-            names[account] = await _nameOf(account, rows[account]);
+            names[account] = await _nameOf(account, rows[account]) ??
+                _departedNameOf(groupId, account);
           }
         }
       }
-      String name(String? snowId) {
+      // QA-17: "You" begins a line; in the middle ("made you an admin") it
+      // is "you". QA-8: an invited account nobody here knows a name for is
+      // "someone" — never a short id in the middle of a sentence.
+      String subject(String? snowId) {
         if (snowId == null) return 'Someone';
         if (snowId == me) return 'You';
         return names[snowId] ?? _short(snowId);
+      }
+
+      String object(String? snowId) {
+        if (snowId == null) return 'someone';
+        if (snowId == me) return 'you';
+        return names[snowId] ?? 'someone';
       }
 
       await _messages.transaction(() async {
@@ -611,7 +631,7 @@ class Gv2AppMessageSink implements Gv2MessageSink {
             final id =
                 'gv2sys_${groupId.substring(0, 16)}_${entry.revision}_$i';
             if (await _messages.getMessageById(id) != null) continue;
-            final text = _wording(event, name);
+            final text = _wording(event, subject, object);
             final now = _nowMs();
             final dateSent = await _messages.freeDateSent(
               conversationId: groupId,
@@ -665,12 +685,17 @@ class Gv2AppMessageSink implements Gv2MessageSink {
     }
   }
 
-  /// The English wording of [event]; [name] names an account.
-  static String _wording(Gv2GroupEvent event, String Function(String?) name) =>
+  /// The English wording of [event]; [subject] names the account that acts
+  /// (it begins the line), [object] the one acted on.
+  static String _wording(
+    Gv2GroupEvent event,
+    String Function(String?) subject,
+    String Function(String?) object,
+  ) =>
       gv2EventText(
         event: event.name,
-        by: name(event.by),
-        about: name(event.about),
+        by: subject(event.by),
+        about: object(event.about),
         title: switch (event) {
           Gv2Renamed(:final title) => title,
           _ => null,

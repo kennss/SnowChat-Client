@@ -9,12 +9,15 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-11-13
-/// @lastUpdated 2026-12-09 (the member payload carries this account's organisation proof — §6.4). Earlier 2026-12-09 (debug-only step timing — gv2Trace, I-6; answering an invite found to hold less than gv2SyncFloor ago does not sync again — it waited out the floor, about three seconds after the invite was shown — _inviteCheckedAt, I-6). Earlier 2026-12-09 (part gv2_group_listings.dart — public listings, design 2026-12-08 §3.10; listings / listingKey). Earlier 2026-12-09 (part gv2_group_start_over.dart — start over, design 2026-12-08 §6.6). Earlier 2026-12-08 (title and member payload format v2 — design 2026-12-08-enterprise-admin-hidden-communities §3.2-3.3: create() draws a chat-kind master key and writes a fresh v2 title; setTitle() merges the name into the valid title inside the builder, on every attempt, and refuses with noValidTitle when there is none even after catching up; resetTitle() for a group without a valid title; the member payload carries the name certificate (nameCertificate); the successor of a leaving owner is the first confirmed admin, else the first confirmed member; gv2GroupSizeLimit 256 decided — D8; an INVITE sends a change notice like every other change, and the notices carry the entry — §3.11; setAvatar() / avatarOf() — §3.6; create() of either kind — a roster (community) with description and category, updateTitle()). Earlier 2026-11-21 (X1: an invite from a blocked account is dropped — isBlocked; P5.6: an invite to a group this account left replaces its record only once the server's log bears it out — checked first (inviteInLog); one that cannot be checked waits in the inbox; removeMember() / revokePending() by ciphertext — a member or invite whose ciphertext names no account can be taken out; the owner's successor is never a deleted account; the changes of one group are made one after the other — two at once cleared each other's mark of an unanswered change; an invite row is dropped as not in the log only when no change of this device is unanswered, not on a recent sync; remove() drains the group's lane first — design §7.4; P5.6: inviteMany — up to 64 invites in one change; a 429 is rateLimited, not unavailable; checkLeave(); P5.6: no automatic accept — every invite waits for the user; an invite holds only when the log names its sender as the inviter; a malformed answer no longer refutes an invite). Earlier 2026-11-21 (a group holds at most gv2GroupSizeLimit = 256 accounts in this build — create() and invite() refuse more with Gv2GroupFailure.full; a refusal read from the stored state that a newer log could lift — full, already there — is checked again once after catching up). Earlier 2026-11-20 (a change whose answer never came: marked before it is sent, settled from the log — _settleUnanswered()). Earlier 2026-11-20
+/// @lastUpdated 2026-12-11 (QA-20: an invite held longer than gv2InviteRecheck is checked again by resume() — _recheckInvite; an answer the rules refuse is looked at once more and, when the log no longer bears the invite out, is inviteGone; _forget also forgets an invite whose group ended; QA-31: an account the identity directory does not know is not invited — create() and
+///              inviteMany() ask first (accountGone) and refuse with noAccount, naming the accounts; an invite to a
+///              deleted account was taken into the log and waited for an answer for good). Earlier same day (orgUnconfirmed — an organisation build's automatic links invite only accounts the organisation
+///              confirmed, R-03 / F-02). Earlier 2026-12-09 (the member payload carries this account's organisation proof — §6.4). Earlier 2026-12-09 (debug-only step timing — gv2Trace, I-6; answering an invite found to hold less than gv2SyncFloor ago does not sync again — it waited out the floor, about three seconds after the invite was shown — _inviteCheckedAt, I-6). Earlier 2026-12-09 (part gv2_group_listings.dart — public listings, design 2026-12-08 §3.10; listings / listingKey). Earlier 2026-12-09 (part gv2_group_start_over.dart — start over, design 2026-12-08 §6.6). Earlier 2026-12-08 (title and member payload format v2 — design 2026-12-08-enterprise-admin-hidden-communities §3.2-3.3: create() draws a chat-kind master key and writes a fresh v2 title; setTitle() merges the name into the valid title inside the builder, on every attempt, and refuses with noValidTitle when there is none even after catching up; resetTitle() for a group without a valid title; the member payload carries the name certificate (nameCertificate); the successor of a leaving owner is the first confirmed admin, else the first confirmed member; gv2GroupSizeLimit 256 decided — D8; an INVITE sends a change notice like every other change, and the notices carry the entry — §3.11; setAvatar() / avatarOf() — §3.6; create() of either kind — a roster (community) with description and category, updateTitle()). Earlier 2026-11-21 (X1: an invite from a blocked account is dropped — isBlocked; P5.6: an invite to a group this account left replaces its record only once the server's log bears it out — checked first (inviteInLog); one that cannot be checked waits in the inbox; removeMember() / revokePending() by ciphertext — a member or invite whose ciphertext names no account can be taken out; the owner's successor is never a deleted account; the changes of one group are made one after the other — two at once cleared each other's mark of an unanswered change; an invite row is dropped as not in the log only when no change of this device is unanswered, not on a recent sync; remove() drains the group's lane first — design §7.4; P5.6: inviteMany — up to 64 invites in one change; a 429 is rateLimited, not unavailable; checkLeave(); P5.6: no automatic accept — every invite waits for the user; an invite holds only when the log names its sender as the inviter; a malformed answer no longer refutes an invite). Earlier 2026-11-21 (a group holds at most gv2GroupSizeLimit = 256 accounts in this build — create() and invite() refuse more with Gv2GroupFailure.full; a refusal read from the stored state that a newer log could lift — full, already there — is checked again once after catching up). Earlier 2026-11-20 (a change whose answer never came: marked before it is sent, settled from the log — _settleUnanswered()). Earlier 2026-11-20
 ///
 /// @functions
 ///  - Gv2GroupActions.create(): make a group (and invite accounts into it)
 ///  - Gv2GroupActions.invite() / inviteMany(): invite accounts into a group
-///    (up to gv2MaxChangeActions in one change)
+///    (up to gv2MaxChangeActions in one change); accounts that no longer exist are refused (QA-31)
 ///  - Gv2GroupActions.checkLeave(): whether leaving can be made now
 ///  - Gv2GroupActions.takeInvite(): an invite row of the inbox (kept by the
 ///    1:1 queue): keep it, then settle it
@@ -150,6 +153,11 @@ part 'gv2_group_listings.dart';
 /// Invite messages taken in from one sender, at most this many an hour.
 const int gv2InvitesPerSenderPerHour = 10;
 
+/// An invite waiting for this account's answer is checked against the log again when the server can be
+/// reached and it was last looked at this long ago (QA-20): one taken back, or whose group ended, leaves
+/// the list without the user having to tap it.
+const Duration gv2InviteRecheck = Duration(minutes: 15);
+
 /// A group taken from the backup whose log could not be followed (the
 /// server answered, but not with what this device can use) is looked at
 /// again after this long.
@@ -211,6 +219,11 @@ enum Gv2GroupFailure {
 
   /// The server answered with something that does not verify.
   untrusted,
+
+  /// An account to invite does not exist any more (deleted, or suspended —
+  /// the identity directory answers both the same). [Gv2GroupException.accounts]
+  /// names them; nothing was invited.
+  noAccount,
 }
 
 class Gv2GroupException implements Exception {
@@ -218,7 +231,10 @@ class Gv2GroupException implements Exception {
 
   /// With [Gv2GroupFailure.rejected]: the reject code.
   final String? code;
-  const Gv2GroupException(this.reason, [this.code]);
+
+  /// With [Gv2GroupFailure.noAccount]: the accounts that do not exist.
+  final List<String> accounts;
+  const Gv2GroupException(this.reason, [this.code, this.accounts = const []]);
 
   @override
   String toString() => 'Gv2GroupException(${reason.name})';
@@ -355,6 +371,8 @@ class Gv2GroupActions implements Gv2OutboxActions {
     Random? random,
     Future<void> Function(Duration)? sleep,
     Future<bool> Function(String snowId)? isBlocked,
+    Future<bool> Function(String snowId)? orgUnconfirmed,
+    Future<bool> Function(String snowId)? accountGone,
   }) : _groups = groups,
        _outbox = outbox,
        _transport = transport,
@@ -380,11 +398,43 @@ class Gv2GroupActions implements Gv2OutboxActions {
        _nowMs = nowMs ?? (() => DateTime.now().millisecondsSinceEpoch),
        _random = random ?? Random.secure(),
        _sleep = sleep ?? Future<void>.delayed,
-       _isBlocked = isBlocked ?? ((_) async => false);
+       _isBlocked = isBlocked ?? ((_) async => false),
+       _orgUnconfirmed = orgUnconfirmed,
+       _accountGone = accountGone;
+
+  /// QA-31: whether an account no longer exists (AccountPresenceCheck —
+  /// the identity directory); throws when that cannot be told. Null: not
+  /// asked (tests, a device without the directory).
+  final Future<bool> Function(String snowId)? _accountGone;
+
+  /// QA-31: refuse to invite accounts that no longer exist — an INVITE in the
+  /// log names a ciphertext the server cannot check, and a deleted account
+  /// never answers it. Throws [Gv2GroupException]: `noAccount` naming them,
+  /// `unavailable` when the directory cannot be reached.
+  Future<void> _refuseGoneAccounts(Iterable<String> accounts) async {
+    final gone = _accountGone;
+    if (gone == null) return;
+    final missing = <String>[];
+    for (final snowId in accounts) {
+      try {
+        if (await gone(snowId)) missing.add(snowId);
+      } catch (_) {
+        throw const Gv2GroupException(Gv2GroupFailure.unavailable);
+      }
+    }
+    if (missing.isNotEmpty) {
+      throw Gv2GroupException(Gv2GroupFailure.noAccount, null, missing);
+    }
+  }
 
   /// X1: whether an account is blocked. An invite it sent — kept before the
   /// block (an invite row of the inbox) — is dropped, not taken in.
   final Future<bool> Function(String snowId) _isBlocked;
+
+  /// R-03 (F-02, design 2026-12-10-r02-r03-org-key-state-proofs): in an organisation build, whether the
+  /// organisation has not confirmed an account (OrgProofService: no proof that verifies with the keys in force).
+  /// An automatic link invites only a confirmed requester. Null on a public build.
+  final Future<bool> Function(String snowId)? _orgUnconfirmed;
 
   // ---------------------------------------------------------------------------
   // Creating
@@ -400,8 +450,9 @@ class Gv2GroupActions implements Gv2OutboxActions {
   /// [description] and [category].
   ///
   /// Throws [Gv2GroupException]: `full` when the creator and [invite] are
-  /// more than [gv2GroupSizeLimit]; `unavailable` when the server's keys
-  /// cannot be fetched (the group's title commits to them).
+  /// more than [gv2GroupSizeLimit]; `noAccount` when an account of [invite]
+  /// no longer exists; `unavailable` when the server's keys or the identity
+  /// directory cannot be reached (the group's title commits to the keys).
   Future<String> create({
     required String title,
     List<String> invite = const [],
@@ -424,6 +475,7 @@ class Gv2GroupActions implements Gv2OutboxActions {
     if (invitees.length + 1 > gv2GroupSizeLimit) {
       throw const Gv2GroupException(Gv2GroupFailure.full);
     }
+    await _refuseGoneAccounts(invitees);
     final Gv2ServerKeysRow keys;
     try {
       keys = await _credentials.serverKeys();
@@ -516,6 +568,7 @@ class Gv2GroupActions implements Gv2OutboxActions {
   /// Throws [Gv2GroupException]: `alreadyThere` when every account is
   /// already there, `full` when they do not all fit ([gv2GroupSizeLimit]) —
   /// both after the stored state was brought up to the server's head;
+  /// `noAccount` (before anything) when an account no longer exists;
   /// `rateLimited` when the server asks to slow down; `unavailable`.
   Future<int> inviteMany(String groupId, List<String> snowIds) async {
     final accounts = <String>{};
@@ -534,6 +587,7 @@ class Gv2GroupActions implements Gv2OutboxActions {
         group.hold != Gv2Hold.none) {
       throw const Gv2GroupException(Gv2GroupFailure.notAllowed);
     }
+    await _refuseGoneAccounts(accounts);
     final now = _nowMs();
     final targets = <String, (Uint8List, Gv2SigningKey, int)>{};
     for (final snowId in accounts) {
@@ -820,9 +874,26 @@ class Gv2GroupActions implements Gv2OutboxActions {
     for (final row in await _groups.groups()) {
       if (row.resetPending) {
         await _settleRestored(row.groupId);
-      } else if (row.membership == Gv2Membership.invited && !row.stateLoaded) {
-        await settleInvite(row.groupId);
+      } else if (row.membership == Gv2Membership.invited) {
+        if (!row.stateLoaded) {
+          await settleInvite(row.groupId);
+        } else if (_nowMs() - row.lastSyncAtMs >= gv2InviteRecheck.inMilliseconds) {
+          await _recheckInvite(row.groupId);
+        }
       }
+    }
+  }
+
+  /// QA-20: an invite held for a while, looked at again — forgotten when the log no longer bears it out
+  /// (taken back, the group ended). Kept when that cannot be told now. Never throws for what a server can
+  /// cause.
+  Future<void> _recheckInvite(String groupId) async {
+    try {
+      if (await _inviteHolds(groupId) == false) await _forget(groupId);
+    } on Gv2StoreConflict {
+      // Changed meanwhile: the next call looks again.
+    } on ZkGroupException {
+      // Credentials not usable now: the next call looks again.
     }
   }
 
@@ -957,7 +1028,15 @@ class Gv2GroupActions implements Gv2OutboxActions {
     try {
       await _submit(groupId, build);
     } on Gv2GroupException catch (e) {
-      if (e.reason == Gv2GroupFailure.inviteGone) await _forget(groupId);
+      if (e.reason == Gv2GroupFailure.inviteGone) {
+        await _forget(groupId);
+      } else if (e.reason == Gv2GroupFailure.rejected &&
+          await _inviteHolds(groupId) == false) {
+        // QA-20: the rules refused the answer (the group ended, the invite is no longer in the log as
+        // the server has it) and the log, followed once more, no longer bears the invite out: it is gone.
+        await _forget(groupId);
+        throw const Gv2GroupException(Gv2GroupFailure.inviteGone);
+      }
       rethrow;
     }
   }
@@ -1046,10 +1125,12 @@ class Gv2GroupActions implements Gv2OutboxActions {
     return holds;
   }
 
-  /// Forget a group this account never took part in.
+  /// Forget a group this account never took part in. Called only for a group whose row held an invite
+  /// when the call began: the sync that found the invite gone may have taken the row on to `ended` (the
+  /// group ended after the invite — QA-20), which is forgotten too.
   Future<void> _forget(String groupId) async {
     final row = await _groups.group(groupId);
-    const never = {Gv2Membership.invited, Gv2Membership.declined};
+    const never = {Gv2Membership.invited, Gv2Membership.declined, Gv2Membership.ended};
     if (row == null || !never.contains(row.membership)) return;
     await _groups.deleteGroup(groupId);
     _inbox.groupsChanged();

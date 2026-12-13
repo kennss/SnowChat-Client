@@ -7,7 +7,8 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-12-09
-/// @lastUpdated 2026-12-09 (Sealed Sender v3: seal takes the sending identity; unseal the receiving one and the context; certificates for an identity key). Earlier 2026-12-09
+/// @lastUpdated 2026-12-10 (R-06 F-11: a refused sender's kept plaintext is forgotten — the fake counts it and the
+///              block case checks it). Earlier 2026-12-09 (Sealed Sender v3: seal takes the sending identity; unseal the receiving one and the context; certificates for an identity key). Earlier 2026-12-09
 library;
 
 import 'dart:convert';
@@ -43,6 +44,12 @@ class _Sessions extends Fake implements SignalSessionManager {
     decrypts++;
     return Uint8List.fromList(utf8.encode(jsonEncode(payload)));
   }
+
+  /// Kept plaintexts dropped (forgetOpened).
+  int forgotten = 0;
+
+  @override
+  void forgetOpened(Uint8List ekHash) => forgotten++;
 }
 
 class _Socket extends Fake implements SocketManager {}
@@ -104,6 +111,7 @@ void main() {
     blockPolicy = true;
     await expectLater(handler.decryptSealedMessage(fromBob('p3')), throwsA(isA<BlockedSenderException>()));
     expect(sessions.decrypts, 1);
+    expect(sessions.forgotten, 1, reason: 'the refused plaintext is not kept (F-11)');
   });
 
   test('block: a first message that carries the proof gets through, and so do the next ones', () async {

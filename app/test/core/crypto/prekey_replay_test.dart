@@ -3,12 +3,14 @@
 ///              a one-time prekey works end to end; a prekey message replayed with the same base key never makes
 ///              a new session (DuplicatePreKeyMessageException) — while its state is active, after it was evicted
 ///              from the five active sessions, after six resets, after the ratchet moved on, after a restart, and
-///              30 h later (an envelope dated ahead); a superseded signed prekey's private key goes 30 days after
-///              the next one was accepted.
+///              30 h later (an envelope dated ahead), 49 h and 15 days later (F-09: the envelope window is 8 days,
+///              the state is kept twice that); a superseded signed prekey's private key goes 30 days after the next
+///              one was accepted.
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-12-01
-/// @lastUpdated 2026-12-09 (F-14: alreadySeen — a copy of an opened message vs a message the state cannot open). Earlier 2026-12-09 (a refused replay leaves the live session able to open the next message)
+/// @lastUpdated 2026-12-10 (R-06 F-09: replays at +49 h and +15 days; the retention is twice the largest Sealed Sender
+///              window). Earlier 2026-12-09 (F-14: alreadySeen — a copy of an opened message vs a message the state cannot open). Earlier 2026-12-09 (a refused replay leaves the live session able to open the next message)
 ///
 /// @functions
 ///  - _firstMessage(): Alice starts a session with Bob (no one-time prekey) and encrypts one message
@@ -20,6 +22,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:snowchat/core/crypto/sealed_sender.dart' show sealedMaxWindowMs;
 import 'package:snowchat/core/crypto/signal_protocol_service.dart';
 
 import 'identity_test_support.dart';
@@ -210,6 +213,32 @@ void main() {
     }
     SignalProtocolService.clock = () => t0.add(const Duration(hours: 30));
     await expectLater(decrypt(bob.signal, first), throwsA(isA<DuplicatePreKeyMessageException>()));
+  });
+
+  group('F-09: the state outlives the 8-day envelope window', () {
+    Future<void> replayAfter(Duration later) async {
+      final t0 = DateTime.now();
+      SignalProtocolService.clock = () => t0;
+      final first = await firstMessage('first');
+      expect(await decrypt(bob.signal, first), 'first');
+      for (var i = 0; i < 6; i++) {
+        await bob.signal.archiveSession(alice.snowId, _devA);
+        expect(await decrypt(bob.signal, await firstMessage('r$i')), 'r$i');
+      }
+      SignalProtocolService.clock = () => t0.add(later);
+      await expectLater(decrypt(bob.signal, first), throwsA(isA<DuplicatePreKeyMessageException>()),
+          reason: 'never a second session from the same base key');
+    }
+
+    test('a replay 49 h later', () => replayAfter(const Duration(hours: 49)));
+
+    test('a replay 15 days later (an envelope dated 7 days ahead, delivered 8 days after it first came)',
+        () => replayAfter(const Duration(days: 15)));
+
+    test('the retention is twice the largest Sealed Sender window (16 days)', () {
+      expect(SignalProtocolService.baseKeyRetention, const Duration(milliseconds: 2 * sealedMaxWindowMs));
+      expect(SignalProtocolService.baseKeyRetention, const Duration(days: 16));
+    });
   });
 
   test('a superseded signed prekey goes 30 days after the next one was accepted', () async {

@@ -18062,6 +18062,18 @@ class $OrgPeerProofsTable extends OrgPeerProofs
     type: DriftSqlType.blob,
     requiredDuringInsert: true,
   );
+  static const VerificationMeta _pendingProofMeta = const VerificationMeta(
+    'pendingProof',
+  );
+  @override
+  late final GeneratedColumn<Uint8List> pendingProof =
+      GeneratedColumn<Uint8List>(
+        'pending_proof',
+        aliasedName,
+        true,
+        type: DriftSqlType.blob,
+        requiredDuringInsert: false,
+      );
   static const VerificationMeta _receivedAtMsMeta = const VerificationMeta(
     'receivedAtMs',
   );
@@ -18078,6 +18090,7 @@ class $OrgPeerProofsTable extends OrgPeerProofs
     snowId,
     accountPub,
     proof,
+    pendingProof,
     receivedAtMs,
   ];
   @override
@@ -18116,6 +18129,15 @@ class $OrgPeerProofsTable extends OrgPeerProofs
     } else if (isInserting) {
       context.missing(_proofMeta);
     }
+    if (data.containsKey('pending_proof')) {
+      context.handle(
+        _pendingProofMeta,
+        pendingProof.isAcceptableOrUnknown(
+          data['pending_proof']!,
+          _pendingProofMeta,
+        ),
+      );
+    }
     if (data.containsKey('received_at_ms')) {
       context.handle(
         _receivedAtMsMeta,
@@ -18148,6 +18170,10 @@ class $OrgPeerProofsTable extends OrgPeerProofs
         DriftSqlType.blob,
         data['${effectivePrefix}proof'],
       )!,
+      pendingProof: attachedDatabase.typeMapping.read(
+        DriftSqlType.blob,
+        data['${effectivePrefix}pending_proof'],
+      ),
       receivedAtMs: attachedDatabase.typeMapping.read(
         DriftSqlType.int,
         data['${effectivePrefix}received_at_ms'],
@@ -18171,12 +18197,17 @@ class OrgPeerProofRow extends DataClass implements Insertable<OrgPeerProofRow> {
   /// The OrgAccountProof bytes (appendix A.6: 170 / 66 / 78).
   final Uint8List proof;
 
+  /// The latest well-formed proof that did not verify with the keys in force when it arrived, kept beside a
+  /// [proof] that did (R-03): promoted when it verifies. Null when none.
+  final Uint8List? pendingProof;
+
   /// When it arrived (local clock, ms).
   final int receivedAtMs;
   const OrgPeerProofRow({
     required this.snowId,
     required this.accountPub,
     required this.proof,
+    this.pendingProof,
     required this.receivedAtMs,
   });
   @override
@@ -18185,6 +18216,9 @@ class OrgPeerProofRow extends DataClass implements Insertable<OrgPeerProofRow> {
     map['snow_id'] = Variable<String>(snowId);
     map['account_pub'] = Variable<Uint8List>(accountPub);
     map['proof'] = Variable<Uint8List>(proof);
+    if (!nullToAbsent || pendingProof != null) {
+      map['pending_proof'] = Variable<Uint8List>(pendingProof);
+    }
     map['received_at_ms'] = Variable<int>(receivedAtMs);
     return map;
   }
@@ -18194,6 +18228,9 @@ class OrgPeerProofRow extends DataClass implements Insertable<OrgPeerProofRow> {
       snowId: Value(snowId),
       accountPub: Value(accountPub),
       proof: Value(proof),
+      pendingProof: pendingProof == null && nullToAbsent
+          ? const Value.absent()
+          : Value(pendingProof),
       receivedAtMs: Value(receivedAtMs),
     );
   }
@@ -18207,6 +18244,7 @@ class OrgPeerProofRow extends DataClass implements Insertable<OrgPeerProofRow> {
       snowId: serializer.fromJson<String>(json['snowId']),
       accountPub: serializer.fromJson<Uint8List>(json['accountPub']),
       proof: serializer.fromJson<Uint8List>(json['proof']),
+      pendingProof: serializer.fromJson<Uint8List?>(json['pendingProof']),
       receivedAtMs: serializer.fromJson<int>(json['receivedAtMs']),
     );
   }
@@ -18217,6 +18255,7 @@ class OrgPeerProofRow extends DataClass implements Insertable<OrgPeerProofRow> {
       'snowId': serializer.toJson<String>(snowId),
       'accountPub': serializer.toJson<Uint8List>(accountPub),
       'proof': serializer.toJson<Uint8List>(proof),
+      'pendingProof': serializer.toJson<Uint8List?>(pendingProof),
       'receivedAtMs': serializer.toJson<int>(receivedAtMs),
     };
   }
@@ -18225,11 +18264,13 @@ class OrgPeerProofRow extends DataClass implements Insertable<OrgPeerProofRow> {
     String? snowId,
     Uint8List? accountPub,
     Uint8List? proof,
+    Value<Uint8List?> pendingProof = const Value.absent(),
     int? receivedAtMs,
   }) => OrgPeerProofRow(
     snowId: snowId ?? this.snowId,
     accountPub: accountPub ?? this.accountPub,
     proof: proof ?? this.proof,
+    pendingProof: pendingProof.present ? pendingProof.value : this.pendingProof,
     receivedAtMs: receivedAtMs ?? this.receivedAtMs,
   );
   OrgPeerProofRow copyWithCompanion(OrgPeerProofsCompanion data) {
@@ -18239,6 +18280,9 @@ class OrgPeerProofRow extends DataClass implements Insertable<OrgPeerProofRow> {
           ? data.accountPub.value
           : this.accountPub,
       proof: data.proof.present ? data.proof.value : this.proof,
+      pendingProof: data.pendingProof.present
+          ? data.pendingProof.value
+          : this.pendingProof,
       receivedAtMs: data.receivedAtMs.present
           ? data.receivedAtMs.value
           : this.receivedAtMs,
@@ -18251,6 +18295,7 @@ class OrgPeerProofRow extends DataClass implements Insertable<OrgPeerProofRow> {
           ..write('snowId: $snowId, ')
           ..write('accountPub: $accountPub, ')
           ..write('proof: $proof, ')
+          ..write('pendingProof: $pendingProof, ')
           ..write('receivedAtMs: $receivedAtMs')
           ..write(')'))
         .toString();
@@ -18261,6 +18306,7 @@ class OrgPeerProofRow extends DataClass implements Insertable<OrgPeerProofRow> {
     snowId,
     $driftBlobEquality.hash(accountPub),
     $driftBlobEquality.hash(proof),
+    $driftBlobEquality.hash(pendingProof),
     receivedAtMs,
   );
   @override
@@ -18270,6 +18316,7 @@ class OrgPeerProofRow extends DataClass implements Insertable<OrgPeerProofRow> {
           other.snowId == this.snowId &&
           $driftBlobEquality.equals(other.accountPub, this.accountPub) &&
           $driftBlobEquality.equals(other.proof, this.proof) &&
+          $driftBlobEquality.equals(other.pendingProof, this.pendingProof) &&
           other.receivedAtMs == this.receivedAtMs);
 }
 
@@ -18277,12 +18324,14 @@ class OrgPeerProofsCompanion extends UpdateCompanion<OrgPeerProofRow> {
   final Value<String> snowId;
   final Value<Uint8List> accountPub;
   final Value<Uint8List> proof;
+  final Value<Uint8List?> pendingProof;
   final Value<int> receivedAtMs;
   final Value<int> rowid;
   const OrgPeerProofsCompanion({
     this.snowId = const Value.absent(),
     this.accountPub = const Value.absent(),
     this.proof = const Value.absent(),
+    this.pendingProof = const Value.absent(),
     this.receivedAtMs = const Value.absent(),
     this.rowid = const Value.absent(),
   });
@@ -18290,6 +18339,7 @@ class OrgPeerProofsCompanion extends UpdateCompanion<OrgPeerProofRow> {
     required String snowId,
     required Uint8List accountPub,
     required Uint8List proof,
+    this.pendingProof = const Value.absent(),
     required int receivedAtMs,
     this.rowid = const Value.absent(),
   }) : snowId = Value(snowId),
@@ -18300,6 +18350,7 @@ class OrgPeerProofsCompanion extends UpdateCompanion<OrgPeerProofRow> {
     Expression<String>? snowId,
     Expression<Uint8List>? accountPub,
     Expression<Uint8List>? proof,
+    Expression<Uint8List>? pendingProof,
     Expression<int>? receivedAtMs,
     Expression<int>? rowid,
   }) {
@@ -18307,6 +18358,7 @@ class OrgPeerProofsCompanion extends UpdateCompanion<OrgPeerProofRow> {
       if (snowId != null) 'snow_id': snowId,
       if (accountPub != null) 'account_pub': accountPub,
       if (proof != null) 'proof': proof,
+      if (pendingProof != null) 'pending_proof': pendingProof,
       if (receivedAtMs != null) 'received_at_ms': receivedAtMs,
       if (rowid != null) 'rowid': rowid,
     });
@@ -18316,6 +18368,7 @@ class OrgPeerProofsCompanion extends UpdateCompanion<OrgPeerProofRow> {
     Value<String>? snowId,
     Value<Uint8List>? accountPub,
     Value<Uint8List>? proof,
+    Value<Uint8List?>? pendingProof,
     Value<int>? receivedAtMs,
     Value<int>? rowid,
   }) {
@@ -18323,6 +18376,7 @@ class OrgPeerProofsCompanion extends UpdateCompanion<OrgPeerProofRow> {
       snowId: snowId ?? this.snowId,
       accountPub: accountPub ?? this.accountPub,
       proof: proof ?? this.proof,
+      pendingProof: pendingProof ?? this.pendingProof,
       receivedAtMs: receivedAtMs ?? this.receivedAtMs,
       rowid: rowid ?? this.rowid,
     );
@@ -18340,6 +18394,9 @@ class OrgPeerProofsCompanion extends UpdateCompanion<OrgPeerProofRow> {
     if (proof.present) {
       map['proof'] = Variable<Uint8List>(proof.value);
     }
+    if (pendingProof.present) {
+      map['pending_proof'] = Variable<Uint8List>(pendingProof.value);
+    }
     if (receivedAtMs.present) {
       map['received_at_ms'] = Variable<int>(receivedAtMs.value);
     }
@@ -18355,6 +18412,7 @@ class OrgPeerProofsCompanion extends UpdateCompanion<OrgPeerProofRow> {
           ..write('snowId: $snowId, ')
           ..write('accountPub: $accountPub, ')
           ..write('proof: $proof, ')
+          ..write('pendingProof: $pendingProof, ')
           ..write('receivedAtMs: $receivedAtMs, ')
           ..write('rowid: $rowid')
           ..write(')'))
@@ -19343,7 +19401,16 @@ class $$LocalMessagesTableTableManager
                 rowid: rowid,
               ),
           withReferenceMapper: (p0) => p0
-              .map((e) => (e.readTable(table), BaseReferences(db, table, e)))
+              .map(
+                (e) => (
+                  e.readTable<$LocalMessagesTable, LocalMessage>(table),
+                  BaseReferences<
+                    _$SnowDatabase,
+                    $LocalMessagesTable,
+                    LocalMessage
+                  >(db, table, e),
+                ),
+              )
               .toList(),
           prefetchHooksCallback: null,
         ),
@@ -19930,7 +19997,16 @@ class $$ConversationsTableTableManager
                 rowid: rowid,
               ),
           withReferenceMapper: (p0) => p0
-              .map((e) => (e.readTable(table), BaseReferences(db, table, e)))
+              .map(
+                (e) => (
+                  e.readTable<$ConversationsTable, Conversation>(table),
+                  BaseReferences<
+                    _$SnowDatabase,
+                    $ConversationsTable,
+                    Conversation
+                  >(db, table, e),
+                ),
+              )
               .toList(),
           prefetchHooksCallback: null,
         ),
@@ -20098,7 +20174,16 @@ class $$SignalSessionsTableTableManager
                 rowid: rowid,
               ),
           withReferenceMapper: (p0) => p0
-              .map((e) => (e.readTable(table), BaseReferences(db, table, e)))
+              .map(
+                (e) => (
+                  e.readTable<$SignalSessionsTable, SignalSession>(table),
+                  BaseReferences<
+                    _$SnowDatabase,
+                    $SignalSessionsTable,
+                    SignalSession
+                  >(db, table, e),
+                ),
+              )
               .toList(),
           prefetchHooksCallback: null,
         ),
@@ -20273,7 +20358,16 @@ class $$SignalPreKeysTableTableManager
                 createdAt: createdAt,
               ),
           withReferenceMapper: (p0) => p0
-              .map((e) => (e.readTable(table), BaseReferences(db, table, e)))
+              .map(
+                (e) => (
+                  e.readTable<$SignalPreKeysTable, SignalPreKey>(table),
+                  BaseReferences<
+                    _$SnowDatabase,
+                    $SignalPreKeysTable,
+                    SignalPreKey
+                  >(db, table, e),
+                ),
+              )
               .toList(),
           prefetchHooksCallback: null,
         ),
@@ -20702,7 +20796,16 @@ class $$LocalAttachmentsTableTableManager
                 rowid: rowid,
               ),
           withReferenceMapper: (p0) => p0
-              .map((e) => (e.readTable(table), BaseReferences(db, table, e)))
+              .map(
+                (e) => (
+                  e.readTable<$LocalAttachmentsTable, LocalAttachment>(table),
+                  BaseReferences<
+                    _$SnowDatabase,
+                    $LocalAttachmentsTable,
+                    LocalAttachment
+                  >(db, table, e),
+                ),
+              )
               .toList(),
           prefetchHooksCallback: null,
         ),
@@ -20902,7 +21005,16 @@ class $$AiMessagesTableTableManager
                 rowid: rowid,
               ),
           withReferenceMapper: (p0) => p0
-              .map((e) => (e.readTable(table), BaseReferences(db, table, e)))
+              .map(
+                (e) => (
+                  e.readTable<$AiMessagesTable, AiMessage>(table),
+                  BaseReferences<_$SnowDatabase, $AiMessagesTable, AiMessage>(
+                    db,
+                    table,
+                    e,
+                  ),
+                ),
+              )
               .toList(),
           prefetchHooksCallback: null,
         ),
@@ -21223,7 +21335,19 @@ class $$IdentityVerificationsTableTableManager
                 rowid: rowid,
               ),
           withReferenceMapper: (p0) => p0
-              .map((e) => (e.readTable(table), BaseReferences(db, table, e)))
+              .map(
+                (e) => (
+                  e.readTable<
+                    $IdentityVerificationsTable,
+                    IdentityVerification
+                  >(table),
+                  BaseReferences<
+                    _$SnowDatabase,
+                    $IdentityVerificationsTable,
+                    IdentityVerification
+                  >(db, table, e),
+                ),
+              )
               .toList(),
           prefetchHooksCallback: null,
         ),
@@ -21920,7 +22044,16 @@ class $$Gv2GroupsTableTableManager
                 rowid: rowid,
               ),
           withReferenceMapper: (p0) => p0
-              .map((e) => (e.readTable(table), BaseReferences(db, table, e)))
+              .map(
+                (e) => (
+                  e.readTable<$Gv2GroupsTable, Gv2GroupRow>(table),
+                  BaseReferences<_$SnowDatabase, $Gv2GroupsTable, Gv2GroupRow>(
+                    db,
+                    table,
+                    e,
+                  ),
+                ),
+              )
               .toList(),
           prefetchHooksCallback: null,
         ),
@@ -22312,7 +22445,16 @@ class $$Gv2MembersTableTableManager
                 rowid: rowid,
               ),
           withReferenceMapper: (p0) => p0
-              .map((e) => (e.readTable(table), BaseReferences(db, table, e)))
+              .map(
+                (e) => (
+                  e.readTable<$Gv2MembersTable, Gv2MemberRow>(table),
+                  BaseReferences<
+                    _$SnowDatabase,
+                    $Gv2MembersTable,
+                    Gv2MemberRow
+                  >(db, table, e),
+                ),
+              )
               .toList(),
           prefetchHooksCallback: null,
         ),
@@ -22533,7 +22675,16 @@ class $$Gv2PendingTableTableManager
                 rowid: rowid,
               ),
           withReferenceMapper: (p0) => p0
-              .map((e) => (e.readTable(table), BaseReferences(db, table, e)))
+              .map(
+                (e) => (
+                  e.readTable<$Gv2PendingTable, Gv2PendingRow>(table),
+                  BaseReferences<
+                    _$SnowDatabase,
+                    $Gv2PendingTable,
+                    Gv2PendingRow
+                  >(db, table, e),
+                ),
+              )
               .toList(),
           prefetchHooksCallback: null,
         ),
@@ -22697,7 +22848,16 @@ class $$Gv2ServerKeysTableTableManager
                 headPublicKey: headPublicKey,
               ),
           withReferenceMapper: (p0) => p0
-              .map((e) => (e.readTable(table), BaseReferences(db, table, e)))
+              .map(
+                (e) => (
+                  e.readTable<$Gv2ServerKeysTable, Gv2ServerKeysRow>(table),
+                  BaseReferences<
+                    _$SnowDatabase,
+                    $Gv2ServerKeysTable,
+                    Gv2ServerKeysRow
+                  >(db, table, e),
+                ),
+              )
               .toList(),
           prefetchHooksCallback: null,
         ),
@@ -22866,7 +23026,18 @@ class $$Gv2AuthCredentialsTableTableManager
                 credential: credential,
               ),
           withReferenceMapper: (p0) => p0
-              .map((e) => (e.readTable(table), BaseReferences(db, table, e)))
+              .map(
+                (e) => (
+                  e.readTable<$Gv2AuthCredentialsTable, Gv2AuthCredentialRow>(
+                    table,
+                  ),
+                  BaseReferences<
+                    _$SnowDatabase,
+                    $Gv2AuthCredentialsTable,
+                    Gv2AuthCredentialRow
+                  >(db, table, e),
+                ),
+              )
               .toList(),
           prefetchHooksCallback: null,
         ),
@@ -23063,7 +23234,16 @@ class $$Gv2EndorsementsTableTableManager
                 rowid: rowid,
               ),
           withReferenceMapper: (p0) => p0
-              .map((e) => (e.readTable(table), BaseReferences(db, table, e)))
+              .map(
+                (e) => (
+                  e.readTable<$Gv2EndorsementsTable, Gv2EndorsementRow>(table),
+                  BaseReferences<
+                    _$SnowDatabase,
+                    $Gv2EndorsementsTable,
+                    Gv2EndorsementRow
+                  >(db, table, e),
+                ),
+              )
               .toList(),
           prefetchHooksCallback: null,
         ),
@@ -23400,7 +23580,16 @@ class $$Gv2InboxRowsTableTableManager
                 attempts: attempts,
               ),
           withReferenceMapper: (p0) => p0
-              .map((e) => (e.readTable(table), BaseReferences(db, table, e)))
+              .map(
+                (e) => (
+                  e.readTable<$Gv2InboxRowsTable, Gv2InboxRow>(table),
+                  BaseReferences<
+                    _$SnowDatabase,
+                    $Gv2InboxRowsTable,
+                    Gv2InboxRow
+                  >(db, table, e),
+                ),
+              )
               .toList(),
           prefetchHooksCallback: null,
         ),
@@ -23585,7 +23774,16 @@ class $$Gv2SeenTableTableManager
                 rowid: rowid,
               ),
           withReferenceMapper: (p0) => p0
-              .map((e) => (e.readTable(table), BaseReferences(db, table, e)))
+              .map(
+                (e) => (
+                  e.readTable<$Gv2SeenTable, Gv2SeenRow>(table),
+                  BaseReferences<_$SnowDatabase, $Gv2SeenTable, Gv2SeenRow>(
+                    db,
+                    table,
+                    e,
+                  ),
+                ),
+              )
               .toList(),
           prefetchHooksCallback: null,
         ),
@@ -23784,7 +23982,16 @@ class $$Gv2HeadsTableTableManager
                 rowid: rowid,
               ),
           withReferenceMapper: (p0) => p0
-              .map((e) => (e.readTable(table), BaseReferences(db, table, e)))
+              .map(
+                (e) => (
+                  e.readTable<$Gv2HeadsTable, Gv2HeadRow>(table),
+                  BaseReferences<_$SnowDatabase, $Gv2HeadsTable, Gv2HeadRow>(
+                    db,
+                    table,
+                    e,
+                  ),
+                ),
+              )
               .toList(),
           prefetchHooksCallback: null,
         ),
@@ -23947,7 +24154,16 @@ class $$Gv2SenderKeysTableTableManager
                 rowid: rowid,
               ),
           withReferenceMapper: (p0) => p0
-              .map((e) => (e.readTable(table), BaseReferences(db, table, e)))
+              .map(
+                (e) => (
+                  e.readTable<$Gv2SenderKeysTable, Gv2SenderKeyRow>(table),
+                  BaseReferences<
+                    _$SnowDatabase,
+                    $Gv2SenderKeysTable,
+                    Gv2SenderKeyRow
+                  >(db, table, e),
+                ),
+              )
               .toList(),
           prefetchHooksCallback: null,
         ),
@@ -24155,7 +24371,16 @@ class $$Gv2KeyDeliveriesTableTableManager
                 rowid: rowid,
               ),
           withReferenceMapper: (p0) => p0
-              .map((e) => (e.readTable(table), BaseReferences(db, table, e)))
+              .map(
+                (e) => (
+                  e.readTable<$Gv2KeyDeliveriesTable, Gv2KeyDeliveryRow>(table),
+                  BaseReferences<
+                    _$SnowDatabase,
+                    $Gv2KeyDeliveriesTable,
+                    Gv2KeyDeliveryRow
+                  >(db, table, e),
+                ),
+              )
               .toList(),
           prefetchHooksCallback: null,
         ),
@@ -24415,7 +24640,16 @@ class $$Gv2OutboxRowsTableTableManager
                 attempts: attempts,
               ),
           withReferenceMapper: (p0) => p0
-              .map((e) => (e.readTable(table), BaseReferences(db, table, e)))
+              .map(
+                (e) => (
+                  e.readTable<$Gv2OutboxRowsTable, Gv2OutboxRow>(table),
+                  BaseReferences<
+                    _$SnowDatabase,
+                    $Gv2OutboxRowsTable,
+                    Gv2OutboxRow
+                  >(db, table, e),
+                ),
+              )
               .toList(),
           prefetchHooksCallback: null,
         ),
@@ -24564,7 +24798,16 @@ class $$Gv2MessageIdsTableTableManager
                 rowid: rowid,
               ),
           withReferenceMapper: (p0) => p0
-              .map((e) => (e.readTable(table), BaseReferences(db, table, e)))
+              .map(
+                (e) => (
+                  e.readTable<$Gv2MessageIdsTable, Gv2MessageIdRow>(table),
+                  BaseReferences<
+                    _$SnowDatabase,
+                    $Gv2MessageIdsTable,
+                    Gv2MessageIdRow
+                  >(db, table, e),
+                ),
+              )
               .toList(),
           prefetchHooksCallback: null,
         ),
@@ -24768,7 +25011,16 @@ class $$Gv2BackupStatesTableTableManager
                 writeDueAtMs: writeDueAtMs,
               ),
           withReferenceMapper: (p0) => p0
-              .map((e) => (e.readTable(table), BaseReferences(db, table, e)))
+              .map(
+                (e) => (
+                  e.readTable<$Gv2BackupStatesTable, Gv2BackupStateRow>(table),
+                  BaseReferences<
+                    _$SnowDatabase,
+                    $Gv2BackupStatesTable,
+                    Gv2BackupStateRow
+                  >(db, table, e),
+                ),
+              )
               .toList(),
           prefetchHooksCallback: null,
         ),
@@ -25054,7 +25306,16 @@ class $$Gv2LinksTableTableManager
                 rowid: rowid,
               ),
           withReferenceMapper: (p0) => p0
-              .map((e) => (e.readTable(table), BaseReferences(db, table, e)))
+              .map(
+                (e) => (
+                  e.readTable<$Gv2LinksTable, Gv2LinkRow>(table),
+                  BaseReferences<_$SnowDatabase, $Gv2LinksTable, Gv2LinkRow>(
+                    db,
+                    table,
+                    e,
+                  ),
+                ),
+              )
               .toList(),
           prefetchHooksCallback: null,
         ),
@@ -25338,7 +25599,16 @@ class $$Gv2JoinRequestsTableTableManager
                 invitedAtMs: invitedAtMs,
               ),
           withReferenceMapper: (p0) => p0
-              .map((e) => (e.readTable(table), BaseReferences(db, table, e)))
+              .map(
+                (e) => (
+                  e.readTable<$Gv2JoinRequestsTable, Gv2JoinRequestRow>(table),
+                  BaseReferences<
+                    _$SnowDatabase,
+                    $Gv2JoinRequestsTable,
+                    Gv2JoinRequestRow
+                  >(db, table, e),
+                ),
+              )
               .toList(),
           prefetchHooksCallback: null,
         ),
@@ -25494,7 +25764,18 @@ class $$Gv2RemovedAccountsTableTableManager
                 rowid: rowid,
               ),
           withReferenceMapper: (p0) => p0
-              .map((e) => (e.readTable(table), BaseReferences(db, table, e)))
+              .map(
+                (e) => (
+                  e.readTable<$Gv2RemovedAccountsTable, Gv2RemovedAccountRow>(
+                    table,
+                  ),
+                  BaseReferences<
+                    _$SnowDatabase,
+                    $Gv2RemovedAccountsTable,
+                    Gv2RemovedAccountRow
+                  >(db, table, e),
+                ),
+              )
               .toList(),
           prefetchHooksCallback: null,
         ),
@@ -25838,7 +26119,16 @@ class $$Gv2ListingsTableTableManager
                 rowid: rowid,
               ),
           withReferenceMapper: (p0) => p0
-              .map((e) => (e.readTable(table), BaseReferences(db, table, e)))
+              .map(
+                (e) => (
+                  e.readTable<$Gv2ListingsTable, Gv2ListingRow>(table),
+                  BaseReferences<
+                    _$SnowDatabase,
+                    $Gv2ListingsTable,
+                    Gv2ListingRow
+                  >(db, table, e),
+                ),
+              )
               .toList(),
           prefetchHooksCallback: null,
         ),
@@ -25994,7 +26284,18 @@ class $$Gv2HiddenListingsTableTableManager
                 rowid: rowid,
               ),
           withReferenceMapper: (p0) => p0
-              .map((e) => (e.readTable(table), BaseReferences(db, table, e)))
+              .map(
+                (e) => (
+                  e.readTable<$Gv2HiddenListingsTable, Gv2HiddenListingRow>(
+                    table,
+                  ),
+                  BaseReferences<
+                    _$SnowDatabase,
+                    $Gv2HiddenListingsTable,
+                    Gv2HiddenListingRow
+                  >(db, table, e),
+                ),
+              )
               .toList(),
           prefetchHooksCallback: null,
         ),
@@ -26206,7 +26507,16 @@ class $$BlockedAccountsTableTableManager
                 rowid: rowid,
               ),
           withReferenceMapper: (p0) => p0
-              .map((e) => (e.readTable(table), BaseReferences(db, table, e)))
+              .map(
+                (e) => (
+                  e.readTable<$BlockedAccountsTable, BlockedAccountRow>(table),
+                  BaseReferences<
+                    _$SnowDatabase,
+                    $BlockedAccountsTable,
+                    BlockedAccountRow
+                  >(db, table, e),
+                ),
+              )
               .toList(),
           prefetchHooksCallback: null,
         ),
@@ -26477,7 +26787,16 @@ class $$DirectOutboxJobsTableTableManager
                 rowid: rowid,
               ),
           withReferenceMapper: (p0) => p0
-              .map((e) => (e.readTable(table), BaseReferences(db, table, e)))
+              .map(
+                (e) => (
+                  e.readTable<$DirectOutboxJobsTable, DirectOutboxRow>(table),
+                  BaseReferences<
+                    _$SnowDatabase,
+                    $DirectOutboxJobsTable,
+                    DirectOutboxRow
+                  >(db, table, e),
+                ),
+              )
               .toList(),
           prefetchHooksCallback: null,
         ),
@@ -26805,7 +27124,16 @@ class $$ContactListTableTableManager
                 rowid: rowid,
               ),
           withReferenceMapper: (p0) => p0
-              .map((e) => (e.readTable(table), BaseReferences(db, table, e)))
+              .map(
+                (e) => (
+                  e.readTable<$ContactListTable, ContactRow>(table),
+                  BaseReferences<_$SnowDatabase, $ContactListTable, ContactRow>(
+                    db,
+                    table,
+                    e,
+                  ),
+                ),
+              )
               .toList(),
           prefetchHooksCallback: null,
         ),
@@ -26990,7 +27318,16 @@ class $$PeerNamesTableTableManager
                 rowid: rowid,
               ),
           withReferenceMapper: (p0) => p0
-              .map((e) => (e.readTable(table), BaseReferences(db, table, e)))
+              .map(
+                (e) => (
+                  e.readTable<$PeerNamesTable, PeerNameRow>(table),
+                  BaseReferences<_$SnowDatabase, $PeerNamesTable, PeerNameRow>(
+                    db,
+                    table,
+                    e,
+                  ),
+                ),
+              )
               .toList(),
           prefetchHooksCallback: null,
         ),
@@ -27154,7 +27491,16 @@ class $$PeerAliasesTableTableManager
                 rowid: rowid,
               ),
           withReferenceMapper: (p0) => p0
-              .map((e) => (e.readTable(table), BaseReferences(db, table, e)))
+              .map(
+                (e) => (
+                  e.readTable<$PeerAliasesTable, PeerAliasRow>(table),
+                  BaseReferences<
+                    _$SnowDatabase,
+                    $PeerAliasesTable,
+                    PeerAliasRow
+                  >(db, table, e),
+                ),
+              )
               .toList(),
           prefetchHooksCallback: null,
         ),
@@ -27506,7 +27852,18 @@ class $$ContactSyncStatesTableTableManager
                 restoreUnreadable: restoreUnreadable,
               ),
           withReferenceMapper: (p0) => p0
-              .map((e) => (e.readTable(table), BaseReferences(db, table, e)))
+              .map(
+                (e) => (
+                  e.readTable<$ContactSyncStatesTable, ContactSyncStateRow>(
+                    table,
+                  ),
+                  BaseReferences<
+                    _$SnowDatabase,
+                    $ContactSyncStatesTable,
+                    ContactSyncStateRow
+                  >(db, table, e),
+                ),
+              )
               .toList(),
           prefetchHooksCallback: null,
         ),
@@ -27539,6 +27896,7 @@ typedef $$OrgPeerProofsTableCreateCompanionBuilder =
       required String snowId,
       required Uint8List accountPub,
       required Uint8List proof,
+      Value<Uint8List?> pendingProof,
       required int receivedAtMs,
       Value<int> rowid,
     });
@@ -27547,6 +27905,7 @@ typedef $$OrgPeerProofsTableUpdateCompanionBuilder =
       Value<String> snowId,
       Value<Uint8List> accountPub,
       Value<Uint8List> proof,
+      Value<Uint8List?> pendingProof,
       Value<int> receivedAtMs,
       Value<int> rowid,
     });
@@ -27572,6 +27931,11 @@ class $$OrgPeerProofsTableFilterComposer
 
   ColumnFilters<Uint8List> get proof => $composableBuilder(
     column: $table.proof,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<Uint8List> get pendingProof => $composableBuilder(
+    column: $table.pendingProof,
     builder: (column) => ColumnFilters(column),
   );
 
@@ -27605,6 +27969,11 @@ class $$OrgPeerProofsTableOrderingComposer
     builder: (column) => ColumnOrderings(column),
   );
 
+  ColumnOrderings<Uint8List> get pendingProof => $composableBuilder(
+    column: $table.pendingProof,
+    builder: (column) => ColumnOrderings(column),
+  );
+
   ColumnOrderings<int> get receivedAtMs => $composableBuilder(
     column: $table.receivedAtMs,
     builder: (column) => ColumnOrderings(column),
@@ -27630,6 +27999,11 @@ class $$OrgPeerProofsTableAnnotationComposer
 
   GeneratedColumn<Uint8List> get proof =>
       $composableBuilder(column: $table.proof, builder: (column) => column);
+
+  GeneratedColumn<Uint8List> get pendingProof => $composableBuilder(
+    column: $table.pendingProof,
+    builder: (column) => column,
+  );
 
   GeneratedColumn<int> get receivedAtMs => $composableBuilder(
     column: $table.receivedAtMs,
@@ -27675,12 +28049,14 @@ class $$OrgPeerProofsTableTableManager
                 Value<String> snowId = const Value.absent(),
                 Value<Uint8List> accountPub = const Value.absent(),
                 Value<Uint8List> proof = const Value.absent(),
+                Value<Uint8List?> pendingProof = const Value.absent(),
                 Value<int> receivedAtMs = const Value.absent(),
                 Value<int> rowid = const Value.absent(),
               }) => OrgPeerProofsCompanion(
                 snowId: snowId,
                 accountPub: accountPub,
                 proof: proof,
+                pendingProof: pendingProof,
                 receivedAtMs: receivedAtMs,
                 rowid: rowid,
               ),
@@ -27689,17 +28065,28 @@ class $$OrgPeerProofsTableTableManager
                 required String snowId,
                 required Uint8List accountPub,
                 required Uint8List proof,
+                Value<Uint8List?> pendingProof = const Value.absent(),
                 required int receivedAtMs,
                 Value<int> rowid = const Value.absent(),
               }) => OrgPeerProofsCompanion.insert(
                 snowId: snowId,
                 accountPub: accountPub,
                 proof: proof,
+                pendingProof: pendingProof,
                 receivedAtMs: receivedAtMs,
                 rowid: rowid,
               ),
           withReferenceMapper: (p0) => p0
-              .map((e) => (e.readTable(table), BaseReferences(db, table, e)))
+              .map(
+                (e) => (
+                  e.readTable<$OrgPeerProofsTable, OrgPeerProofRow>(table),
+                  BaseReferences<
+                    _$SnowDatabase,
+                    $OrgPeerProofsTable,
+                    OrgPeerProofRow
+                  >(db, table, e),
+                ),
+              )
               .toList(),
           prefetchHooksCallback: null,
         ),
@@ -27869,7 +28256,16 @@ class $$SealedConsumedTableTableManager
                 rowid: rowid,
               ),
           withReferenceMapper: (p0) => p0
-              .map((e) => (e.readTable(table), BaseReferences(db, table, e)))
+              .map(
+                (e) => (
+                  e.readTable<$SealedConsumedTable, SealedConsumedRow>(table),
+                  BaseReferences<
+                    _$SnowDatabase,
+                    $SealedConsumedTable,
+                    SealedConsumedRow
+                  >(db, table, e),
+                ),
+              )
               .toList(),
           prefetchHooksCallback: null,
         ),

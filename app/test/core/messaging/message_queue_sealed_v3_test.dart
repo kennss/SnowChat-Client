@@ -8,8 +8,15 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-12-09
-/// @lastUpdated 2026-12-10 (design §15.6: '_' keys dropped, one ACK after the record, no ACK when it cannot be
-///              written, the kept plaintext dropped once stored). Earlier 2026-12-09
+/// @lastUpdated 2026-12-10 (R-06: F-08 — a redelivered stored row is recorded from the stored row's sender, only when
+///              its envelope unseals to that sender; a failed tag-key read is retried; no ACK without the record on the
+///              placeholder and copy paths; a copy is recorded. F-10 — a control's effect and its record are written
+///              together: neither when the record cannot be, and a redelivery after it is dropped before it is
+///              opened. F-11 — the kept plaintext is forgotten on every terminal branch (blocked, refused payload).
+///              A1 — a malformed message is acknowledged with no record, retry, placeholder or reset; a prekey
+///              message no new session opens never resets the session). Earlier 2026-12-10 (design §15.6: '_' keys
+///              dropped, one ACK after the record, no ACK when it cannot be written, the kept plaintext dropped once
+///              stored). Earlier 2026-12-09
 ///
 /// @functions
 ///  - _Handler: decrypts every envelope to a message, or throws what the test set
@@ -19,10 +26,13 @@ library;
 import 'dart:typed_data';
 import 'dart:convert';
 
+import 'package:drift/drift.dart' show Value;
 import 'package:drift/native.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:snowchat/core/crypto/encrypted_message_handler.dart';
-import 'package:snowchat/core/crypto/signal_protocol_service.dart' show DuplicatePreKeyMessageException;
+import 'package:snowchat/core/blocking/block_list.dart' show BlockedSenderException;
+import 'package:snowchat/core/crypto/signal_protocol_service.dart'
+    show DuplicatePreKeyMessageException, MalformedMessageException, SignalProtocolException, prekeyNotDecryptedCode;
 import 'package:snowchat/core/crypto/signal_session_manager.dart';
 import 'package:snowchat/core/messaging/message_queue.dart';
 import 'package:snowchat/core/network/api_client.dart';
@@ -64,6 +74,15 @@ class _Handler extends Fake implements EncryptedMessageHandler {
   /// Thrown by the next decrypts, in order; when empty the envelope opens.
   final List<Object> failures = [];
 
+  /// The metadata of what the envelope opens to (a control when it carries a control flag).
+  Map<String, dynamic>? metadata;
+
+  /// What an envelope unseals to without a decrypt (sealedSenderOf).
+  String? unsealsTo = _peer;
+
+  @override
+  String? sealedSenderOf(Map<String, dynamic> event) => unsealsTo;
+
   @override
   Future<Message> decryptSealedMessage(Map<String, dynamic> socketEvent) async {
     decrypts++;
@@ -72,9 +91,11 @@ class _Handler extends Fake implements EncryptedMessageHandler {
       id: (socketEvent['id'] ?? socketEvent['messageId']) as String,
       conversationId: _peer,
       senderSnowchatId: _peer,
-      plaintext: 'hello',
+      plaintext: metadata == null ? 'hello' : '',
       timestamp: DateTime.utc(2026, 12, 9, 12).add(Duration(seconds: decrypts)),
       status: MessageStatus.delivered,
+      type: metadata == null ? MessageType.text : MessageType.system,
+      metadata: metadata,
     );
   }
 }
@@ -188,11 +209,18 @@ void main() {
     expect(socket.acked, ['srv_a']);
   });
 
-  test('a copy of an opened message: acknowledged at once, no trace', () async {
-    handler.failures.add(const SealedDuplicateException());
+  test('a copy of an opened message from a known sender: recorded, then acknowledged (F-08)', () async {
+    handler.failures.add(const SealedDuplicateException(_peer));
     await put('srv_a', 5);
     expect(handler.decrypts, 1);
     expect(await rows(), isEmpty);
+    expect(await db.select(db.sealedConsumed).get(), hasLength(1));
+    expect(socket.acked, ['srv_a']);
+  });
+
+  test('a copy whose sender is not known: acknowledged, no record', () async {
+    handler.failures.add(const SealedDuplicateException());
+    await put('srv_a', 5);
     expect(await db.select(db.sealedConsumed).get(), isEmpty);
     expect(socket.acked, ['srv_a']);
   });
@@ -252,17 +280,157 @@ void main() {
       expect(sessions.forgotten, hasLength(1), reason: 'the kept plaintext goes once the result is stored');
     });
 
-    test('a record that cannot be written leaves the row unacknowledged; the copy the server sends again is '
-        'acknowledged by the id check', () async {
+    test('a record that cannot be written leaves the row unacknowledged; the row the server sends again is '
+        'recorded from its stored sender, then acknowledged (F-08)', () async {
       tagKeyFails = true;
       queue = start();
       await put('srv_a', 22);
       expect(socket.acked, isEmpty);
-      expect(sessions.forgotten, isEmpty, reason: 'the plaintext stays kept until the outcome is recorded');
+      expect(sessions.forgotten, hasLength(1), reason: 'the result is stored: its kept plaintext goes first');
       tagKeyFails = false;
       await put('srv_a', 22);
-      expect(socket.acked, ['srv_a']);
       expect(handler.decrypts, 1, reason: 'the stored row is not opened again');
+      expect(await db.select(db.sealedConsumed).get(), hasLength(1),
+          reason: 'a failed tag-key read is not cached, and the id check records the envelope');
+      expect(socket.acked, ['srv_a']);
+      await put('srv_b', 22);
+      expect(handler.decrypts, 1, reason: 'under a new row id it is dropped before it is opened');
+    });
+  });
+
+  group('R-06', () {
+    test('F-08: a stored row sent again with an envelope that is not its sender\'s: acknowledged, nothing recorded',
+        () async {
+      await put('srv_a', 30);
+      await db.delete(db.sealedConsumed).go();
+      handler.unsealsTo = 'snowffffffffffffffffffffffffffffffff';
+      await put('srv_a', 31);
+      expect(await db.select(db.sealedConsumed).get(), isEmpty);
+      handler.unsealsTo = null;
+      await put('srv_a', 32);
+      expect(await db.select(db.sealedConsumed).get(), isEmpty);
+      expect(socket.acked.where((id) => id == 'srv_a'), hasLength(3));
+    });
+
+    test('F-08: a placeholder whose record cannot be written is not acknowledged; the row sent again is', () async {
+      tagKeyFails = true;
+      queue = start();
+      handler.failures.add(SealedDecryptException(_peer, 'dev', const DuplicatePreKeyMessageException(alreadySeen: false)));
+      await put('srv_a', 33);
+      expect((await rows()).map((r) => r.id), ['srv_a'], reason: 'the placeholder is stored');
+      expect(socket.acked, isEmpty);
+      tagKeyFails = false;
+      await put('srv_a', 33);
+      expect(await db.select(db.sealedConsumed).get(), hasLength(1));
+      expect(socket.acked, ['srv_a']);
+      expect(handler.decrypts, 1);
+    });
+
+    test('F-08: a copy whose record cannot be written is not acknowledged', () async {
+      tagKeyFails = true;
+      queue = start();
+      handler.failures.add(const SealedDuplicateException(_peer));
+      await put('srv_a', 34);
+      expect(socket.acked, isEmpty);
+    });
+
+    test('F-10: a control is applied together with its record — not at all while the record cannot be written, '
+        'once when it can, and never again', () async {
+      Future<void> incoming(String id) => db.messageDao.insertIncomingMessage(
+            message: LocalMessagesCompanion.insert(
+              id: id,
+              conversationId: _peer,
+              senderSnowchatId: _peer,
+              plaintext: 'to unsend',
+              dateSent: 1,
+              dateReceived: 1,
+              type: const Value('text'),
+            ),
+            conversationId: _peer,
+            snippetText: 'to unsend',
+            receivedTimestamp: 1,
+            senderId: _peer,
+            mentionsSelf: false,
+            isCurrentlyViewing: false,
+          );
+      await db.conversationDao.findOrCreate(id: _peer, type: 'direct', participantIds: [_me, _peer], title: _peer);
+      await incoming('m1');
+      handler.metadata = {'_isUnsend': true, 'deleteIds': ['m1']};
+      Future<void> control(String id) async {
+        queue.enqueue({'id': id, 'type': 'sealed_control', 'sealedContent': _envelope(40)});
+        await queue.waitForIdle();
+        queue.flushAcks();
+      }
+
+      tagKeyFails = true;
+      queue = start();
+      await control('ctl_a');
+      expect(await db.messageDao.getMessageById('m1'), isNotNull, reason: 'no record, no effect');
+      expect(socket.acked, isEmpty);
+      expect(sessions.forgotten, isEmpty, reason: 'the kept plaintext opens the redelivery');
+
+      tagKeyFails = false;
+      await control('ctl_a');
+      expect(await db.messageDao.getMessageById('m1'), isNull, reason: 'applied once the record can be written');
+      expect(await db.select(db.sealedConsumed).get(), hasLength(1));
+      expect(socket.acked, ['ctl_a']);
+      expect(sessions.forgotten, hasLength(1));
+
+      await incoming('m1');
+      await control('ctl_b');
+      expect(handler.decrypts, 2, reason: 'a redelivery under a new row is dropped before it is opened');
+      expect(await db.messageDao.getMessageById('m1'), isNotNull, reason: 'never applied twice');
+      expect(socket.acked.toSet(), {'ctl_a', 'ctl_b'});
+    });
+
+    test('F-11: a blocked sender — its kept plaintext is forgotten, the row acknowledged', () async {
+      handler.failures.add(const BlockedSenderException());
+      await put('srv_a', 41);
+      expect(sessions.forgotten, hasLength(1));
+      expect(socket.acked, ['srv_a']);
+      expect(await rows(), isEmpty);
+    });
+
+    test('F-11: a payload refused after the decrypt — recorded, acknowledged, no retry, placeholder or reset', () async {
+      handler.failures.add(const SealedPayloadRefusedException(_peer));
+      await put('srv_a', 42);
+      await Future<void>.delayed(const Duration(milliseconds: 400));
+      await queue.waitForIdle();
+      expect(handler.decrypts, 1);
+      expect(await rows(), isEmpty);
+      expect(sessions.recoveries, 0);
+      expect(sessions.forgotten, hasLength(1));
+      expect(await db.select(db.sealedConsumed).get(), hasLength(1));
+      expect(socket.acked, ['srv_a']);
+    });
+
+    test('A1: a malformed message — acknowledged; no record, retry, placeholder or reset', () async {
+      handler.failures.add(const SealedMalformedException());
+      await put('srv_a', 43);
+      await Future<void>.delayed(const Duration(milliseconds: 400));
+      await queue.waitForIdle();
+      expect(handler.decrypts, 1);
+      expect(await rows(), isEmpty);
+      expect(sessions.recoveries, 0);
+      expect(await db.select(db.sealedConsumed).get(), isEmpty);
+      expect(socket.acked, ['srv_a']);
+    });
+
+    test('A1: a failed decrypt resets the session — except a prekey message no new session opens, or a malformed one',
+        () {
+      expect(MessageQueue.resetsAfterFailedDecrypt(SealedDecryptException(_peer, 'dev', StateError('ratchet'))), isTrue);
+      expect(
+          MessageQueue.resetsAfterFailedDecrypt(SealedDecryptException(
+              _peer, 'dev', const SignalProtocolException('x', code: prekeyNotDecryptedCode))),
+          isFalse);
+      expect(
+          MessageQueue.resetsAfterFailedDecrypt(
+              SealedDecryptException(_peer, 'dev', const MalformedMessageException('bad hex'))),
+          isFalse);
+      expect(
+          MessageQueue.resetsAfterFailedDecrypt(SealedDecryptException(
+              _peer, 'dev', Exception('The message is forged or malformed or the shared secret is invalid'))),
+          isFalse);
     });
   });
 }

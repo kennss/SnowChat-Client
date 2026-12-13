@@ -3,13 +3,19 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-03-29
-/// @lastUpdated 2026-12-09 (on an organisation build an account the server does not know goes to /org-enroll —
+/// @lastUpdated 2026-12-11 (QA-28: the phrase field turns autocorrect and suggestions off and uses the
+///              visible-password keyboard — Gboard turned a right word into another one and a correct phrase
+///              failed as "Invalid mnemonic"; a word that is not a recovery-phrase word is marked in the preview
+///              and named before anything is sent, and a checksum failure says to check the order).
+///              Earlier 2026-12-09 (on an organisation build an account the server does not know goes to /org-enroll —
 ///              stage 3-2). Earlier 2026-12-08 (text fields ask the keyboard not to learn what is typed — enableIMEPersonalizedLearning: false, W-16). Earlier 2026-11-22 (asks PasscodeStore whether a passcode is set). Earlier 2026-05-11 (Removed per-screen ScreenProtector wiring — now
 ///              applied app-wide in main.dart. Earlier 2026-04-26 header +
 ///              inline English translation.)
 ///
 /// @functions
 ///  - RestoreScreen: identity-restore ConsumerStatefulWidget
+///  - _RestoreScreenState._phraseProblem(): what is wrong with the words before they are tried (null: nothing)
+library;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -21,6 +27,7 @@ import '../../../shared/widgets/loading_overlay.dart';
 import '../../../shared/widgets/toast.dart';
 import '../../../app/providers.dart';
 import '../../../core/config/server_profile.dart';
+import '../../../core/crypto/key_derivation.dart';
 import '../onboarding_provider.dart';
 
 class RestoreScreen extends ConsumerStatefulWidget {
@@ -72,11 +79,33 @@ class _RestoreScreenState extends ConsumerState<RestoreScreen> {
     }
   }
 
-  Future<void> _restore() async {
+  /// What is wrong with [_words] before they are tried, or null. Names the
+  /// words that are not recovery-phrase words (a typo, a keyboard's
+  /// correction); when every word is one, a failed checksum means a word is
+  /// wrong or out of order.
+  String? _phraseProblem() {
     if (_words.length != 12 && _words.length != 24) {
-      setState(() {
-        _validationError = 'Please enter 12 or 24 words (currently ${_words.length})';
-      });
+      return 'Please enter 12 or 24 words (currently ${_words.length})';
+    }
+    final unknown = [
+      for (var i = 0; i < _words.length; i++)
+        if (!KeyDerivation.isPhraseWord(_words[i])) i + 1,
+    ];
+    if (unknown.isNotEmpty) {
+      return unknown.length == 1
+          ? 'Word ${unknown.single} is not a recovery-phrase word. Check its spelling.'
+          : 'Words ${unknown.join(', ')} are not recovery-phrase words. Check their spelling.';
+    }
+    if (!KeyDerivation.isValidMnemonic(_words)) {
+      return 'These words are not a recovery phrase. Check that each word is right and in order.';
+    }
+    return null;
+  }
+
+  Future<void> _restore() async {
+    final problem = _phraseProblem();
+    if (problem != null) {
+      setState(() => _validationError = problem);
       return;
     }
 
@@ -192,7 +221,16 @@ class _RestoreScreenState extends ConsumerState<RestoreScreen> {
 
                       // Single text area for all 24 words
                       TextField(
+                        key: const ValueKey('restore-phrase'),
                         enableIMEPersonalizedLearning: false,
+                        // QA-28: no keyboard correction — it turned a right
+                        // word into another (Gboard: a 7-letter word gained a
+                        // letter) and a correct phrase failed. The visible-
+                        // password type is what Gboard honours on Android.
+                        autocorrect: false,
+                        enableSuggestions: false,
+                        keyboardType: TextInputType.visiblePassword,
+                        textCapitalization: TextCapitalization.none,
                         controller: _controller,
                         onChanged: _parseWords,
                         maxLines: 6,
@@ -263,6 +301,9 @@ class _RestoreScreenState extends ConsumerState<RestoreScreen> {
                           runSpacing: 6,
                           children: _words.asMap().entries.map((e) {
                             final maxWords = _words.length <= 12 ? 12 : 24;
+                            // A word past the count or not a phrase word.
+                            final bad = e.key >= maxWords ||
+                                !KeyDerivation.isPhraseWord(e.value);
                             return Container(
                               padding: const EdgeInsets.symmetric(
                                 horizontal: 10, vertical: 6,
@@ -271,7 +312,7 @@ class _RestoreScreenState extends ConsumerState<RestoreScreen> {
                                 color: SnowColors.surface,
                                 borderRadius: BorderRadius.circular(8),
                                 border: Border.all(
-                                  color: e.key < maxWords
+                                  color: !bad
                                       ? SnowColors.primary.withValues(alpha: 0.2)
                                       : SnowColors.error.withValues(alpha: 0.3),
                                 ),
@@ -279,7 +320,7 @@ class _RestoreScreenState extends ConsumerState<RestoreScreen> {
                               child: Text(
                                 '${e.key + 1}. ${e.value}',
                                 style: TextStyle(
-                                  color: e.key < maxWords
+                                  color: !bad
                                       ? SnowColors.textPrimary
                                       : SnowColors.error,
                                   fontSize: 12,

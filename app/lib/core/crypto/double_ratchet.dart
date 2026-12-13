@@ -3,7 +3,9 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-03-30
-/// @lastUpdated 2026-12-10 (Sealed Sender v3 §15.4: skipped keys pushed out by the limit are remembered (evictedSkippedKeys,
+/// @lastUpdated 2026-12-10 (R-06 A1: EncryptedMessage.fromJson validates every field — strict even-length hex, a
+///              32-byte ratchet key, a ciphertext of at least nonce + tag, counters in 0..2^32-1 — and throws only
+///              FormatException; hex is strict everywhere). Earlier 2026-12-10 (Sealed Sender v3 §15.4: skipped keys pushed out by the limit are remembered (evictedSkippedKeys,
 ///              persisted) — such a message fails instead of reading as a copy). Earlier 2026-12-09 (Sealed Sender v3 design §7.2: DuplicateMessageException — a message of the current chain
 ///              below its counter, or of one of the last 5 peer ratchet keys (previousRemoteRatchetKeys, persisted),
 ///              with no skipped key, is refused before any state moves; never ratchets with an old key).
@@ -86,13 +88,36 @@ class EncryptedMessage {
       };
 
   /// Deserialize from JSON map.
+  /// A message from the wire: every field is checked, and anything else is a [FormatException] (never a TypeError
+  /// or RangeError) — the caller makes it a MalformedMessageException.
   factory EncryptedMessage.fromJson(Map<String, dynamic> json) {
+    final ciphertext = _wireHex(json['ciphertext'], 'ciphertext');
+    if (ciphertext.length < _minCiphertextLength) {
+      throw const FormatException('ciphertext shorter than nonce + tag');
+    }
+    final ratchetPublicKey = _wireHex(json['ratchetPublicKey'], 'ratchetPublicKey');
+    if (ratchetPublicKey.length != 32) throw const FormatException('ratchetPublicKey is not 32 bytes');
     return EncryptedMessage(
-      ciphertext: _hexToBytes(json['ciphertext'] as String),
-      ratchetPublicKey: _hexToBytes(json['ratchetPublicKey'] as String),
-      messageNumber: json['messageNumber'] as int,
-      previousChainLength: json['previousChainLength'] as int,
+      ciphertext: ciphertext,
+      ratchetPublicKey: ratchetPublicKey,
+      messageNumber: _uint32(json['messageNumber'], 'messageNumber'),
+      previousChainLength: _uint32(json['previousChainLength'], 'previousChainLength'),
     );
+  }
+
+  /// Nonce (24) + Poly1305 tag (16): the shortest XSalsa20-Poly1305 box.
+  static const int _minCiphertextLength = 24 + 16;
+
+  static Uint8List _wireHex(Object? value, String field) {
+    if (value is! String) throw FormatException('$field is not a hex string');
+    return _hexToBytes(value);
+  }
+
+  static int _uint32(Object? value, String field) {
+    if (value is! int || value < 0 || value > 0xFFFFFFFF) {
+      throw FormatException('$field is not an integer in 0..2^32-1');
+    }
+    return value;
   }
 }
 
@@ -646,7 +671,11 @@ String _bytesToHex(Uint8List bytes) {
   return bytes.map((b) => b.toRadixString(16).padLeft(2, '0')).join();
 }
 
+final RegExp _hexPattern = RegExp(r'^[0-9a-fA-F]*$');
+
+/// Strict hex: an even number of hex digits — no sign, no odd tail — else [FormatException].
 Uint8List _hexToBytes(String hex) {
+  if (hex.length.isOdd || !_hexPattern.hasMatch(hex)) throw const FormatException('not an even-length hex string');
   final bytes = Uint8List(hex.length ~/ 2);
   for (var i = 0; i < bytes.length; i++) {
     bytes[i] = int.parse(hex.substring(i * 2, i * 2 + 2), radix: 16);

@@ -5,7 +5,10 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-12-09
-/// @lastUpdated 2026-12-09 (ORG_UNPROVEN_POLICY). Earlier 2026-12-09
+/// @lastUpdated 2026-12-11 (a profile from before R-02 carries no id of its own — OrgKeyPins.ofProfile derives it; the release gate runs with no packages; compatibility: without ORG_ID the id is derived from the first key while nothing is revoked. Earlier
+///              same day: R-02: ORG_ID pins the organisation id — an organisation profile without it does not parse, and
+///              it never follows the first key; ORG_REVOKED_KEYS — never active, reserve or recovery; a public profile
+///              with either is a release problem). Earlier 2026-12-09 (ORG_UNPROVEN_POLICY). Earlier 2026-12-09
 library;
 
 import 'dart:convert';
@@ -15,6 +18,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:snowchat/core/config/server_profile.dart';
 import 'package:snowchat/core/crypto/sealed_trusted_keys.dart';
 import 'package:snowchat/core/group_v2/gv2_trusted_keys.dart';
+import 'package:snowchat/core/org/org_formats.dart' show orgIdOf;
+import 'package:snowchat/core/org/org_key_state.dart' show OrgKeyPins;
 
 Map<String, String> _file(String name) =>
     (jsonDecode(File('profiles/$name.json').readAsStringSync()) as Map).cast<String, String>();
@@ -55,6 +60,57 @@ void main() {
     expect(org.orgReserveKeys, hasLength(1));
     expect(org.orgRecoveryKey, hasLength(32));
     expect(org.orgUnprovenPolicy, OrgUnprovenPolicy.warn);
+    // The development organisation's id is the hash of its first key — pinned in the file, as every profile does.
+    expect(org.orgId, orgIdOf(org.orgKeys.first));
+    expect(org.orgRevokedKeys, isEmpty);
+  });
+
+  test('R-02: ORG_ID is pinned; a profile from before R-02 derives it from its first key while it revokes nothing', () {
+    final org = _file('orgdev');
+    // Compatibility (2026-12-11): no ORG_ID — the id is the one that build used, from the first ORG_KEYS key.
+    // The profile reads no id it was not given (it stays pure Dart for the release gate); the organisation code
+    // derives it — OrgKeyPins.ofProfile.
+    final legacy = ServerProfile.fromDefines({...org, ServerProfileKeys.orgId: ''});
+    expect(legacy.orgId, isNull);
+    expect(OrgKeyPins.ofProfile(legacy)!.orgId, orgIdOf(legacy.orgKeys.first));
+    expect(OrgKeyPins.ofProfile(legacy)!.orgId, OrgKeyPins.ofProfile(ServerProfile.fromDefines(org))!.orgId);
+    // …but a profile that revokes keys must pin ORG_ID.
+    expect(
+        () => ServerProfile.fromDefines({
+              ...org,
+              ServerProfileKeys.orgId: '',
+              ServerProfileKeys.orgKeys: org[ServerProfileKeys.orgReserveKeys]!,
+              ServerProfileKeys.orgReserveKeys: '',
+              ServerProfileKeys.orgRevokedKeys: org[ServerProfileKeys.orgKeys]!,
+            }),
+        throwsFormatException);
+    expect(() => ServerProfile.fromDefines({...org, ServerProfileKeys.orgId: base64Encode(List.filled(31, 1))}), throwsFormatException);
+    // The next build drops the first key and pins it revoked: the organisation stays the same.
+    final first = org[ServerProfileKeys.orgKeys]!;
+    final next = ServerProfile.fromDefines({
+      ...org,
+      ServerProfileKeys.orgKeys: org[ServerProfileKeys.orgReserveKeys]!,
+      ServerProfileKeys.orgReserveKeys: '',
+      ServerProfileKeys.orgRevokedKeys: first,
+    });
+    expect(next.orgId, ServerProfile.fromDefines(org).orgId);
+    expect(next.orgRevokedKeys.single, base64Decode(first));
+  });
+
+  test('R-02: a revoked key that is also active, reserve or recovery is refused', () {
+    final org = _file('orgdev');
+    for (final key in [ServerProfileKeys.orgKeys, ServerProfileKeys.orgReserveKeys, ServerProfileKeys.orgRecoveryKey]) {
+      expect(() => ServerProfile.fromDefines({...org, ServerProfileKeys.orgRevokedKeys: org[key]!}), throwsFormatException,
+          reason: key);
+    }
+  });
+
+  test('R-02: a public profile with ORG_ID or ORG_REVOKED_KEYS has a release problem', () {
+    final prod = _file('prod');
+    final org = _file('orgdev');
+    expect(ServerProfile.fromDefines({...prod, ServerProfileKeys.orgId: org[ServerProfileKeys.orgId]!}).releaseProblems('ios'), isNotEmpty);
+    expect(ServerProfile.fromDefines({...prod, ServerProfileKeys.orgRevokedKeys: org[ServerProfileKeys.orgKeys]!}).releaseProblems('ios'),
+        isNotEmpty);
   });
 
   test('ORG_UNPROVEN_POLICY: warn by default, block, anything else refused', () {
@@ -89,6 +145,7 @@ void main() {
     final org = _file('orgdev');
     final noRecovery = ServerProfile.fromDefines({
       ...prod,
+      ServerProfileKeys.orgId: org[ServerProfileKeys.orgId]!,
       ServerProfileKeys.orgKeys: org[ServerProfileKeys.orgKeys]!,
     });
     expect(noRecovery.releaseProblems('ios').any((p) => p.contains('ORG_RECOVERY_KEY')), isTrue);
@@ -113,4 +170,19 @@ void main() {
       throwsFormatException,
     );
   });
+
+  test('the release gate runs with no packages (tool/require_release_profile.dart): the profile code stays pure Dart', () async {
+    // 2026-12-11: an import of a file that uses a package (SHA-256 for the organisation id) broke both release
+    // scripts — the gate did not compile with the empty package config it runs with.
+    for (final platform in ['android', 'ios']) {
+      final run = await Process.run('dart', [
+        '--packages=tool/no_packages.json',
+        'tool/require_release_profile.dart',
+        'profiles/prod.json',
+        platform,
+      ]);
+      expect(run.stderr, isNot(contains('Error:')), reason: '$platform: the gate compiles');
+      expect(run.exitCode, 0, reason: '$platform: ${run.stdout}${run.stderr}');
+    }
+  }, timeout: const Timeout(Duration(minutes: 2)));
 }

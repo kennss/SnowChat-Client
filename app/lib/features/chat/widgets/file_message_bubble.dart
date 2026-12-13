@@ -3,7 +3,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-03-30
-/// @lastUpdated 2026-05-11 (Route taps on PDF / TXT / MD attachments to our
+/// @lastUpdated 2026-12-11 (QA-10: a tap anywhere on the bubble opens a downloaded file (_openIfReady); the icon has a screen-reader label). Earlier 2026-05-11 (Route taps on PDF / TXT / MD attachments to our
 ///              in-app PdfViewerScreen / TextFileViewerScreen instead of
 ///              OpenFilex. The in-app viewers hide their Share button when
 ///              message.expiresAt != null (Tier 1) so disappearing PDF/text
@@ -65,7 +65,11 @@ class _FileMessageBubbleState extends ConsumerState<FileMessageBubble> {
         mainAxisAlignment:
             widget.isMine ? MainAxisAlignment.end : MainAxisAlignment.start,
         children: [
-          Container(
+          // QA-10: the whole bubble opens the file once it is here — not only
+          // the small icon.
+          GestureDetector(
+            onTap: _openIfReady,
+            child: Container(
             constraints: const BoxConstraints(
               maxWidth: SnowSizes.bubbleMaxWidth,
               minWidth: 200,
@@ -174,25 +178,39 @@ class _FileMessageBubbleState extends ConsumerState<FileMessageBubble> {
               ],
             ),
           ),
+          ),
         ],
       ),
     );
+  }
+
+  /// QA-10: open the file when it is downloaded (a tap on the bubble); nothing
+  /// while it is not here yet.
+  Future<void> _openIfReady() async {
+    final atts = ref.read(attachmentWatchProvider(widget.message.id)).valueOrNull;
+    if (atts == null || atts.isEmpty) return;
+    final att = atts.first;
+    final local = att.localPath;
+    if (att.transferState != TransferState.done || local == null) return;
+    final path = await resolveAttachmentPath(local);
+    if (path == null || !mounted) return;
+    await _openAttachment(path);
   }
 
   Widget _buildAttachmentButton() {
     final attachments = ref.watch(attachmentWatchProvider(widget.message.id));
     return attachments.when(
       data: (atts) {
-        if (atts.isEmpty) return _iconButton(Icons.download_rounded);
+        if (atts.isEmpty) return _iconButton(Icons.download_rounded, label: 'Not downloaded yet');
         final att = atts.first;
         if (att.transferState == TransferState.done && att.localPath != null) {
           return FutureBuilder<String?>(
             future: resolveAttachmentPath(att.localPath!),
             builder: (context, snap) {
-              if (snap.data == null) return _iconButton(Icons.download_rounded);
+              if (snap.data == null) return _iconButton(Icons.download_rounded, label: 'Not downloaded yet');
               return GestureDetector(
                 onTap: () => _openAttachment(snap.data!),
-                child: _iconButton(Icons.open_in_new_rounded),
+                child: _iconButton(Icons.open_in_new_rounded, label: 'Open file'),
               );
             },
           );
@@ -209,12 +227,12 @@ class _FileMessageBubbleState extends ConsumerState<FileMessageBubble> {
           );
         }
         if (att.transferState == TransferState.failed) {
-          return _iconButton(Icons.refresh_rounded);
+          return _iconButton(Icons.refresh_rounded, label: 'Download failed');
         }
-        return _iconButton(Icons.download_rounded);
+        return _iconButton(Icons.download_rounded, label: 'Not downloaded yet');
       },
-      loading: () => _iconButton(Icons.download_rounded),
-      error: (_, __) => _iconButton(Icons.error_outline_rounded),
+      loading: () => _iconButton(Icons.download_rounded, label: 'Not downloaded yet'),
+      error: (_, __) => _iconButton(Icons.error_outline_rounded, label: 'File not available'),
     );
   }
 
@@ -246,8 +264,12 @@ class _FileMessageBubbleState extends ConsumerState<FileMessageBubble> {
     );
   }
 
-  Widget _iconButton(IconData icon) {
-    return Container(
+  /// [label]: what the icon says to a screen reader (QA-10).
+  Widget _iconButton(IconData icon, {required String label}) {
+    return Semantics(
+      label: label,
+      button: icon == Icons.open_in_new_rounded,
+      child: Container(
       width: 32, height: 32,
       decoration: BoxDecoration(
         shape: BoxShape.circle,
@@ -257,6 +279,7 @@ class _FileMessageBubbleState extends ConsumerState<FileMessageBubble> {
       ),
       child: Icon(icon, size: 18,
         color: widget.isMine ? SnowColors.bubbleOutText : SnowColors.primary),
+      ),
     );
   }
 

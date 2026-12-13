@@ -10,7 +10,8 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-11-22
-/// @lastUpdated 2026-12-07 (ContactEntry.alias — the name this user gives the account (PeerAliases), read with
+/// @lastUpdated 2026-12-11 (QA-31: noteAccountNotFound() — the identity directory said the account does not exist: the
+///              row reads isUnavailable at once, so the group pickers leave it out). Earlier 2026-12-07 (ContactEntry.alias — the name this user gives the account (PeerAliases), read with
 ///              the row by watch() / all() / entry(); shownName — the alias, else the certificate's name;
 ///              design 2026-12-07-nickname-rename-notice-alias §4). Earlier 2026-11-22 (re-sync: a contact_added from an account already in this user's
 ///              list is answered once with a contact_added marked as an answer — never an answer
@@ -37,6 +38,7 @@
 ///  - ContactStore.forget(): the row goes (the account was blocked)
 ///  - ContactStore.noteRecipientNotFound() / noteRecipientReached(): the server refused a send to
 ///    the account with USER_NOT_FOUND / took one (the "Account unavailable" count)
+///  - ContactStore.noteAccountNotFound(): the identity directory has no such account (unavailable at once)
 ///
 /// Notes:
 ///  - The label table: inMyList & addedMe → friend; inMyList only → request sent; addedMe only
@@ -437,6 +439,20 @@ class ContactStore {
         if (row == null) return;
         await _dao.putRow(row.copyWith(
           notFoundCount: row.notFoundCount + 1,
+          updatedAtMs: _nowMs(),
+        ));
+      });
+
+  /// The identity directory answered that [snowId] does not exist (QA-31):
+  /// the row reads unavailable at once — a lookup is not a send that can
+  /// race a re-registration. No row: nothing. The row stays, and the next
+  /// send the server takes clears the mark (noteRecipientReached).
+  Future<void> noteAccountNotFound(String snowId) =>
+      _dao.transaction(() async {
+        final row = await _dao.row(snowId);
+        if (row == null || row.notFoundCount >= unavailableAfterFailures) return;
+        await _dao.putRow(row.copyWith(
+          notFoundCount: unavailableAfterFailures,
           updatedAtMs: _nowMs(),
         ));
       });

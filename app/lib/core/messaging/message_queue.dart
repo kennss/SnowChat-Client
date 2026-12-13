@@ -8,7 +8,15 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-04-07
-/// @lastUpdated 2026-12-10 (Sealed Sender v3 design §15: '_' keys of a server row are dropped; handlers acknowledge
+/// @lastUpdated 2026-12-11 (QA-19: a join request is a MainIsolateProbe phase). Earlier 2026-12-10 (R-06: F-08 — a stored row sent again is recorded consumed in the stored row's sender's
+///              name when its envelope unseals to that sender; no ACK without the record on the placeholder and
+///              copy paths, and a copy is recorded. F-10 — a control's local effect and its consumed record (the
+///              durable "applied" mark) are written in one transaction (_applyControlOnce); a record that cannot be
+///              written applies nothing and leaves the row unacknowledged with its kept plaintext. F-11 — the kept
+///              plaintext is forgotten before the record, and on every terminal branch (blocked, refused payload).
+///              A1 — a malformed message is acknowledged with no record, retry, placeholder or reset; a prekey
+///              message no new session opens never resets (resetsAfterFailedDecrypt). An unsend reads the documents
+///              directory only for an attachment it deletes). Earlier 2026-12-10 (Sealed Sender v3 design §15: '_' keys of a server row are dropped; handlers acknowledge
 ///              nothing — the drain acknowledges after the consumed record, and not at all when it could not be
 ///              written; a record only once its placeholder is stored; the kept plaintext is dropped once the
 ///              result is stored; SPK self-heal only for an attributed failure; consumedTagKey). Earlier 2026-12-09
@@ -88,6 +96,8 @@
 ///  - _processIncomingAttachments(): Insert attachment rows + trigger encrypted-blob download
 ///  - _downloadAttachment(): Download + decrypt + persist a single file attachment
 ///  - _insertDecryptionFailedPlaceholder(): insert placeholder row on dead-letter (required before ACK)
+///  - _applyControlOnce(): a control's local effect and its consumed record in one transaction (F-10)
+///  - resetsAfterFailedDecrypt(): whether a dead-lettered decrypt failure resets the session with its sender
 ///  - _resetAfterFailedDecrypt(): after dead-letter, reset the session with the authenticated sender
 ///  - _enqueueAck(messageId): Buffer ACK for batch send
 ///  - _flushAcks(): Flush pending ACKs to server (debounced)
@@ -109,7 +119,8 @@ import '../../features/chat/providers/expiring_message_manager.dart';
 import '../privacy/privacy_switches.dart';
 import '../../features/chat/providers/mark_read_helper.dart';
 import '../crypto/encrypted_message_handler.dart';
-import '../crypto/signal_protocol_service.dart' show DuplicatePreKeyMessageException;
+import '../crypto/signal_protocol_service.dart'
+    show DuplicatePreKeyMessageException, MalformedMessageException, SignalProtocolException, prekeyNotDecryptedCode;
 import '../crypto/file_encryptor.dart';
 import '../crypto/identity_binding_exception.dart';
 import '../crypto/signal_session_manager.dart';
@@ -131,6 +142,7 @@ import '../storage/tables/attachments_table.dart';
 import '../../shared/services/message_banner_service.dart';
 import '../../shared/widgets/message_banner.dart';
 import '../diagnostics/log_ref.dart';
+import '../diagnostics/main_isolate_probe.dart';
 
 /// Type alias for the message envelope JSON map.
 typedef Envelope = Map<String, dynamic>;
@@ -355,10 +367,28 @@ class MessageQueue {
         _apiClient = apiClient,
         _socketManager = socketManager,
         _myIdResolver = myIdResolver,
+        _database = database,
         _consumedStore = SealedConsumedStore(database, tagKey: consumedTagKey);
+
+  /// The database the consumed records live in — a control's effect and its record share one transaction (F-10).
+  final SnowDatabase _database;
 
   /// The consumed 1:1 sealed envelopes (Sealed Sender v3 design §7.1).
   final SealedConsumedStore _consumedStore;
+
+  /// Whether a dead-lettered decrypt failure [e] resets the session with its sender (who then gets one only under
+  /// the SC-43 rules of recoverAfterFailedDecrypt). Not for session corruption — an AEAD failure ("forged or
+  /// malformed", "shared secret") a reset would only repeat — nor, A1 (R-06), for a message that does not parse or a
+  /// prekey message no new session opens: the sender's state and this device's disagree about that message, and a
+  /// reset changes nothing it was encrypted with.
+  @visibleForTesting
+  static bool resetsAfterFailedDecrypt(Object e) {
+    final cause = e is SealedDecryptException ? e.cause : e;
+    if (cause is MalformedMessageException) return false;
+    if (cause is SignalProtocolException && cause.code == prekeyNotDecryptedCode) return false;
+    final errStr = e.toString();
+    return !(errStr.contains('forged') || errStr.contains('malformed') || errStr.contains('shared secret'));
+  }
 
   /// Current queue depth (for diagnostics / backpressure).
   int get depth => _queue.length;
@@ -601,22 +631,32 @@ class MessageQueue {
               );
             }
           }
-          // The outcome is committed: the envelope is consumed (design §7.1),
+          // The outcome is committed: its kept plaintext goes first (F-11 —
+          // so a redelivery after a failed record is a plain copy, never
+          // applied again: F-10), then the envelope is consumed (design §7.1),
           // and only then acknowledged — the handlers acknowledge nothing
           // themselves (§15.6). A record that could not be written leaves
-          // the row unacknowledged: the server sends it again and the id
-          // check above takes it.
+          // the row unacknowledged: the server sends it again, and the id
+          // check (a stored row) or the copy path records it (F-08).
+          _forgetOpened(item.envelope);
           if (!await _recordConsumed(item.envelope, item.envelope['_sealedFrom'])) {
             debugPrint('[DIAG:Queue] $messageId consumed record not written — not acknowledged');
             continue;
           }
-          _forgetOpened(item.envelope);
           _enqueueAck(messageId);
           debugPrint('[DIAG:Queue] $messageId PROCESSED OK (type=$type)');
+        } on _RecordUnavailable {
+          // F-10 (R-06): a control's record could not be written, so its
+          // effect was not either. Not acknowledged, not retried here: the
+          // server sends it again on the next fetch, and the plaintext kept
+          // for it opens it then.
+          debugPrint('[DIAG:Queue] $messageId control not applied (no record) — not acknowledged');
         } on BlockedSenderException {
           // X1: from an account this user blocked — dropped for good:
-          // acknowledged, never retried or answered, nothing stored.
+          // acknowledged, never retried or answered, nothing stored, and no
+          // plaintext kept for it (F-11).
           debugPrint('[DIAG:Queue] $messageId from a blocked account — ACK, dropped');
+          _forgetOpened(item.envelope);
           _enqueueAck(messageId);
         } on IdentityBindingInvalidException catch (rejected) {
           // B-2 §5.7 hard failure: forged / downgraded / replayed identity
@@ -628,11 +668,36 @@ class MessageQueue {
           debugPrint('[DIAG:Queue] $messageId identity binding rejected '
               '(${rejected.reason.name}) — ACK, no retry');
           _enqueueAck(messageId);
-        } on SealedDuplicateException {
+        } on SealedDuplicateException catch (copy) {
           // Sealed Sender v3 design §7.2: a copy of a message already opened
-          // (the ratchet or the prekey base key says so) — dropped silently.
+          // (the ratchet or the prekey base key says so) — dropped silently,
+          // and recorded in its certified sender's name before the ACK
+          // (F-08): a later copy under a new row id is dropped before unseal.
+          if (!await _recordConsumed(item.envelope, copy.senderSnowchatId)) {
+            debugPrint('[DIAG:Queue] $messageId copy: consumed record not written — not acknowledged');
+            continue;
+          }
           _deadLetters.add(messageId);
           debugPrint('[DIAG:Queue] $messageId copy of a message opened before — ACK, dropped');
+          _enqueueAck(messageId);
+        } on SealedMalformedException {
+          // A1 (R-06): a message that does not parse says nothing about its
+          // sender — no record, no retry (it parses no better later), nothing
+          // in anyone's name.
+          _deadLetters.add(messageId);
+          debugPrint('[DIAG:Queue] $messageId malformed message — ACK, dropped');
+          _enqueueAck(messageId);
+        } on SealedPayloadRefusedException catch (refused) {
+          // F-11 (R-06): it decrypted, but its payload cannot be read. Final
+          // and the sender's: forgotten (the handler did), recorded, then
+          // acknowledged — no retry, placeholder or reset.
+          _forgetOpened(item.envelope);
+          if (!await _recordConsumed(item.envelope, refused.senderSnowchatId)) {
+            debugPrint('[DIAG:Queue] $messageId refused payload: consumed record not written — not acknowledged');
+            continue;
+          }
+          _deadLetters.add(messageId);
+          debugPrint('[DIAG:Queue] $messageId payload refused — ACK, dropped');
           _enqueueAck(messageId);
         } on SealedUnopenedException {
           // Design §6.2: it did not unseal — no sender is known, so nothing
@@ -658,8 +723,15 @@ class MessageQueue {
               'DUPLICATE_PREKEY',
               authedSender: e.senderSnowchatId,
             );
-            // Consumed only once its placeholder is stored (§15.6).
-            if (shown) await _recordConsumed(item.envelope, e.senderSnowchatId);
+            // Consumed only once its placeholder is stored (§15.6), and
+            // acknowledged only once consumed (F-08): when the record cannot be
+            // written the row stays on the server, and the next fetch finds
+            // the placeholder by its id and records it then.
+            if (shown && !await _recordConsumed(item.envelope, e.senderSnowchatId)) {
+              debugPrint('[DIAG:Queue] $messageId placeholder: consumed record not written — not acknowledged');
+              _deadLetters.remove(messageId);
+              continue;
+            }
             _enqueueAck(messageId);
             continue;
           }
@@ -706,11 +778,11 @@ class MessageQueue {
             _deadLetters.add(messageId);
 
             // Session corruption ("forged or malformed", "shared secret")
-            // is unrecoverable — a reset would fail the same way.
-            final isSessionCorruption = errStr.contains('forged') ||
-                errStr.contains('malformed') ||
-                errStr.contains('shared secret');
+            // is unrecoverable — a reset would fail the same way; nor does a
+            // reset help a prekey message no new session opens (A1).
+            final resets = resetsAfterFailedDecrypt(e);
 
+            final bool shown;
             {
               // SPK self-heal (2026-08-05): if we failed because our LOCAL
               // signed prekey is missing, re-arm our bundle in the BACKGROUND
@@ -732,7 +804,7 @@ class MessageQueue {
               // Phase 10 P0-B: Insert placeholder row BEFORE ACK.
               // authedSender (sealed unseal succeeded) makes this a real,
               // non-phantom placeholder for a first-contact conversation.
-              final shown = await _insertDecryptionFailedPlaceholder(
+              shown = await _insertDecryptionFailedPlaceholder(
                 item.envelope,
                 messageId,
                 errStr,
@@ -740,19 +812,25 @@ class MessageQueue {
               );
               // Reset the session with the sender — but not for session
               // corruption (unrecoverable; a reset would fail the same way).
-              if (!isSessionCorruption) {
+              if (resets) {
                 await _resetAfterFailedDecrypt(messageId, authedSender);
               } else {
                 debugPrint('[DIAG:Queue] $messageId session corruption '
                     '— no session reset');
               }
-              // The attributed failure is final and handled: consumed
-              // (design §7.1) once its placeholder is stored (§15.6). An
-              // unattributed one leaves no record.
-              if (shown) await _recordConsumed(item.envelope, authedSender);
             }
             // Given up: a plaintext kept for it is of no further use.
             _forgetOpened(item.envelope);
+            // The attributed failure is final and handled: consumed (design
+            // §7.1) once its placeholder is stored (§15.6), and acknowledged
+            // only once consumed (F-08) — otherwise the next fetch finds the
+            // placeholder by its id and records it then. An unattributed one
+            // leaves no record.
+            if (shown && !await _recordConsumed(item.envelope, authedSender)) {
+              debugPrint('[DIAG:Queue] $messageId placeholder: consumed record not written — not acknowledged');
+              _deadLetters.remove(messageId);
+              continue;
+            }
             // ACK so the server stops re-delivering it.
             _enqueueAck(messageId);
           } else {
@@ -798,6 +876,7 @@ class MessageQueue {
     final messageId =
         (envelope['id'] ?? envelope['messageId']) as String;
     final type = (envelope['type'] ?? '') as String;
+    final isSealed = type == 'sealed' || type == 'sealed_control';
 
     // A row names no sender (every 1:1 row is sealed; the server keeps
     // neither its sender nor its reply fields): who sent it is known only
@@ -808,6 +887,14 @@ class MessageQueue {
     final existing = await _messageDao.getMessageById(messageId);
     if (existing != null) {
       debugPrint('[DIAG:Queue] $messageId DEDUP (already in drift)');
+      // F-08 (R-06): the row was stored, perhaps with no consumed record (one
+      // that could not be written left it unacknowledged). It is recorded now,
+      // in the stored row's sender's name — only when the envelope unseals
+      // (no decrypt, no state) to that sender: a server reusing a stored row's
+      // id for another envelope records nothing in anyone's name.
+      if (isSealed && _e2eeHandler.sealedSenderOf(envelope) == existing.senderSnowchatId) {
+        envelope['_sealedFrom'] = existing.senderSnowchatId;
+      }
       return;
     }
 
@@ -829,7 +916,7 @@ class MessageQueue {
     // (a new server row of it, after a restart) is dropped before it is
     // opened. A VoIP row carries no 1:1 envelope here (its call envelope is
     // judged by CallSignaling).
-    if (type == 'sealed' || type == 'sealed_control') {
+    if (isSealed) {
       final ekHash = _ekHashOf(envelope);
       if (ekHash != null &&
           await _consumedStore.isConsumed(ekHash, DateTime.now().millisecondsSinceEpoch)) {
@@ -882,16 +969,18 @@ class MessageQueue {
         (envelope['id'] ?? envelope['messageId']) as String;
     try {
       final decrypted = await _e2eeHandler.decryptSealedMessage(envelope);
-      envelope['_sealedFrom'] = decrypted.senderSnowchatId;
+      final sender = decrypted.senderSnowchatId;
+      envelope['_sealedFrom'] = sender;
+      // F-10 (R-06): the controls whose effect is this queue's rows are applied
+      // with their consumed record, in one transaction (_applyControlOnce).
       if (decrypted.metadata?['_isReadReceipt'] == true) {
-        await _applyReadReceipt(
-            decrypted.metadata!, decrypted.senderSnowchatId, messageId);
+        await _applyControlOnce(envelope, sender,
+            inTransaction: () => _applyReadReceipt(decrypted.metadata!, sender, messageId));
       } else if (decrypted.metadata?['_isDeliveryReceipt'] == true) {
-        await _applyDeliveryReceipt(
-            decrypted.metadata!, decrypted.senderSnowchatId, messageId);
+        await _applyControlOnce(envelope, sender,
+            inTransaction: () => _applyDeliveryReceipt(decrypted.metadata!, sender, messageId));
       } else if (decrypted.metadata?['_isUnsend'] == true) {
-        await _applyUnsend(
-            decrypted.metadata!, decrypted.senderSnowchatId, messageId);
+        await _applyUnsendOnce(envelope, decrypted.metadata!, sender, messageId);
       } else if (decrypted.metadata?['_isGroupInviteV2'] == true) {
         await _applyGv2Invite(decrypted);
       } else if (decrypted.metadata?['_isSessionReset'] == true) {
@@ -904,26 +993,35 @@ class MessageQueue {
         // (the server sends none). Queued like a message, so this also fires
         // for a delete that happened while we were offline.
         debugPrint('[DIAG:SealedControl] $messageId delete_chat');
-        await _applyDeleteChat(decrypted.senderSnowchatId);
+        await _applyDeleteChat(envelope, sender);
       } else if (decrypted.metadata?['_isContactNotice'] == true) {
         await _applyContactNotice(decrypted, messageId);
       } else if (decrypted.metadata?['_isRosterJoinRequest'] == true) {
-        await _applyJoinRequest(decrypted);
+        await MainIsolateProbe.phase('queue.joinRequest', () => _applyJoinRequest(decrypted));
       } else if (decrypted.metadata?['_isUnknownType'] == true) {
         // A type this build does not know: consumed, nothing shown.
         debugPrint('[DIAG:SealedControl] $messageId consumed (no row)');
       } else {
         debugPrint('[DIAG:SealedControl] $messageId unknown control type — dropped');
       }
+    } on _RecordUnavailable {
+      // F-10: neither the effect nor its record was written — the drain leaves
+      // the row unacknowledged.
+      rethrow;
     } on BlockedSenderException {
       // X1: a control of an account this user blocked (a read receipt, an
-      // unsend, a group invite, a chat deletion) — dropped for good.
+      // unsend, a group invite, a chat deletion) — dropped for good. Its kept
+      // plaintext is gone already (the handler forgot it — F-11).
       debugPrint('[DIAG:SealedControl] $messageId from a blocked account — dropped');
     } catch (e) {
       debugPrint('[DIAG:SealedControl] $messageId decrypt failed — dropped '
-          '(no retry by design): $e');
-      // Final at once: consumed when attributable to its sender (design §7.1).
+          '(no retry by design): ${e.runtimeType}');
+      // Final at once: consumed when attributable to its sender (design §7.1)
+      // — an attributed failure, a copy (F-08) or a refused payload (F-11).
+      // A message that did not unseal or does not parse names no one.
       if (e is SealedDecryptException) envelope['_sealedFrom'] = e.senderSnowchatId;
+      if (e is SealedDuplicateException) envelope['_sealedFrom'] = e.senderSnowchatId;
+      if (e is SealedPayloadRefusedException) envelope['_sealedFrom'] = e.senderSnowchatId;
     }
     envelope['_consumed'] = true;
   }
@@ -1010,22 +1108,89 @@ class MessageQueue {
   /// Wiping the session mirrors ConversationListNotifier.applyPeerChatDeletion:
   /// the peer deleting the chat means both sides want a fresh start, and a
   /// retained ratchet would spin session_reset on the next exchange.
-  Future<void> _applyDeleteChat(String peerSnowchatId) async {
+  ///
+  /// F-10 (R-06): the session wipe runs first (outside the database, and
+  /// harmless when repeated at once); the room's rows go with the control's
+  /// consumed record in one transaction, so a redelivery never wipes a room —
+  /// or a session — started after it; the UI callback runs last.
+  Future<void> _applyDeleteChat(Envelope envelope, String peerSnowchatId) async {
     // A 1:1 room's id is the peer's snowId.
     final roomId = peerSnowchatId;
-    try {
-      await _conversationDao.deleteConversation(roomId);
-      debugPrint('[DIAG:SealedControl] delete_chat wiped the room');
-    } catch (e) {
-      debugPrint('[DIAG:SealedControl] delete_chat drift cleanup failed: $e');
-    }
-    try {
-      await _sessionMgr.deleteSessionForPeer(peerSnowchatId);
-    } catch (e) {
-      debugPrint('[DIAG:SealedControl] delete_chat session wipe failed: '
-          '${e.runtimeType}');
-    }
+    await _applyControlOnce(
+      envelope,
+      peerSnowchatId,
+      before: () async {
+        try {
+          await _sessionMgr.deleteSessionForPeer(peerSnowchatId);
+        } catch (e) {
+          debugPrint('[DIAG:SealedControl] delete_chat session wipe failed: '
+              '${e.runtimeType}');
+        }
+      },
+      inTransaction: () async {
+        await _conversationDao.deleteConversation(roomId);
+        debugPrint('[DIAG:SealedControl] delete_chat wiped the room');
+      },
+    );
     await onPeerDeletedChat?.call(peerSnowchatId, roomId);
+  }
+
+  /// F-10 (R-06): apply a control's local effect once. The sender's tag is read
+  /// first — when it cannot be, nothing is applied. Then [before] (work outside
+  /// the database that may run again at once), and one transaction holding
+  /// [inTransaction] and the envelope's consumed record — the durable "applied"
+  /// mark: a redelivery is dropped by the consumed check before it is opened.
+  /// When the record cannot be written neither is the effect, and
+  /// [_RecordUnavailable] leaves the row unacknowledged with its kept
+  /// plaintext, which opens the redelivery. A failure of the effect itself is
+  /// logged and the control consumed, as before (a lost receipt or unsend is
+  /// not retried). Nothing here may wait on the network or on other database
+  /// users: it runs inside the transaction.
+  Future<void> _applyControlOnce(
+    Envelope envelope,
+    String sender, {
+    Future<void> Function()? before,
+    required Future<void> Function() inTransaction,
+  }) async {
+    final ekHash = _ekHashOf(envelope);
+    final Uint8List? tag;
+    try {
+      tag = ekHash == null ? null : await _consumedStore.tagOf(sender);
+    } catch (e) {
+      debugPrint('[DIAG:Queue] control record key unavailable: ${e.runtimeType}');
+      throw const _RecordUnavailable();
+    }
+    if (before != null) await before();
+    try {
+      await _database.transaction(() async {
+        try {
+          await inTransaction();
+        } catch (e) {
+          debugPrint('[DIAG:Queue] control effect failed: ${e.runtimeType}');
+        }
+        if (ekHash != null && tag != null) {
+          await _consumedStore.recordTagged(ekHash, tag, DateTime.now().millisecondsSinceEpoch);
+        }
+      });
+    } catch (e) {
+      debugPrint('[DIAG:Queue] control record FAILED: ${e.runtimeType}');
+      throw const _RecordUnavailable();
+    }
+  }
+
+  /// An unsend applied once ([_applyControlOnce]); the rooms whose preview it
+  /// may have changed are refreshed after the commit.
+  Future<void> _applyUnsendOnce(
+      Envelope envelope, Map<String, dynamic> metadata, String sender, String messageId) async {
+    var affected = const <String>{};
+    await _applyControlOnce(envelope, sender,
+        inTransaction: () async => affected = await _applyUnsend(metadata, sender, messageId));
+    // Recompute the denormalized conversation preview for each affected room —
+    // the unsent message may have been its newest, and the drift/in-memory
+    // snippet would otherwise keep showing the now-deleted text.
+    for (final convId in affected) {
+      onConversationPreviewStale?.call(convId);
+    }
   }
 
   /// Group protocol v2: keep a decrypted invite message (onGv2Invite)
@@ -1103,13 +1268,17 @@ class MessageQueue {
     }
   }
 
-  Future<void> _applyUnsend(Map<String, dynamic> metadata,
+  ///
+  /// Returns the rooms whose last-message preview may now be stale; the caller
+  /// refreshes them once the deletion is committed.
+  Future<Set<String>> _applyUnsend(Map<String, dynamic> metadata,
       String unsendSender, String messageId) async {
     final rawIds = metadata['deleteIds'];
     final deleteIds =
         rawIds is List ? rawIds.whereType<String>().toList() : <String>[];
-    if (deleteIds.isEmpty) return;
-    final docsDir = await getApplicationDocumentsDirectory();
+    if (deleteIds.isEmpty) return const {};
+    // Read only when an attachment file is to be deleted.
+    Directory? docsDir;
     var removed = 0;
     // Conversations whose last-message preview may now be stale (the removed
     // row could have been their newest message). Captured before deletion.
@@ -1131,7 +1300,8 @@ class MessageQueue {
           final lp = att.localPath;
           if (lp != null && lp.isNotEmpty) {
             try {
-              final f = File(lp.startsWith('/') ? lp : '${docsDir.path}/$lp');
+              final dir = lp.startsWith('/') ? null : docsDir ??= await getApplicationDocumentsDirectory();
+              final f = File(dir == null ? lp : '${dir.path}/$lp');
               if (f.existsSync()) f.deleteSync();
             } catch (_) {}
           }
@@ -1148,12 +1318,7 @@ class MessageQueue {
     }
     debugPrint('[DIAG:SealedControl] $messageId unsend applied '
         '($removed/${deleteIds.length} rows removed)');
-    // Recompute the denormalized conversation preview for each affected room —
-    // the unsent message may have been its newest, and the drift/in-memory
-    // snippet would otherwise keep showing the now-deleted text.
-    for (final convId in affectedConvIds) {
-      onConversationPreviewStale?.call(convId);
-    }
+    return affectedConvIds;
   }
 
   /// Phase 10.1: Process a Sealed Sender message.
@@ -1223,8 +1388,8 @@ class MessageQueue {
     if (decrypted.metadata != null &&
         decrypted.metadata!['_isReadReceipt'] == true) {
       debugPrint('[DIAG:Sealed] $messageId READ_RECEIPT via sealed path — drift skip');
-      await _applyReadReceipt(
-          decrypted.metadata!, decrypted.senderSnowchatId, messageId);
+      await _applyControlOnce(envelope, senderId,
+          inTransaction: () => _applyReadReceipt(decrypted.metadata!, senderId, messageId));
       envelope['_consumed'] = true;
       return;
     }
@@ -1233,8 +1398,8 @@ class MessageQueue {
     if (decrypted.metadata != null &&
         decrypted.metadata!['_isDeliveryReceipt'] == true) {
       debugPrint('[DIAG:Sealed] $messageId DELIVERY_RECEIPT via sealed path — drift skip');
-      await _applyDeliveryReceipt(
-          decrypted.metadata!, decrypted.senderSnowchatId, messageId);
+      await _applyControlOnce(envelope, senderId,
+          inTransaction: () => _applyDeliveryReceipt(decrypted.metadata!, senderId, messageId));
       envelope['_consumed'] = true;
       return;
     }
@@ -1245,8 +1410,7 @@ class MessageQueue {
     if (decrypted.metadata != null &&
         decrypted.metadata!['_isUnsend'] == true) {
       debugPrint('[DIAG:Sealed] $messageId UNSEND via sealed path — drift skip');
-      await _applyUnsend(
-          decrypted.metadata!, decrypted.senderSnowchatId, messageId);
+      await _applyUnsendOnce(envelope, decrypted.metadata!, senderId, messageId);
       envelope['_consumed'] = true;
       return;
     }
@@ -1846,4 +2010,13 @@ class MessageQueue {
     }
     return snowId;
   }
+}
+
+/// F-10 (R-06): a control's consumed record — the mark that it was applied — could not be written, so neither was its
+/// effect. The drain leaves the row unacknowledged; the server sends it again and the kept plaintext opens it.
+class _RecordUnavailable implements Exception {
+  const _RecordUnavailable();
+
+  @override
+  String toString() => '_RecordUnavailable';
 }

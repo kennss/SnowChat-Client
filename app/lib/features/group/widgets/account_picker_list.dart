@@ -6,13 +6,15 @@
 ///              others under "Not verified", listed only after a warning
 ///              that an invite gives an account the group's key for good.
 ///              Every account shows its snowId (the name is the server's
-///              word). The lists: this user's friends and chosen 1:1 peers
+///              word) and, in an organisation build, whether the
+///              organisation confirmed it. The lists: this user's friends and chosen 1:1 peers
 ///              (design 2026-11-22-friend-graph-off-server §5.6), or a
 ///              community roster.
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-11-21
-/// @lastUpdated 2026-12-09 (a candidate's note after its id). Earlier 2026-12-09 (leading: the screen's own widgets above the rows, in the same scroll view —
+/// @lastUpdated 2026-12-11 (each row shows the account's organisation status on an organisation build — R-03, F-17).
+///              Earlier 2026-12-09 (a candidate's note after its id). Earlier 2026-12-09 (leading: the screen's own widgets above the rows, in the same scroll view —
 ///              a form above a list in a Column overflowed when the keyboard took the height). Earlier 2026-11-22 (the warning no longer says every list is kept by the server — the
 ///              friend list is this device's; a roster and every name still are the server's word)
 ///
@@ -27,6 +29,7 @@ import 'package:flutter/material.dart';
 import '../../../shared/constants/colors.dart';
 import '../../../shared/constants/sizes.dart';
 import '../../../shared/widgets/snow_avatar.dart';
+import '../../org/org_status.dart';
 import '../providers/pick_candidates.dart';
 
 /// A snowId as the pickers show it.
@@ -123,13 +126,23 @@ class _AccountPickerListState extends State<AccountPickerList> {
         c.name ?? c.snowId,
         style: const TextStyle(color: SnowColors.textPrimary, fontSize: 15),
       ),
-      subtitle: Text(
-        c.note == null ? accountShortId(c.snowId) : '${accountShortId(c.snowId)} · ${c.note}',
-        style: const TextStyle(
-          color: SnowColors.textTertiary,
-          fontSize: 12,
-          fontFamily: 'monospace',
-        ),
+      subtitle: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Text(
+            c.note == null ? accountShortId(c.snowId) : '${accountShortId(c.snowId)} · ${c.note}',
+            style: const TextStyle(
+              color: SnowColors.textTertiary,
+              fontSize: 12,
+              fontFamily: 'monospace',
+            ),
+          ),
+          // R-03 (F-17): whether the organisation confirmed the account —
+          // a "known" account may be one whose friend request was accepted
+          // (nothing on a public build).
+          OrgStatusBadge(snowId: c.snowId),
+        ],
       ),
       trailing: Checkbox(
         value: isSelected,

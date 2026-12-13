@@ -3,9 +3,10 @@
 # plugin, no platform channel: the Dart / Flutter tool bundles the code asset
 # on every platform.
 #
-# hooks / code_assets are held at 1.x on purpose: that is what the app already
-# resolves (through objective_c), so this package changes no other dependency
-# of the app.
+# hooks 2.x: package:sqlite3 (the app's database library) needs hooks ^2.2.
+# code_assets stays 1.x: 2.0 overrides == on OS / Architecture, which breaks
+# the build hooks of objective_c 9.3 and native_toolchain_c 0.17 (they use
+# those values as keys of const sets and maps).
 name: snowchat_zkgroup
 description: "Client-side zkgroup for SnowChat group protocol v2 (dart:ffi over a first-party Rust crate)."
 version: 0.1.0
@@ -15,9 +16,9 @@ environment:
   sdk: ^3.10.0
 
 dependencies:
-  code_assets: ^1.0.0
+  code_assets: ^1.2.1
   ffi: ^2.1.0
-  hooks: ^1.0.0
+  hooks: ^2.2.0
 
 dev_dependencies:
   test: ^1.25.0

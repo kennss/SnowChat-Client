@@ -9,7 +9,8 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-11-29
-/// @lastUpdated 2026-12-08 (a notification nobody chose a level for shows the name only — with or without an app passcode; W-18). Earlier 2026-11-29
+/// @lastUpdated 2026-12-10 (joinRequestNotificationText(): a community join request for an admin). Earlier 2026-12-08 (a
+///              notification nobody chose a level for shows the name only — with or without an app passcode; W-18). Earlier 2026-11-29
 ///
 /// @functions
 ///  - NotificationContent: the three levels (stored value, label, description)
@@ -17,8 +18,8 @@
 ///  - defaultNotificationContent: the level when none was chosen (name only)
 ///  - NotificationText: title + body of one notification
 ///  - messageNotificationText() / groupMessageNotificationText() /
-///    groupInviteNotificationText() / friendNotificationText(): the wording
-///    at a level
+///    groupInviteNotificationText() / friendNotificationText() /
+///    joinRequestNotificationText(): the wording at a level
 library;
 
 /// How much a local notification shows.
@@ -110,6 +111,20 @@ NotificationText groupInviteNotificationText(
     title: 'Group invitation',
     body: '$inviterName invited you to $title',
   );
+}
+
+/// [requesterName] asked to join the community [communityTitle] (null or empty: unnamed), for one of its admins.
+/// A request carries no message, so only [NotificationContent.nothing] changes it.
+NotificationText joinRequestNotificationText(
+  NotificationContent level, {
+  required String requesterName,
+  required String? communityTitle,
+}) {
+  if (level == NotificationContent.nothing) {
+    return (title: _appName, body: 'New join request');
+  }
+  final title = (communityTitle == null || communityTitle.isEmpty) ? 'your community' : communityTitle;
+  return (title: 'Join request', body: '$requesterName asked to join $title');
 }
 
 /// A friend request from [name] ([accepted] false) or this user's request

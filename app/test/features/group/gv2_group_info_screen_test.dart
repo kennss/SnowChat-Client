@@ -14,7 +14,8 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-11-20
-/// @lastUpdated 2026-12-09 (the public listing section: list, listed, waiting, withdrawing, taken down, not offered; listing links marked). Earlier 2026-12-09 (a join request row on a 320 dp screen: one-line name, avatar from the name,
+/// @lastUpdated 2026-12-11 (QA-31: an invitee whose account no longer exists reads so; the account check is a
+///              stand-in — accountPresenceOfProvider). Earlier 2026-12-09 (the public listing section: list, listed, waiting, withdrawing, taken down, not offered; listing links marked). Earlier 2026-12-09 (a join request row on a 320 dp screen: one-line name, avatar from the name,
 ///              Invite and Decline under it; turning one link off asks first). Earlier 2026-12-08 (the row's master key is drawn for its kind — the kind is fixed by it; a community case; an admin of a community is offered invite links). Earlier 2026-11-21 (views carry their ciphertext; P5.6: groups that cannot be read, or are not running yet). Earlier 2026-11-20
 ///
 /// @functions
@@ -29,6 +30,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:snowchat/app/providers.dart';
+import 'package:snowchat/core/contacts/account_presence.dart';
 import 'package:snowchat/core/group_v2/gv2_codec.dart';
 import 'package:snowchat/core/contacts/name_cert_service.dart';
 import 'package:snowchat/core/group_v2/gv2_keys.dart';
@@ -134,6 +136,7 @@ void main() {
     double pixelRatio = 1,
     bool listingsOffered = true,
     Gv2ListingRow? listing,
+    Set<String> goneAccounts = const {},
   }) async {
     // Tall enough for the whole list, its actions at the end included.
     tester.view.physicalSize = size;
@@ -152,6 +155,9 @@ void main() {
           gv2ListingOfferedProvider.overrideWith((ref, groupId) async => listingsOffered),
           gv2ListingProvider.overrideWith((ref, groupId) => Stream.value(listing)),
           nameCertServiceProvider.overrideWithValue(_Names()),
+          // QA-31: the identity directory, as a stand-in.
+          accountPresenceOfProvider.overrideWith((ref, snowId) async =>
+              goneAccounts.contains(snowId) ? AccountPresence.notFound : AccountPresence.exists),
         ],
         child: MaterialApp(home: Gv2GroupInfoScreen(groupId: _groupId)),
       ),
@@ -168,6 +174,20 @@ void main() {
     expect(find.text('Add Members'), findsOneWidget);
     expect(find.text('Leave group'), findsOneWidget);
     expect(find.text('End group'), findsOneWidget);
+  });
+
+  testWidgets('QA-31: an invite to an account that exists has not been accepted yet', (tester) async {
+    await show(tester, _view(myRole: gv2RoleOwner));
+    await tester.pump();
+    expect(find.text('Has not accepted yet'), findsOneWidget);
+  });
+
+  testWidgets('QA-31: an invite to an account that no longer exists says so', (tester) async {
+    await show(tester, _view(myRole: gv2RoleOwner), goneAccounts: {'snowinvited'});
+    await tester.pump();
+    expect(find.text('This account no longer exists. Take the invite back.'), findsOneWidget);
+    expect(find.text('Has not accepted yet'), findsNothing);
+    expect(find.text('Take back'), findsOneWidget);
   });
 
   testWidgets('a member may only leave', (tester) async {

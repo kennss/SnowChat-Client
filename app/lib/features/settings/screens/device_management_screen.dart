@@ -3,7 +3,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-03-30
-/// @lastUpdated 2026-04-26 (header English translation)
+/// @lastUpdated 2026-12-11 (QA-23: no "Link New Device" placeholder — a line says one phone per account). Earlier 2026-04-26 (header English translation)
 ///
 /// @functions
 ///  - DeviceManagementScreen: device-management ConsumerStatefulWidget
@@ -146,19 +146,15 @@ class _DeviceManagementScreenState
 
           const SizedBox(height: SnowSizes.lg),
 
-          // Link New Device button
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: SnowSizes.lg),
-            child: OutlinedButton.icon(
-              onPressed: () {
-                SnowToast.show(
-                  context,
-                  message: 'Device linking will be available in a future update',
-                  type: ToastType.info,
-                );
-              },
-              icon: const Icon(Icons.add_rounded),
-              label: const Text('Link New Device'),
+          // QA-23: one phone per account — no "Link New Device" that does
+          // nothing; say how it works instead.
+          const Padding(
+            padding: EdgeInsets.symmetric(horizontal: SnowSizes.lg),
+            child: Text(
+              'SnowChat runs on one phone per account. Signing in on another '
+              'phone signs this one out.',
+              textAlign: TextAlign.center,
+              style: TextStyle(color: SnowColors.textSecondary, fontSize: 13),
             ),
           ),
 

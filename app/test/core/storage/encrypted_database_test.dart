@@ -1,13 +1,14 @@
 /// @file        encrypted_database_test.dart
 /// @description At-rest protection level 1 — host-testable parts of the
 ///              encrypted database opener: legacy / undecryptable file
-///              classification, the "never run on a stock sqlite3" guard,
+///              classification, the "never run without SQLite3 Multiple
+///              Ciphers" guard and the cipher format check,
 ///              the on-disk layout and the retry-after-locked-keychain
 ///              lazy executor.
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-11-11
-/// @lastUpdated 2026-11-11
+/// @lastUpdated 2026-12-12
 ///
 /// @functions
 ///  - _TestDb: minimal drift database for the executor tests
@@ -74,10 +75,28 @@ void main() {
     });
   });
 
-  test('stock sqlite3 (no SQLCipher) is refused loudly', () {
-    final db = sql.sqlite3.openInMemory();
-    addTearDown(db.dispose);
-    expect(() => assertSqlCipherActive(db), throwsStateError);
+  group('cipher library guard', () {
+    test('the bundled library is SQLite3 Multiple Ciphers', () {
+      expect(requireCipherLibrary(), startsWith('SQLite3 Multiple Ciphers'));
+    });
+
+    test('an empty version (stock sqlite3) is refused loudly', () {
+      expect(() => checkCipherLibraryVersion(null), throwsStateError);
+      expect(() => checkCipherLibraryVersion('  '), throwsStateError);
+      expect(checkCipherLibraryVersion(' SQLite3 Multiple Ciphers 2.7.1 '),
+          'SQLite3 Multiple Ciphers 2.7.1');
+    });
+
+    test('only the SQLCipher 4 format passes the read-back', () {
+      checkCipherFormat(cipher: 'sqlcipher', legacy: 4);
+      checkCipherFormat(cipher: 'sqlcipher', legacy: '4');
+      expect(() => checkCipherFormat(cipher: 'chacha20', legacy: 0),
+          throwsStateError);
+      expect(() => checkCipherFormat(cipher: 'sqlcipher', legacy: 0),
+          throwsStateError);
+      expect(() => checkCipherFormat(cipher: null, legacy: null),
+          throwsStateError);
+    });
   });
 
   test('layout: database lives in its own backup-excluded directory', () {

@@ -9,7 +9,8 @@
 // @author      Kennt Kim
 // @company     Calida Lab
 // @created     2026-03-29
-// @lastUpdated 2026-12-08 ("Block third-party keyboards": application(_:shouldAllowExtensionPointIdentifier:)
+// @lastUpdated 2026-12-10 (R-06 F-40: the APNs registration line carries no token bytes — os_log with a fixed
+//              text; the token prefix NSLog is gone). Earlier 2026-12-08 ("Block third-party keyboards": application(_:shouldAllowExtensionPointIdentifier:)
 //              refuses the keyboard extension point while the switch is on — the value in
 //              UserDefaults, set through snowchat/keyboard_extensions, registered in both paths;
 //              snowchat/secure_clipboard — a copy marked sensitive stays on this
@@ -256,8 +257,9 @@ import flutter_local_notifications
   ) {
     // `Foundation.Data` spelled out — `import flutter_callkit_incoming` exposes
     // its own `Data` class, so an unqualified `Data` is ambiguous.
-    let tokenHex = deviceToken.map { String(format: "%02x", $0) }.joined()
-    NSLog("[AppDelegate] APNs alert token registered \(tokenHex.prefix(8))…")
+    // F-40 (R-06): no part of the token in the log — whether the unified log
+    // redacts an interpolated value is not relied on.
+    os_log("[AppDelegate] APNs alert token registered", type: .info)
     Messaging.messaging().apnsToken = deviceToken
     super.application(application, didRegisterForRemoteNotificationsWithDeviceToken: deviceToken)
   }

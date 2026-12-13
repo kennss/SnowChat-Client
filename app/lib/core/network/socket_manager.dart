@@ -3,7 +3,12 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-03-29
-/// @lastUpdated 2026-12-09 (a connect error that is not a token problem — the server restarting, a network drop
+/// @lastUpdated 2026-12-13 (I-1: a socket that connects while the app is in the background sends app_state=background at
+///              once — the server forgets a user's app state when its socket drops, so a background reconnect read as
+///              foreground: a call's later signals went over the socket only, with no pending list, durable row or
+///              Android cancel push behind them). Earlier 2026-12-11 (QA-13: sendSealedMessage and sendSealedCallSignaling carry recipientIdentityKey — the
+///              recipient identity key the envelope was sealed to; the server refuses one sealed to a key the
+///              recipient no longer has, RECIPIENT_KEY_CHANGED). Earlier 2026-12-09 (a connect error that is not a token problem — the server restarting, a network drop
 ///              mid-handshake — schedules a reconnect: library reconnection is off, so the app stayed offline until
 ///              the next resume or network change. One backoff for it and onDisconnect: 5 s doubling to 60 s, reset
 ///              by a connection. socket_io_client 2.x hands a handshake refused in the server's middleware —
@@ -62,6 +67,7 @@
 ///    socket a test provides (no connection is made)
 
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:flutter/foundation.dart';
@@ -469,6 +475,21 @@ class SocketManager with WidgetsBindingObserver {
       _retryAttempt = 0;
       _retryTimer?.cancel();
       _retryTimer = null;
+      // I-1: the server drops a user's app_state when its socket goes
+      // (socket.ts disconnect handler) and reads no entry as foreground. A
+      // socket that comes back while the app is in the background (a push woke
+      // it, the network returned) says so again before anything else — else a
+      // call's later signals (the caller's end) go over the socket only, with
+      // no pending list, durable row or Android cancel push behind them.
+      final lifecycle = WidgetsBinding.instance.lifecycleState;
+      if (lifecycle != null && lifecycle != AppLifecycleState.resumed) {
+        debugPrint('[SocketManager] Connected in the background — emit app_state=background');
+        try {
+          socket.emit('app_state', {'state': 'background'});
+        } catch (e) {
+          debugPrint('[SocketManager] app_state background emit failed: ${e.runtimeType}');
+        }
+      }
       _connectionController.add(true);
     });
 
@@ -645,9 +666,14 @@ class SocketManager with WidgetsBindingObserver {
   /// [control]: Silent E2EE control envelope (read receipt etc.) — server
   ///            stores it as type='sealed_control': no push, no badge count,
   ///            pruned by the 7-day control cleanup.
+  /// [recipientIdentityKey]: the recipient identity key the envelope was
+  ///            sealed to (QA-13) — the server refuses it with
+  ///            RECIPIENT_KEY_CHANGED when the recipient has another key now.
+  ///            A public key; the server knows it already.
   void sendSealedMessage({
     required String recipientId,
     required String sealedContent,
+    required Uint8List recipientIdentityKey,
     int? expiresIn,
     bool control = false,
     Function(dynamic)? onAck,
@@ -665,6 +691,7 @@ class SocketManager with WidgetsBindingObserver {
     _socket!.emitWithAck('sealed_message', {
       'recipientId': recipientId,
       'sealedContent': sealedContent,
+      'recipientIdentityKey': base64Encode(recipientIdentityKey),
       if (expiresIn != null) 'expiresIn': expiresIn,
       if (control) 'control': true,
     }, ack: (response) {
@@ -743,6 +770,7 @@ class SocketManager with WidgetsBindingObserver {
   void sendSealedCallSignaling({
     required String recipientSnowchatId,
     required String envelope,
+    required Uint8List recipientIdentityKey,
     String signalType = 'other',
     String? callId,
     void Function(dynamic)? onAck,
@@ -767,6 +795,8 @@ class SocketManager with WidgetsBindingObserver {
       'recipientSnowchatId': recipientSnowchatId,
       'envelope': envelope,
       'signalType': signalType,
+      // QA-13: the callee key it was sealed to (public; see sendSealedMessage).
+      'recipientIdentityKey': base64Encode(recipientIdentityKey),
     };
     if (callId != null) {
       payload['callId'] = callId;

@@ -3,7 +3,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-03-29
-/// @lastUpdated 2026-12-08 (no community kick listener — communities left the server; the Communities tab reads this device's rosters). Earlier 2026-11-23 (no account, conversation or community id in a log line — logRef). Earlier 2026-11-22 (no account or conversation id in a log line — logRef; a pending chat
+/// @lastUpdated 2026-12-11 (QA-7: markOpenedEmpty() / discardIfStillEmpty() — a direct conversation made only to open its chat goes again when the chat closes with nothing written). Earlier 2026-12-08 (no community kick listener — communities left the server; the Communities tab reads this device's rosters). Earlier 2026-11-23 (no account, conversation or community id in a log line — logRef). Earlier 2026-11-22 (no account or conversation id in a log line — logRef; a pending chat
 ///              deletion the server answers with 404 USER_NOT_FOUND — the peer is gone — or 400 —
 ///              it will never take it — is settled instead of tried on every start). Earlier 2026-11-22 (friend graph off the server: a 1:1 peer's name comes from this device —
 ///              its contact row or its verified name certificate (NameCertService) — never from
@@ -635,6 +635,29 @@ class ConversationListNotifier extends StateNotifier<List<Conversation>> {
       debugPrint('[ConversationList] addConversation drift mirror failed for '
           '${logRef(conversation.id)}: $e');
     }
+  }
+
+  /// QA-7: direct conversations this session created only to open their chat
+  /// (openDirectChatWith — the chat needs the row). Their chat screen, when it
+  /// closes, takes such a row away again if nothing was written in it, so a
+  /// friend tapped and left does not leave a "No messages yet" row behind. A
+  /// conversation that existed before (a cleared chat too) is never here.
+  final Set<String> _openedEmpty = {};
+
+  /// [id] was just created to open its chat (see [_openedEmpty]).
+  void markOpenedEmpty(String id) => _openedEmpty.add(id);
+
+  /// The chat of [id] closed: a conversation created only to open it, and
+  /// still without a message, goes (list and drift). Never throws.
+  Future<void> discardIfStillEmpty(String id) async {
+    if (!_openedEmpty.remove(id)) return;
+    try {
+      if (!await _ref.read(conversationDaoProvider).deleteIfEmpty(id)) return;
+    } catch (e) {
+      debugPrint('[ConversationList] empty chat not discarded: ${e.runtimeType}');
+      return;
+    }
+    removeConversation(id);
   }
 
   void removeConversation(String id) {

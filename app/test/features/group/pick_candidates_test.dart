@@ -10,7 +10,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-11-21
-/// @lastUpdated 2026-12-08 (a roster is the community's members on this device — confirmed ones only). Earlier 2026-11-21 (from roster_candidates_test.dart: contactCandidates and PickSelection)
+/// @lastUpdated 2026-12-11 (QA-31: a contact that reads unavailable is not offered). Earlier 2026-12-08 (a roster is the community's members on this device — confirmed ones only). Earlier 2026-11-21 (from roster_candidates_test.dart: contactCandidates and PickSelection)
 ///
 /// @functions
 ///  - main(): the cases above
@@ -65,6 +65,20 @@ void main() {
     // Asked once per account, never for this account, a blocked one, an
     // unconfirmed member or a non-snowId.
     expect(asked, [_snow(1), _snow(2), _snow(3), _snow(4), _snow(5)]);
+  });
+
+  test('QA-31: a contact whose account the server says does not exist is not offered',
+      () async {
+    final now = DateTime(2026);
+    final out = await contactCandidates(
+      contacts: [
+        Contact(snowChatId: _snow(1), displayName: 'Ann', addedAt: now),
+        Contact(snowChatId: _snow(2), displayName: 'Gone', addedAt: now, isUnavailable: true),
+      ],
+      mySnowId: _snow(9),
+      isKnown: (_) async => true,
+    );
+    expect([for (final c in out) c.snowId], [_snow(1)]);
   });
 
   test('contacts: without blocked, excluded and this account; known first',

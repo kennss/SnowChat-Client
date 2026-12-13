@@ -6,7 +6,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-11-29
-/// @lastUpdated 2026-12-08 (the default is name only for everyone). Earlier 2026-11-29
+/// @lastUpdated 2026-12-10 (join requests — joinRequestNotificationText). Earlier 2026-12-08 (the default is name only for everyone). Earlier 2026-11-29
 ///
 /// @functions
 ///  - main(): the cases above
@@ -83,6 +83,28 @@ void main() {
           name: name, accepted: accepted);
       expect(leaks(friend, name), isFalse);
     }
+  });
+
+  test('join requests name the requester and the community, and no one at "nothing"', () {
+    const community = 'Climbing club';
+    for (final level in [
+      NotificationContent.nameAndMessage,
+      NotificationContent.nameOnly,
+    ]) {
+      final request = joinRequestNotificationText(level,
+          requesterName: name, communityTitle: community);
+      expect(request.title, 'Join request');
+      expect(request.body, '$name asked to join $community');
+    }
+    expect(
+        joinRequestNotificationText(NotificationContent.nameOnly,
+                requesterName: name, communityTitle: '')
+            .body,
+        '$name asked to join your community');
+    final nothing = joinRequestNotificationText(NotificationContent.nothing,
+        requesterName: name, communityTitle: community);
+    expect(leaks(nothing, name) || leaks(nothing, community), isFalse);
+    expect(nothing.body, 'New join request');
   });
 
   test('default: name only, with or without an app passcode', () {

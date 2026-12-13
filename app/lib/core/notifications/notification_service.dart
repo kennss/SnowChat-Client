@@ -3,7 +3,9 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-03-30
-/// @lastUpdated 2026-11-29 (A-16 / SC-34: every notification is worded at the level the user chose —
+/// @lastUpdated 2026-12-11 (QA-16: after putting up its own notification the app takes away the server push's system notification (tag kServerPushTag, Android)). Earlier 2026-12-10 (showJoinRequestNotification(): a community join request an admin decides — the tap opens
+///              the Communities tab with that community unfolded, communityPayload()). Earlier 2026-11-29 (A-16 / SC-34:
+///              every notification is worded at the level the user chose —
 ///              name and message, name only, or nothing that names anyone (notification_content.dart);
 ///              contentLevel is read just before showing, and a level that cannot be read is "nothing").
 ///              Earlier 2026-11-22 (asks no permission: the notification prompt is askStartupPrompts only — requestPermissions() removed). Earlier 2026-11-22 (route payloads are `route:<path>` — the group invite notification opens the chat list, where invites wait, instead of /chat/<groupId>; a tap that launched the app — getNotificationAppLaunchDetails — is
@@ -23,7 +25,8 @@
 ///  - NotificationService.showGroupNotification(): show group message local notification
 ///  - NotificationService.showGroupInviteNotification(): an invite that arrived while the app is open
 ///  - NotificationService.showFriendNotification(): a friend request received / accepted (tap → Friends tab)
-///  - NotificationService.friendsPayload / onRouteTap: a notification that opens a tab, not a chat
+///  - NotificationService.showJoinRequestNotification(): a join request waiting for this admin (tap → Communities)
+///  - NotificationService.friendsPayload / communityPayload() / onRouteTap: a notification that opens a tab, not a chat
 ///  - NotificationService.handleTapPayload(): route a tapped notification's payload (a tap that
 ///    launched the app waits for its callback)
 
@@ -34,6 +37,10 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 
 import 'notification_content.dart';
+
+/// QA-16: the Android tag of the server's new-message push notification
+/// (server PushNotificationService — the two change together).
+const String kServerPushTag = 'snowchat_new_message';
 
 /// Callback type for handling notification taps.
 /// Receives the conversationId to navigate to.
@@ -105,6 +112,9 @@ class NotificationService {
 
   /// The chat list, where group invites wait for an answer.
   static const String chatListPayload = '${_routePrefix}/chat';
+
+  /// The payload of a join-request notification: the Communities tab with [groupId] unfolded.
+  static String communityPayload(String groupId) => '${_routePrefix}/contacts?expand=$groupId';
 
   /// Initialize the local notification plugin and request permissions.
   Future<void> initialize() async {
@@ -211,6 +221,24 @@ class NotificationService {
       details,
       payload: conversationId,
     );
+    await _clearServerPush();
+  }
+
+
+  /// QA-16: the system notification the server's push put up while the app
+  /// was in the background ("SnowChat / New message" — Android shows the push's
+  /// own notification block, which wakes a stopped app). Once this app has put
+  /// up its own notification for what arrived, that one only repeats it: it
+  /// goes. The server tags it [kServerPushTag] (PushNotificationService); a
+  /// server without the tag leaves nothing to find here. Android only. Never
+  /// throws.
+  Future<void> _clearServerPush() async {
+    if (!Platform.isAndroid) return;
+    try {
+      await _plugin.cancel(0, tag: kServerPushTag);
+    } catch (e) {
+      debugPrint('[Notification] server push not cleared: ${e.runtimeType}');
+    }
   }
 
   /// Show a local notification for a group message.
@@ -272,6 +300,7 @@ class NotificationService {
       details,
       payload: conversationId,
     );
+    await _clearServerPush();
   }
 
   /// An invite to a group, shown while the app is open (in the background
@@ -318,6 +347,56 @@ class NotificationService {
       details,
       payload: chatListPayload,
     );
+    await _clearServerPush();
+  }
+
+  /// A join request waiting for this admin's answer: [requesterName] asked to join [communityTitle]. Raised by
+  /// the request becoming one an admin decides (gv2JoinRequestNotifierProvider) — in the background the
+  /// request is taken in when the app next runs, and notified then. The tap opens the Communities tab with the
+  /// community unfolded. One notification per request ([requestId]).
+  Future<void> showJoinRequestNotification({
+    required String requesterName,
+    required String? communityTitle,
+    required String groupId,
+    required int requestId,
+  }) async {
+    if (!_initialized) {
+      debugPrint('[NotificationService] Not initialized, skipping notification');
+      return;
+    }
+
+    const androidDetails = AndroidNotificationDetails(
+      'snowchat_join_requests',
+      'Join Requests',
+      channelDescription: 'Requests to join a community you manage',
+      importance: Importance.high,
+      priority: Priority.high,
+      showWhen: true,
+      playSound: true,
+      enableVibration: true,
+    );
+    const iosDetails = DarwinNotificationDetails(
+      presentAlert: true,
+      presentBanner: true,
+      presentList: true,
+      presentBadge: false,
+      presentSound: true,
+    );
+    const details = NotificationDetails(android: androidDetails, iOS: iosDetails);
+
+    final text = joinRequestNotificationText(
+      await _level(),
+      requesterName: requesterName,
+      communityTitle: communityTitle,
+    );
+    await _plugin.show(
+      Object.hash('join_request', requestId),
+      text.title,
+      text.body,
+      details,
+      payload: communityPayload(groupId),
+    );
+    await _clearServerPush();
   }
 
   /// A friend request received ([accepted] false: "[name] sent you a friend
@@ -365,6 +444,7 @@ class NotificationService {
       details,
       payload: friendsPayload,
     );
+    await _clearServerPush();
   }
 
   /// Handle notification tap — open the screen it names, or the

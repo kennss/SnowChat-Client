@@ -5,7 +5,9 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-12-09
-/// @lastUpdated 2026-12-10 (16-day lifetime, sender tags — design §15). Earlier 2026-12-09
+/// @lastUpdated 2026-12-10 (R-06 F-08: a failed tag-key read is not kept — the next record reads it again; a record
+///              under a tag read before is part of the caller's transaction). Earlier 2026-12-10 (16-day lifetime,
+///              sender tags — design §15). Earlier 2026-12-09
 ///
 /// @functions
 ///  - main(): the cases above
@@ -69,6 +71,35 @@ void main() {
       expect(await store.isConsumed(_hash(i), 20), isTrue, reason: '$i');
     }
     expect(await store.isConsumed(_hash(100), 20), isTrue, reason: "the other sender's record stays");
+  });
+
+  test('F-08: a tag-key read that failed is not kept — the next record reads the key again', () async {
+    var reads = 0;
+    final store = SealedConsumedStore(db, tagKey: () async {
+      reads++;
+      if (reads == 1) throw StateError('keychain locked');
+      return Uint8List(32);
+    });
+    await expectLater(store.record(_hash(50), alice, 1), throwsA(isA<StateError>()));
+    await store.record(_hash(50), alice, 1);
+    expect(await store.isConsumed(_hash(50), 2), isTrue);
+    await store.record(_hash(51), alice, 1);
+    expect(reads, 2, reason: 'a key that was read is kept');
+  });
+
+  test("F-10: a record under a tag read before is part of the caller's transaction", () async {
+    final store = SealedConsumedStore(db, tagKey: () async => Uint8List(32));
+    final tag = await store.tagOf(alice);
+    await expectLater(
+      db.transaction(() async {
+        await store.recordTagged(_hash(60), tag, 1);
+        throw StateError('the effect failed');
+      }),
+      throwsA(isA<StateError>()),
+    );
+    expect(await store.isConsumed(_hash(60), 2), isFalse, reason: 'rolled back with the effect');
+    await db.transaction(() => store.recordTagged(_hash(61), tag, 1));
+    expect(await store.isConsumed(_hash(61), 2), isTrue);
   });
 
   test('the record key: SHA-256 of the ephemeral key of a v3 envelope; none for anything else', () {

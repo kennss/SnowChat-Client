@@ -11,7 +11,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-11-13
-/// @lastUpdated 2026-12-09 (memberOrgProof: a confirmed member's organisation proof goes to the app — §6.4).
+/// @lastUpdated 2026-12-11 (QA-20: a removed page is followed to its end, and a log that ends with a removal before the point this device holds — the account still inside the group — is notReadable). Earlier 2026-12-09 (memberOrgProof: a confirmed member's organisation proof goes to the app — §6.4).
 ///              Earlier 2026-12-08 (applyNotice(): the entry a change notice carried is followed without asking the server when it is the next revision and passes the checks of a log page — design §3.11; a sync keeps the entry of its new head. Member payload v2: member checks read the join name with nameCertKeys; titleMatchesServerKeys reads the last valid title). Earlier 2026-11-21 (P5.6: inviteInLog() — an invite checked against the server's log without storing anything). Earlier 2026-11-21 (the result names who invited each member that joined, for the inviter's head confirm). Earlier 2026-11-20 (an invalid_entry freeze is judged again once per app run). Earlier 2026-11-13
 ///
 /// @functions
@@ -705,7 +705,25 @@ class Gv2Sync implements Gv2LogSync {
         }
       }
 
-      if (page.removed) break; // the log ends with this account's removal
+      if (page.removed) {
+        // The log as this account may read it ends with its removal: every page of it is followed...
+        if (page.more) {
+          if (page.entries.isEmpty) return end(Gv2SyncStatus.badData);
+          continue;
+        }
+        // ...and when, after the last one, this device still holds the account inside the group (a
+        // member, or invited), the removal the server goes by lies before the point this device holds —
+        // an earlier removal, while the invite or membership this device knows of came after it and is
+        // no longer there (taken back, the group ended — QA-20). The server says the same with
+        // not_a_member; nothing here can be read.
+        const inside = {
+          Gv2Membership.invited,
+          Gv2Membership.awaitingConfirm,
+          Gv2Membership.active,
+        };
+        if (inside.contains(membership)) return end(Gv2SyncStatus.notReadable);
+        break;
+      }
       if (page.more) {
         // "More" with nothing in hand would loop without progress.
         if (page.entries.isEmpty) return end(Gv2SyncStatus.badData);

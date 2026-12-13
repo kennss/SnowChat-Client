@@ -10,7 +10,9 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-11-13
-/// @lastUpdated 2026-12-10 (open takes the server's receive time for the certificate; any failure to parse is a
+/// @lastUpdated 2026-12-10 (R-06 A1: a Double Ratchet message that does not parse (MalformedMessageException) is not
+///              opened — Gv2PairwiseOpenFailure.unsealed, never a session failure in the sender's name, which would
+///              start a recovery). Earlier 2026-12-10 (open takes the server's receive time for the certificate; any failure to parse is a
 ///              failure kind, never raw; no in-memory consumed record — §15). Earlier 2026-12-09 (Sealed Sender v3: the sealing identity and a certificate for it before encrypt; unseal with
 ///              the identity, group context checked inside; duplicates are Gv2PairwiseOpenFailure.duplicate (no reset);
 ///              a session failure carries the sender only when attributable; takeRecoverySlot — design §5-§7).
@@ -48,7 +50,7 @@ import '../crypto/identity_binding_exception.dart';
 import '../crypto/sealed_sender.dart';
 import '../crypto/sender_certificate.dart';
 import '../crypto/double_ratchet.dart' show DuplicateMessageException;
-import '../crypto/signal_protocol_service.dart' show DuplicatePreKeyMessageException;
+import '../crypto/signal_protocol_service.dart' show DuplicatePreKeyMessageException, MalformedMessageException;
 import '../crypto/signal_session_manager.dart';
 
 /// Why a pairwise envelope did not open.
@@ -269,6 +271,10 @@ class Gv2SealedPairwiseCrypto implements Gv2PairwiseCrypto {
       // Either kind (seen before, or a prekey message its base key's state cannot open): never a reset here — the
       // group inbox keeps no placeholder, and a replayer must not drive our sessions.
       throw const Gv2PairwiseOpenException(Gv2PairwiseOpenFailure.duplicate);
+    } on MalformedMessageException {
+      // A1 (R-06): it does not parse — it says nothing about its sender, and a
+      // session recovery would not make it parse. Dropped, in no one's name.
+      throw const Gv2PairwiseOpenException(Gv2PairwiseOpenFailure.unsealed);
     } catch (_) {
       // No session, a ratchet that does not open it, a ciphertext that does
       // not parse (including a TypeError from a malformed field): whatever

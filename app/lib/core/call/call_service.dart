@@ -6,7 +6,10 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-04-17
-/// @lastUpdated 2026-12-09 (a start that fails once outgoing — no relay credentials, no microphone, a failed send — ends
+/// @lastUpdated 2026-12-13 (I-1 D-3, design 2026-12-13-i1-ringing-caller-name §3.3: a ring timeout answers call_end only to
+///              a caller this user vouched for (SC-43) — the same rule as a timed-out window whose invite was never read; a
+///              user's decline is answered as before). Earlier 2026-12-11 (QA-12: the caller stays outgoing until the answer — connecting is emitted in _handleRemoteAnswer, not right after its own offer; R-03, F-27: an invite the organisation's block policy refused closes the system windows of
+///              its call id, silently — _closeRefusedInvite). Earlier 2026-12-09 (a start that fails once outgoing — no relay credentials, no microphone, a failed send — ends
 ///              the call: cleanup with ended failed / permission_denied, a call_end only after the invite left).
 ///              Earlier 2026-12-09 (a call_invite carries the organisation proof on an organisation build — design
 ///              2026-12-08 §6.4). Earlier 2026-12-06 (UnboundCallEnd.queuedAt — the server's time of a call_end that waited in the
@@ -814,10 +817,10 @@ class CallService {
       },
     );
 
-    // _emit(connecting) is the caller-side optimistic transition (we sent the offer, so
-    // the answer will come soon). The real recipient answer is handled in _handleRemoteAnswer
-    // — the outgoing timeout cancel goes there too.
-    _emit(CallServiceStatus.connecting);
+    // QA-12: the caller stays `outgoing` (its screen "Calling…", the ringback) until the
+    // recipient answers — _handleRemoteAnswer moves it to `connecting` (features/call/CLAUDE.md
+    // §2.2: outgoing → connecting on the answer). It used to go `connecting` here, right after
+    // its own offer, and the screen showed a call under way while the other phone still rang.
 
     // Phase J (§26): ringback — caller hears the "ring" tone until callee answers / ICE completes.
     // For the callee, CallKit owns the system ring → no overlap.
@@ -1048,13 +1051,26 @@ class CallService {
 
   /// User decline. [reason] default 'declined' — for the CallKit ringer timeout case it is
   /// called with 'timeout' to trigger the missed call system message (V1.0.1 §2.2).
+  ///
+  /// I-1 D-3 (SC-43 §2.5-6): a ring timeout is no user action, and its call_end
+  /// tells the caller this device got the call — it goes only to a caller this
+  /// user vouched for, as for a timed-out window whose invite was never read
+  /// (CallNotifier.declinePendingVoipCall). The caller gives up on its own
+  /// after 30 s anyway. A user's decline is always answered.
   Future<void> declineCall({String reason = 'declined'}) async {
-    if (_remoteSnowchatId == null || _callId == null) return;
-    await _signaling.sendSealedSignaling(
-      recipientSnowchatId: _remoteSnowchatId!,
-      eventType: 'call_end',
-      innerPayload: {'callId': _callId, 'reason': reason},
-    );
+    final peer = _remoteSnowchatId;
+    final callId = _callId;
+    if (peer == null || callId == null) return;
+    final answer = reason != 'timeout' || await _vouched(peer);
+    // The vouch read awaited: the call may have ended meanwhile.
+    if (_callId != callId) return;
+    if (answer) {
+      await _signaling.sendSealedSignaling(
+        recipientSnowchatId: peer,
+        eventType: 'call_end',
+        innerPayload: {'callId': callId, 'reason': reason},
+      );
+    }
     await _cleanup(endedReason: reason);
   }
 
@@ -1146,6 +1162,10 @@ class CallService {
         await _signaling.handleRetryReceipt(hash, event.senderSnowchatId);
         return;
       }
+      if (event.orgRefused) {
+        await _closeRefusedInvite(event);
+        return;
+      }
       final peer = _remoteSnowchatId;
       if (peer != null) {
         await _dispatchBound(event, peer);
@@ -1155,6 +1175,39 @@ class CallService {
     } catch (e) {
       debugPrint('[CallService] dispatch error: ${e.runtimeType}');
     }
+  }
+
+  /// R-03 (F-27): an invite the organisation's block policy refused (CallSignaling). A push may have raised its
+  /// system window before the invite was read: the windows of its call id are closed through the narrowed Fix B
+  /// path — no missed-call row, nothing sent, no state change. Never the window of the call bound here.
+  Future<void> _closeRefusedInvite(CallSignalingEvent event) async {
+    final callId = event.data['callId'];
+    if (callId is! String || callId.isEmpty) return;
+    final read = _systemCallWindows;
+    if (read == null) return;
+    var windows = const <SystemCallWindow>[];
+    try {
+      windows = await read();
+    } catch (e) {
+      debugPrint('[CallService] system call windows unreadable: ${e.runtimeType}');
+      return;
+    }
+    final bound = _callId;
+    if (bound != null && bound.toLowerCase() == callId.toLowerCase()) return;
+    final target = callId.toLowerCase();
+    final matched = <String>[
+      for (final w in windows)
+        if (w.callId != null && w.callId!.toLowerCase() == target) w.windowId,
+    ];
+    if (matched.isEmpty) return;
+    _markRecentlyEnded(callId);
+    debugPrint('[CallService] refused invite — ${matched.length} window(s) of that call closed');
+    _unboundEndController.add(UnboundCallEnd(
+      callId: callId,
+      senderSnowchatId: event.senderSnowchatId,
+      windowIds: matched,
+      missedCall: false,
+    ));
   }
 
   /// A call is bound to [peer].
@@ -1479,6 +1532,9 @@ class CallService {
     }
     if (_pc == null || _callId != eventCallId) return;
     _cancelOutgoingTimeout();
+    // QA-12: the recipient answered — the caller is connecting now (it stayed
+    // outgoing while the other phone rang).
+    if (_status == CallServiceStatus.outgoing) _emit(CallServiceStatus.connecting);
     await _pc!.setRemoteDescription(RTCSessionDescription(sdp, 'answer'));
     _maybeEmitSas(remoteSdp: sdp);
   }

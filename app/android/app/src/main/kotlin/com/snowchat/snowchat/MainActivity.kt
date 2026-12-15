@@ -29,7 +29,10 @@
  * @author      Kennt Kim
  * @company     Calida Lab
  * @created     2026-03-29
- * @lastUpdated 2026-12-09 (a re-created Activity — savedInstanceState present — drops the link of its
+ * @lastUpdated 2026-12-14 (onCreate removes this app's tasks that hold no activity — a Recents card
+ *              whose activity was gone restored its task with a second MainActivity, a second engine:
+ *              two sockets under one device id replaced each other and calls failed both ways; the
+ *              manifest's autoRemoveFromRecents keeps new ones from staying). Earlier 2026-12-09 (a re-created Activity — savedInstanceState present — drops the link of its
  *              intent before the engine attaches: onNewIntent keeps the last link intent with setIntent,
  *              and app_links reads getIntent() on every attach, so a re-creation opened that link again;
  *              call-accept extras stay). Earlier 2026-12-08 (snowchat/secure_clipboard — SecureClipboard copies with the sensitive mark and
@@ -67,6 +70,7 @@
  *  - MainActivity.configureFlutterEngine(): registers the six
  *    SnowChat-owned MethodChannels — LiteRtLm, mlkit_translation,
  *    voip_decline_recovery, keyguard, device_capability, secure_clipboard.
+ *  - MainActivity.removeEmptyTasks(): removes this app's Recents tasks that hold no activity.
  *  - MainActivity.onWindowFocusChanged(hasFocus): a clipboard expiry reached without focus is
  *    checked when focus comes back (SecureClipboard).
  *  - MainActivity.cleanUpFlutterEngine(): detaches TranslationBridge and
@@ -150,6 +154,7 @@ class MainActivity : FlutterFragmentActivity() {
         // is shown over the keyguard only when this process recorded that
         // accept.
         super.onCreate(savedInstanceState)
+        removeEmptyTasks()
         applyCallAccept(intent)
         applyShowWhenLocked()
         KeyguardCallGrant.addListener(grantListener)
@@ -176,6 +181,26 @@ class MainActivity : FlutterFragmentActivity() {
         KeyguardCallGrant.removeListener(grantListener)
         unwatchKeyguard()
         super.onDestroy()
+    }
+
+    /**
+     * Removes this app's tasks that hold no activity — Recents cards whose activity is gone. With
+     * taskAffinity="" a launch skips such a task and starts MainActivity in a new one, while the
+     * old card stays; opening it later restores that task with a second MainActivity — a second
+     * FlutterEngine in this process: two sockets under one device id replaced each other every few
+     * seconds and calls failed both ways (2026-12-14). autoRemoveFromRecents (manifest) keeps new
+     * ones from staying after a finish, a force stop or an app update; this clears those left by
+     * builds without it. A task with an activity — this one, an incoming-call screen — is kept.
+     */
+    private fun removeEmptyTasks() {
+        val am = getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager ?: return
+        try {
+            for (task in am.appTasks) {
+                if (task.taskInfo.numActivities == 0) task.finishAndRemoveTask()
+            }
+        } catch (e: Exception) {
+            Log.w("SnowChatDiag", "[task:native] empty tasks not removed: ${e.javaClass.simpleName}")
+        }
     }
 
     /**

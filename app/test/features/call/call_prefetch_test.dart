@@ -5,18 +5,21 @@
 ///              one per window, shared by the prefetch, the accept and the decline; a failed fetch is
 ///              asked again, a gone invite is not; SC-37 "Require PIN for calls" holds for every accept of
 ///              a system call window, a call read over the socket included; a call bound by a take never
-///              gets the V3 in-app screen.
+///              gets the V3 in-app screen. DR-1: an accept waiting for the passcode is bound to its window —
+///              it expires, it goes with a window that is gone, and the lock opening answers nothing then.
+///              DR-8: an ENDED ringing window (the background isolate's cancel push) is not a decline; one the user
+///              answered and then ended is the user's end.
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-12-13
-/// @lastUpdated 2026-12-13
+/// @lastUpdated 2026-12-15 (the signaling fake takes the wait arguments of a send (cancel, waitUntil, connectWait)). Earlier 2026-12-14
 ///
 /// @functions
 ///  - _Signaling: reads an "envelope" (the test's own name for an event) onto the signaling stream
 ///  - _Service: a CallService whose accept is recorded instead of run
 ///  - _CallKit: a CallKitManager whose windows and events the test drives
 ///  - _Pending: the server's pending lists — one-shot, 410 once taken, an answer the test may hold back
-///  - _Gate: a CallAcceptGate the test opens
+///  - _Gate: a CallAcceptGate the test opens; a cancelled wait leaves it
 ///  - main(): the cases
 library;
 
@@ -70,6 +73,9 @@ class _Signaling extends Fake implements CallSignaling {
     required String recipientSnowchatId,
     required String eventType,
     required Map<String, dynamic> innerPayload,
+    Future<void>? cancel,
+    Future<void>? waitUntil,
+    Duration connectWait = CallSignaling.defaultConnectWait,
   }) async {
     sent.add((recipientSnowchatId, eventType, innerPayload));
     return const SendResult.accepted();
@@ -187,7 +193,13 @@ class _Gate implements CallAcceptGate {
   Future<bool> mustWaitForUnlock() async => wait;
 
   @override
-  void whenUnlocked(void Function() onOpen) => _waiting.add(onOpen);
+  void Function() whenUnlocked(void Function() onOpen) {
+    _waiting.add(onOpen);
+    return () => _waiting.remove(onOpen);
+  }
+
+  /// Accepts still waiting for the passcode.
+  int get waiting => _waiting.length;
 
   void open() {
     wait = false;
@@ -418,6 +430,8 @@ void main() {
         r.signaling.push(_invite(_alice, _callA));
         async.flushMicrotasks();
         expect(r.notifier.state.status, CallStatus.incoming);
+        // The window the app raised for it (Android: id = call id).
+        r.callKit.show(_callA, _callA, announce: false);
         r.callKit.emit(CallKitAction.accept, _callA);
         async.flushMicrotasks();
         expect(r.service.accepts, 0);
@@ -463,6 +477,149 @@ void main() {
         async.flushMicrotasks();
         expect(r.service.accepts, 0);
         async.elapse(const Duration(seconds: 4));
+      });
+    });
+  });
+
+  group('DR-8: an ENDED window', () {
+    test('a ringing window ended by something else sends nothing and declines nothing', () {
+      fakeAsync((async) {
+        final r = rig();
+        r.callKit.show(_nonceA, _callA);
+        async.flushMicrotasks();
+        expect(r.notifier.state.status, CallStatus.incoming);
+        r.callKit.windows.clear();
+        r.callKit.emit(CallKitAction.ended, _nonceA);
+        async.flushMicrotasks();
+        expect(r.signaling.sent, isEmpty, reason: 'no call_end (declined) to a caller who cancelled');
+        expect(r.notifier.state.status, CallStatus.incoming, reason: 'the caller\'s own end comes over the socket');
+      });
+    });
+
+    test('a window the user answered (waiting for the passcode) and then ended is the user\'s end', () {
+      fakeAsync((async) {
+        final gate = _Gate(wait: true);
+        final r = rig(gate: gate);
+        r.callKit.show(_nonceA, _callA);
+        async.flushMicrotasks();
+        r.callKit.emit(CallKitAction.accept, _nonceA);
+        async.flushMicrotasks();
+        r.callKit.windows.clear();
+        r.callKit.emit(CallKitAction.ended, _nonceA);
+        async.flushMicrotasks();
+        expect(gate.waiting, 0);
+        expect(r.signaling.sent.map((e) => (e.$1, e.$2, e.$3['reason'])), [(_alice, 'call_end', 'declined')]);
+        async.elapse(const Duration(seconds: 4));
+      });
+    });
+  });
+
+  group('DR-3: Accept on the app\'s own incoming screen', () {
+    test('the passcode is required and the lock is up: nothing is answered, nothing waits', () {
+      fakeAsync((async) {
+        final gate = _Gate(wait: true);
+        final r = rig(gate: gate, socketUp: false);
+        r.signaling.push(_invite(_alice, _callA));
+        async.flushMicrotasks();
+        expect(r.notifier.state.status, CallStatus.incoming);
+        unawaited(r.notifier.acceptInAppCall(localAlwaysRelay: false));
+        async.flushMicrotasks();
+        expect(r.service.accepts, 0);
+        expect(gate.waiting, 0, reason: 'no wait is kept');
+        gate.open();
+        async.flushMicrotasks();
+        expect(r.service.accepts, 0);
+        unawaited(r.notifier.acceptInAppCall(localAlwaysRelay: false));
+        async.flushMicrotasks();
+        expect(r.service.accepts, 1, reason: 'after the passcode the same Accept answers');
+      });
+    });
+  });
+
+  group('DR-1: an accept waiting for the passcode is bound to its window', () {
+    test('it expires: the lock opening later answers nothing', () {
+      fakeAsync((async) {
+        final gate = _Gate(wait: true);
+        final r = rig(gate: gate);
+        r.callKit.show(_nonceA, _callA);
+        async.flushMicrotasks();
+        r.callKit.emit(CallKitAction.accept, _nonceA);
+        async.flushMicrotasks();
+        expect(gate.waiting, 1);
+        async.elapse(CallNotifier.deferredAcceptLimit + const Duration(seconds: 1));
+        expect(gate.waiting, 0, reason: 'the wait is cancelled');
+        gate.open();
+        async.flushMicrotasks();
+        expect(r.service.accepts, 0);
+      });
+    });
+
+    test('a window gone without an event (the plugin no longer lists it) is not answered', () {
+      fakeAsync((async) {
+        final gate = _Gate(wait: true);
+        final r = rig(gate: gate);
+        r.callKit.show(_nonceA, _callA);
+        async.flushMicrotasks();
+        r.callKit.emit(CallKitAction.accept, _nonceA);
+        async.flushMicrotasks();
+        r.callKit.windows.clear();
+        gate.open();
+        async.flushMicrotasks();
+        expect(r.service.accepts, 0);
+      });
+    });
+
+    test('a new ring under the same id, not accepted by the user, is not answered', () {
+      fakeAsync((async) {
+        final gate = _Gate(wait: true);
+        final r = rig(gate: gate, socketUp: false);
+        r.signaling.push(_invite(_alice, _callA));
+        async.flushMicrotasks();
+        r.callKit.show(_callA, _callA, announce: false);
+        r.callKit.emit(CallKitAction.accept, _callA);
+        async.flushMicrotasks();
+        expect(r.service.accepts, 0);
+        // The window is replaced by a new one under the same id that rings,
+        // not accepted (Android: the window id is the call id).
+        r.callKit.windows
+          ..clear()
+          ..add(const SystemCallWindow(windowId: _callA, callId: _callA, accepted: false));
+        gate.open();
+        async.flushMicrotasks();
+        expect(r.service.accepts, 0);
+      });
+    });
+
+    test('a decline of the window takes its waiting accept with it', () {
+      fakeAsync((async) {
+        final gate = _Gate(wait: true);
+        final r = rig(gate: gate);
+        r.callKit.show(_nonceA, _callA);
+        async.flushMicrotasks();
+        r.callKit.emit(CallKitAction.accept, _nonceA);
+        async.flushMicrotasks();
+        expect(gate.waiting, 1);
+        r.callKit.emit(CallKitAction.decline, _nonceA);
+        async.flushMicrotasks();
+        expect(gate.waiting, 0);
+        async.elapse(const Duration(seconds: 4));
+      });
+    });
+
+    test('a newer accept replaces the one waiting', () {
+      fakeAsync((async) {
+        final gate = _Gate(wait: true);
+        final r = rig(gate: gate);
+        r.callKit.show(_nonceA, _callA);
+        async.flushMicrotasks();
+        r.callKit.emit(CallKitAction.accept, _nonceA);
+        async.flushMicrotasks();
+        r.callKit.emit(CallKitAction.accept, _nonceA);
+        async.flushMicrotasks();
+        expect(gate.waiting, 1);
+        gate.open();
+        async.flushMicrotasks();
+        expect(r.service.accepts, 1);
       });
     });
   });

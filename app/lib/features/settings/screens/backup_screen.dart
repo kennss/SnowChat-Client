@@ -5,7 +5,10 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-03-29
-/// @lastUpdated 2026-12-11 (QA-22: the gate checks the app passcode — it let anyone through before;
+/// @lastUpdated 2026-12-14 (DR-12, security delta review 2026-12-13: leaving the app while the passcode is being checked
+///              (about half a second of Argon2id) or the words are being read drops that check and that read — before,
+///              the lock found the screen not open yet and did nothing, and the check then opened it in the
+///              background). Earlier 2026-12-11 (QA-22: the gate checks the app passcode — it let anyone through before;
 ///              no biometrics for this screen; going to the background forgets the words and locks
 ///              again). Earlier 2026-12-08 (copies go through SecureClipboard — marked sensitive, a recovery phrase cleared after 2 minutes, W-18). Earlier 2026-05-11 (Removed per-screen ScreenProtector wiring — now
 ///              applied app-wide in main.dart. Earlier 2026-04-26 header +
@@ -14,7 +17,8 @@
 /// @functions
 ///  - BackupScreen: ConsumerStatefulWidget that shows the recovery phrase from settings
 ///  - _BackupScreenState._checkPasscode(): verify the app passcode, then read the phrase
-///  - _BackupScreenState._lock(): forget the words and ask for the passcode again
+///  - _BackupScreenState._lock(): forget the words and ask for the passcode again; a check or read in flight
+///    is dropped (DR-12, _epoch)
 library;
 
 import 'package:flutter/material.dart';
@@ -51,6 +55,10 @@ class _BackupScreenState extends ConsumerState<BackupScreen>
   bool _checking = false;
   String? _error;
 
+  /// DR-12: moves on every lock. A passcode check or a read of the words that
+  /// began before the lock answers nothing after it.
+  int _epoch = 0;
+
   // Screen capture protection (audit P1 A-7) is applied app-wide in main.dart
   // — no per-screen wiring needed here.
 
@@ -81,10 +89,14 @@ class _BackupScreenState extends ConsumerState<BackupScreen>
     }
   }
 
-  /// Forget the words and ask for the passcode again.
+  /// Forget the words and ask for the passcode again. A check or a read still
+  /// running is dropped (DR-12): it answers into the screen as it was.
   void _lock() {
-    if (!mounted || !_authenticated) return;
+    _epoch++;
+    if (!mounted) return;
+    if (!_authenticated && !_checking && !_isLoadingMnemonic && _mnemonic == null) return;
     setState(() {
+      _checking = false;
       _authenticated = false;
       _revealed = false;
       _mnemonic = null;
@@ -96,10 +108,13 @@ class _BackupScreenState extends ConsumerState<BackupScreen>
   /// toward the same waits, and nothing is checked while a wait runs.
   Future<void> _checkPasscode() async {
     if (_passcode.text.isEmpty || _checking) return;
+    final epoch = _epoch;
     setState(() => _checking = true);
     final result = await ref.read(passcodeStoreProvider).check(_passcode.text);
     if (!mounted) return;
     _passcode.clear();
+    // DR-12: the app was left while the passcode was checked — nothing opens.
+    if (epoch != _epoch) return;
     switch (result) {
       case PasscodeAccepted():
         setState(() {
@@ -129,10 +144,13 @@ class _BackupScreenState extends ConsumerState<BackupScreen>
       : '${wait.inSeconds} s';
 
   Future<void> _loadMnemonic() async {
+    final epoch = _epoch;
     setState(() => _isLoadingMnemonic = true);
     try {
       final identityManager = ref.read(identityManagerProvider);
       final words = await identityManager.getMnemonic();
+      // DR-12: locked while the words were read — they are not kept.
+      if (epoch != _epoch) return;
       if (mounted) {
         setState(() {
           _mnemonic = words;

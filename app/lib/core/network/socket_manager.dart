@@ -3,7 +3,14 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-03-29
-/// @lastUpdated 2026-12-13 (I-1: a socket that connects while the app is in the background sends app_state=background at
+/// @lastUpdated 2026-12-15 (call signals on a dropped socket: a disconnect the network caused — transport close,
+///              transport error, ping timeout — reconnects at once (0-500 ms) the first time, a server disconnect
+///              after 5 s as before, a disconnect this app made not at all; the backoff resets only after a
+///              connection held 30 s. A handshake in flight is never restarted (connectNow, the retry timer,
+///              resume and connectivity wait for it). connectNow(), reconnectNow() — drops a socket that looks
+///              connected but did not answer — and waitConnected(), for a call signal to wait for the
+///              connection before it is sealed. Design Documentation/TO-DO/2026-12-15-call-signal-offline-send-design.md
+///              §4). Earlier 2026-12-13 (I-1: a socket that connects while the app is in the background sends app_state=background at
 ///              once — the server forgets a user's app state when its socket drops, so a background reconnect read as
 ///              foreground: a call's later signals went over the socket only, with no pending list, durable row or
 ///              Android cancel push behind them). Earlier 2026-12-11 (QA-13: sendSealedMessage and sendSealedCallSignaling carry recipientIdentityKey — the
@@ -63,11 +70,16 @@
 ///  - SocketManager.emit(): general-purpose socket event send
 ///  - SocketManager.sendSealedMessage(): Sealed Sender 1:1 message send (sealed_message event; control=true for silent E2EE control envelopes)
 ///  - SocketManager.dispose(): resource cleanup
+///  - SocketManager.connectNow(why): connect now unless connected or connecting
+///  - SocketManager.reconnectNow(why): drop the current socket (it looked connected but did not answer) and connect
+///  - SocketManager.waitConnected(timeout, cancel): wait for a connection a send can use; false at once when none
+///    can come (update required, account suspended, no token, disposed)
 ///  - SocketManager.attachForTest(socket): set up the event listeners on a
 ///    socket a test provides (no connection is made)
 
 import 'dart:async';
 import 'dart:convert';
+import 'dart:math' show Random;
 
 import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:flutter/foundation.dart';
@@ -76,6 +88,7 @@ import 'package:socket_io_client/socket_io_client.dart' as io;
 
 import '../crypto/identity_binding.dart' show IdentityBindingV1;
 import '../group_v2/gv2_codec.dart' show gv2IsGroupId;
+import 'account_suspension.dart';
 import 'api_endpoints.dart';
 import 'client_build.dart';
 import '../../utils/version.dart';
@@ -177,7 +190,9 @@ class SocketManager with WidgetsBindingObserver {
 
   StreamSubscription<List<ConnectivityResult>>? _connectivitySub;
 
-  SocketManager({this.tokenProvider, this.ensureFreshToken}) {
+  /// [random]: the jitter of the first immediate reconnect (tests pass a seeded one).
+  SocketManager({this.tokenProvider, this.ensureFreshToken, Random? random})
+      : _random = random ?? Random() {
     // App lifecycle observer — recover dead socket when returning background → foreground.
     // If the OS killed the socket in background, Socket.IO may not detect it immediately →
     // trigger explicit reconnect on resume (falls back to onConnectError → JWT refresh path if needed).
@@ -194,7 +209,7 @@ class SocketManager with WidgetsBindingObserver {
           r == ConnectivityResult.mobile ||
           r == ConnectivityResult.ethernet ||
           r == ConnectivityResult.vpn);
-      if (online && !_isConnected && !_jwtRefreshInFlight && !_connecting) {
+      if (online && !_isConnected && !_jwtRefreshInFlight && !_connectInFlight) {
         debugPrint('[SocketManager] Connectivity restored ($results) — reconnecting');
         unawaited(connect());
       }
@@ -251,7 +266,7 @@ class SocketManager with WidgetsBindingObserver {
     }
 
     if (state == AppLifecycleState.resumed && token != null) {
-      if (!_isConnected && !_jwtRefreshInFlight && !_connecting) {
+      if (!_isConnected && !_jwtRefreshInFlight && !_connectInFlight) {
         debugPrint('[SocketManager] App resumed — reconnecting (was disconnected)');
         unawaited(connect());
       } else {
@@ -272,10 +287,51 @@ class SocketManager with WidgetsBindingObserver {
   /// 5s timer) could race two parallel handshakes against the server.
   bool _connecting = false;
 
+  /// The handshake of the current socket is under way: from `_socket.connect()`
+  /// until it connects, fails, or [handshakeTimeout] passes. While it runs no
+  /// other connect starts — connect() would drop it and begin again, and on a
+  /// slow network a burst of connect requests kept any handshake from finishing.
+  bool _handshakeInFlight = false;
+  Timer? _handshakeTimer;
+
+  /// A backstop for a handshake that never reports back (the library's own
+  /// connect timeout is 20 s).
+  static const Duration handshakeTimeout = Duration(seconds: 25);
+
+  /// connect() is running (token, socket set-up) or its handshake is.
+  bool get _connectInFlight => _connecting || _handshakeInFlight;
+
   /// Reconnect backoff (onDisconnect and network connect errors): 5 s, then
-  /// doubling to 60 s; reset by a connection. One timer at a time.
+  /// doubling to 60 s. A disconnect the network caused may first take one
+  /// immediate retry (0-[immediateRetryJitterMs] ms). Both reset only after a
+  /// connection has held [stableConnection] — a server that accepts and drops
+  /// at once must not be hammered. One timer at a time.
   Timer? _retryTimer;
   int _retryAttempt = 0;
+  bool _immediateSpent = false;
+  Timer? _stableTimer;
+  final Random _random;
+
+  static const int immediateRetryJitterMs = 500;
+  static const Duration stableConnection = Duration(seconds: 30);
+
+  /// The disconnect reasons (socket_io_client 2.x) where the network or the
+  /// transport went — the server did not end the session and this app did not
+  /// close it. The first retry after one is immediate: a push that wakes a
+  /// suspended iOS app finds its socket dead, and a call answered in the
+  /// seconds after must find it back.
+  static const Set<String> networkDropReasons = {
+    'transport close',
+    'transport error',
+    'ping timeout',
+  };
+
+  /// The reasons this app closed the socket itself (disconnect(), connect()
+  /// replacing a socket, reconnectNow): no retry.
+  static const Set<String> clientCloseReasons = {
+    'io client disconnect',
+    'forced close',
+  };
 
   @visibleForTesting
   static Duration retryDelay(int attempt) {
@@ -283,16 +339,134 @@ class SocketManager with WidgetsBindingObserver {
     return Duration(seconds: seconds > 60 ? 60 : seconds);
   }
 
-  void _scheduleRetry(String why) {
+  void _scheduleRetry(String why, {bool immediate = false}) {
     if (_disposed || tokenProvider?.call() == null) return;
     if (_retryTimer?.isActive ?? false) return;
-    final delay = retryDelay(_retryAttempt);
-    _retryAttempt++;
-    debugPrint('[SocketManager] Scheduled reconnect after $why (${delay.inSeconds}s)');
+    final Duration delay;
+    if (immediate && !_immediateSpent) {
+      _immediateSpent = true;
+      delay = Duration(milliseconds: _random.nextInt(immediateRetryJitterMs + 1));
+    } else {
+      delay = retryDelay(_retryAttempt);
+      _retryAttempt++;
+    }
+    debugPrint('[SocketManager] Scheduled reconnect after $why (${delay.inMilliseconds}ms)');
     _retryTimer = Timer(delay, () {
       _retryTimer = null;
-      if (!_disposed && !_isConnected && !_connecting) unawaited(connect());
+      if (!_disposed && !_isConnected && !_connectInFlight) unawaited(connect());
     });
+  }
+
+  void _startHandshake() {
+    _handshakeInFlight = true;
+    _handshakeTimer?.cancel();
+    _handshakeTimer = Timer(handshakeTimeout, () {
+      _handshakeTimer = null;
+      if (!_handshakeInFlight) return;
+      debugPrint('[SocketManager] Handshake did not report back — dropping it');
+      _handshakeInFlight = false;
+      final stale = _socket;
+      _socket = null;
+      _isConnected = false;
+      try { stale?.disconnect(); } catch (_) {}
+      try { stale?.dispose(); } catch (_) {}
+      _scheduleRetry('handshake timeout');
+    });
+  }
+
+  void _endHandshake() {
+    _handshakeInFlight = false;
+    _handshakeTimer?.cancel();
+    _handshakeTimer = null;
+  }
+
+  /// Connect now — a call window is up, a call signal waits — instead of
+  /// waiting for a scheduled retry. Nothing when connected, when a connect or
+  /// its handshake is under way, or when no connection can be made.
+  void connectNow(String why) {
+    if (_disposed || clientUpgradeRequired.value != null) return;
+    if (tokenProvider?.call() == null) return;
+    if (_isReadyToSend() || _connectInFlight || _jwtRefreshInFlight) return;
+    _retryTimer?.cancel();
+    _retryTimer = null;
+    debugPrint('[SocketManager] Connecting now ($why)');
+    unawaited(connect());
+  }
+
+  /// The current socket looks connected but a send on it got no answer (a
+  /// call signal's ack timed out): the connection died and the client has not
+  /// noticed yet — the server's ping would tell after up to 55 s. Drop it and
+  /// connect again. Nothing while a handshake is already under way (that is a
+  /// new socket already).
+  void reconnectNow(String why) {
+    if (_disposed || clientUpgradeRequired.value != null) return;
+    if (_handshakeInFlight) return;
+    _retryTimer?.cancel();
+    _retryTimer = null;
+    _stableTimer?.cancel();
+    _stableTimer = null;
+    final old = _socket;
+    if (old != null) {
+      debugPrint('[SocketManager] Reconnecting now ($why) — dropping the current socket');
+      _socket = null;
+      final wasConnected = _isConnected;
+      _isConnected = false;
+      try { old.disconnect(); } catch (_) {}
+      try { old.dispose(); } catch (_) {}
+      if (wasConnected) _connectionController.add(false);
+    }
+    if (!_connecting && !_jwtRefreshInFlight) unawaited(connect());
+  }
+
+  /// No connection can come now: the server refused this build, the
+  /// organisation suspended the account, there is no token, or the manager
+  /// is disposed — a wait would only run out.
+  bool _cannotConnect() =>
+      _disposed ||
+      clientUpgradeRequired.value != null ||
+      accountSuspended.value ||
+      tokenProvider?.call() == null;
+
+  /// Wait for a connection a send can use, at most [timeout]; [cancel]
+  /// completing ends the wait too. True once connected (at once when it is);
+  /// false when the time runs out, [cancel] completes, or no connection can
+  /// come ([_cannotConnect], checked at the start and on every drop).
+  /// Starts a connect when none is under way.
+  Future<bool> waitConnected({
+    required Duration timeout,
+    Future<void>? cancel,
+  }) async {
+    final done = Completer<bool>();
+    void finish(bool value) {
+      if (!done.isCompleted) done.complete(value);
+    }
+
+    // Listen before looking, so a connection that comes in between is seen.
+    final sub = _connectionController.stream.listen(
+      (up) {
+        if (up) {
+          if (_isReadyToSend()) finish(true);
+        } else if (_cannotConnect()) {
+          finish(false);
+        }
+      },
+      onDone: () => finish(false),
+    );
+    Timer? timer;
+    try {
+      if (_cannotConnect()) return false;
+      if (_isReadyToSend()) return true;
+      if (timeout <= Duration.zero) return false;
+      connectNow('send waits');
+      timer = Timer(timeout, () => finish(false));
+      if (cancel != null) unawaited(cancel.then((_) => finish(false), onError: (_) => finish(false)));
+      return await done.future;
+    } finally {
+      timer?.cancel();
+      // Not awaited: a broadcast subscription stops at once, and its cancel
+      // future can belong to another zone.
+      unawaited(sub.cancel());
+    }
   }
 
   /// Connect to the Socket.IO server with JWT authentication.
@@ -325,7 +499,7 @@ class SocketManager with WidgetsBindingObserver {
     // The server refused this build: no handshake can succeed until the app
     // is updated (client_build.dart).
     if (clientUpgradeRequired.value != null) return;
-    if (_connecting) {
+    if (_connectInFlight) {
       debugPrint('[SocketManager] connect() already in flight — skip');
       return;
     }
@@ -387,6 +561,7 @@ class SocketManager with WidgetsBindingObserver {
       );
 
       _setupEventListeners();
+      _startHandshake();
       _socket!.connect();
     } finally {
       _connecting = false;
@@ -398,6 +573,7 @@ class SocketManager with WidgetsBindingObserver {
   /// screen); anything else is retried with the backoff.
   void _onConnectError(dynamic error) {
     debugPrint('[SocketManager] Connection error: $error');
+    _endHandshake();
     _isConnected = false;
     _connectionController.add(false);
 
@@ -471,10 +647,19 @@ class SocketManager with WidgetsBindingObserver {
 
     socket.onConnect((_) {
       debugPrint('[SocketManager] Connected (id: ${socket.id})');
+      _endHandshake();
       _isConnected = true;
-      _retryAttempt = 0;
       _retryTimer?.cancel();
       _retryTimer = null;
+      // The backoff resets once this connection has held — not at once: a
+      // server that accepts and drops would otherwise get an immediate retry
+      // every time.
+      _stableTimer?.cancel();
+      _stableTimer = Timer(stableConnection, () {
+        _stableTimer = null;
+        _retryAttempt = 0;
+        _immediateSpent = false;
+      });
       // I-1: the server drops a user's app_state when its socket goes
       // (socket.ts disconnect handler) and reads no entry as foreground. A
       // socket that comes back while the app is in the background (a push woke
@@ -495,14 +680,22 @@ class SocketManager with WidgetsBindingObserver {
 
     socket.onDisconnect((reason) {
       debugPrint('[SocketManager] Disconnected (reason: $reason)');
+      _endHandshake();
+      _stableTimer?.cancel();
+      _stableTimer = null;
       _isConnected = false;
       _connectionController.add(false);
       // Phase 11 fix: library reconnection is disabled (setReconnectionAttempts(0)),
-      // so this manual 5s timer is the ONLY auto-reconnect path on a clean
-      // disconnect. connect() now does its own pre-flight ensureFresh, so we
-      // do not need to gate on _jwtRefreshInFlight — the TokenManager mutex
-      // and our _connecting flag coalesce.
-      _scheduleRetry('disconnect');
+      // so this timer is the ONLY auto-reconnect path on a clean disconnect.
+      // connect() does its own pre-flight ensureFresh, so we do not need to
+      // gate on _jwtRefreshInFlight — the TokenManager mutex and our
+      // _connecting flag coalesce.
+      // 2026-12-15: by reason — the network went: at once the first time (a
+      // push woke the app and a call may be answered within seconds); the
+      // server ended it: the backoff from 5 s; this app closed it: nothing.
+      final why = reason?.toString() ?? '';
+      if (clientCloseReasons.contains(why)) return;
+      _scheduleRetry('disconnect', immediate: networkDropReasons.contains(why));
     });
 
     socket.onConnectError(_onConnectError);
@@ -597,6 +790,9 @@ class SocketManager with WidgetsBindingObserver {
   void disconnect() {
     _retryTimer?.cancel();
     _retryTimer = null;
+    _stableTimer?.cancel();
+    _stableTimer = null;
+    _endHandshake();
     _socket?.disconnect();
     _isConnected = false;
     _connectionController.add(false);

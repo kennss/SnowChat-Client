@@ -9,7 +9,8 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-11-22
-/// @lastUpdated 2026-11-22
+/// @lastUpdated 2026-12-14 (DR-7: Add and Accept ask first for an account the organisation has not confirmed —
+///              confirmOrgUnconfirmed, as the friend list's Accept does)
 ///
 /// @functions
 ///  - ContactBannerState: what the bar shows
@@ -20,10 +21,11 @@ library;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
-import '../../../app/providers.dart' show blockedAccountsProvider;
+import '../../../app/providers.dart' show blockedAccountsProvider, orgProofServiceProvider;
 import '../../../core/contacts/contact_store.dart';
 import '../../../shared/constants/colors.dart';
 import '../../contacts/contact_provider.dart';
+import '../../org/org_confirm.dart';
 
 /// What the bar of a 1:1 chat shows.
 enum ContactBannerState {
@@ -95,6 +97,30 @@ class _ContactStatusBannerState extends ConsumerState<ContactStatusBanner> {
   /// An action is running (its buttons are off until it ends).
   bool _busy = false;
 
+  /// DR-7: [action] vouches for the peer (Add, Accept): an organisation build
+  /// asks first when the organisation has not confirmed it.
+  Future<void> _vouching(
+    OrgConfirmAction kind,
+    Future<void> Function(ContactNotifier contacts) action, {
+    required String failure,
+  }) async {
+    if (_busy) return;
+    setState(() => _busy = true);
+    bool go;
+    try {
+      go = await confirmOrgUnconfirmed(
+        context: context,
+        proofs: ref.read(orgProofServiceProvider),
+        snowId: widget.peerSnowId,
+        action: kind,
+      );
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+    if (!go || !mounted) return;
+    await _run(action, failure: failure);
+  }
+
   Future<void> _run(
     Future<void> Function(ContactNotifier contacts) action, {
     required String failure,
@@ -137,7 +163,8 @@ class _ContactStatusBannerState extends ConsumerState<ContactStatusBanner> {
           icon: Icons.person_outline_rounded,
           text: 'Not in your friends',
           actions: [
-            _action('Add', () => _run(
+            _action('Add', () => _vouching(
+                  OrgConfirmAction.addFriend,
                   (c) => c.request(peer, displayName: widget.peerName),
                   failure: 'Could not send the friend request.',
                 )),
@@ -155,7 +182,8 @@ class _ContactStatusBannerState extends ConsumerState<ContactStatusBanner> {
           icon: Icons.person_add_alt_1_rounded,
           text: 'Wants to be your friend',
           actions: [
-            _action('Accept', () => _run(
+            _action('Accept', () => _vouching(
+                  OrgConfirmAction.acceptFriend,
                   (c) => c.accept(peer),
                   failure: 'Could not accept the request.',
                 )),

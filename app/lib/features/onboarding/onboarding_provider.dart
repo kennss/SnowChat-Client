@@ -3,7 +3,13 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-03-29
-/// @lastUpdated 2026-12-11 (QA-4: the "account in use" text names what the user can do — reset the other phone, or try again when it is offline (there is no Log out); QA-30: a restore that stops after it wrote the identity (the account is in use on
+/// @lastUpdated 2026-12-14 (DR-4, security delta review 2026-12-13: a restore marks the identity it writes as not
+///              logged in yet (RestorePending) until its first login succeeds. A login that fails for any reason —
+///              not only "already logged in" — takes the identity off this device again (it went on to Set Up
+///              Profile as a new account before); a 403 in registerAndAuthenticate does too; createIdentity()
+///              removes a marked identity and makes a new one instead of reusing it (it showed the restored
+///              account's recovery phrase as a new one and logged in to it); app start removes it as well).
+///              Earlier 2026-12-11 (QA-4: the "account in use" text names what the user can do — reset the other phone, or try again when it is offline (there is no Log out); QA-30: a restore that stops after it wrote the identity (the account is in use on
 ///              another device — 403 — or any later failure) takes the identity off this device again: "Create New
 ///              Identity" reused it and tried to log in to that other account. QA-26: the prekey upload has no time limit of its own — making 100 keys on a slow
 ///              phone took longer than the 30 s that covered it, sign-up said it failed and the upload
@@ -42,6 +48,8 @@
 ///  - completeVerification(): finish verification and complete onboarding
 ///  - _uploadPreKeysWithRetry(): upload prekeys (3 attempts on network errors; no time limit on making the keys)
 ///  - OnboardingErrorKind: what the user can do about an error (try again, change the nickname, nothing here)
+///  - _restoreLoginFailure(e) / _restoreLoginFailureKind(e): DR-4 — the words and the kind of a restore whose login failed
+///  - _undoUnfinishedRestore(): DR-4 — remove a restore's identity that never logged in (RestorePending)
 
 import 'dart:async';
 import 'dart:io';
@@ -56,6 +64,8 @@ import '../../core/network/api_endpoints.dart';
 import '../../core/security/passcode.dart';
 import '../../core/diagnostics/log_ref.dart';
 import '../../core/org/org_enrollment.dart';
+import '../../core/crypto/restore_pending.dart';
+import '../../core/network/account_suspension.dart';
 
 // --- Onboarding state ---
 
@@ -233,6 +243,16 @@ class OnboardingNotifier extends StateNotifier<OnboardingState> {
       final identityManager = _ref.read(identityManagerProvider);
       final authService = _ref.read(authServiceProvider);
 
+      // DR-4: an identity a restore wrote and never logged in with is not
+      // this device's account — it is removed, never reused (its recovery
+      // phrase would be shown as a new one, and its account logged in to).
+      final storage = _ref.read(secureStorageProvider);
+      if (await RestorePending.isMarked(storage)) {
+        debugPrint('[Onboarding] unfinished restore on this device — its identity is removed');
+        await identityManager.deleteIdentity();
+        await RestorePending.clear(storage);
+      }
+
       // Step 1: Generate identity (BIP39 mnemonic + Ed25519 keypair) — only
       // when this device holds none. An identity already here (an earlier
       // attempt that stopped at a taken nickname, or an account whose login
@@ -376,11 +396,19 @@ class OnboardingNotifier extends StateNotifier<OnboardingState> {
     // stops leaves nothing of that account on this device.
     var restoredHere = false;
     Future<void> undoRestore() async {
-      if (!restoredHere) return;
+      if (restoredHere) {
+        try {
+          await _ref.read(identityManagerProvider).deleteIdentity();
+        } catch (e) {
+          debugPrint('[Onboarding] restored identity not removed: ${e.runtimeType}');
+          // DR-4: the mark stays — the next sign-up or start removes it.
+          return;
+        }
+      }
       try {
-        await _ref.read(identityManagerProvider).deleteIdentity();
+        await RestorePending.clear(_ref.read(secureStorageProvider));
       } catch (e) {
-        debugPrint('[Onboarding] restored identity not removed: ${e.runtimeType}');
+        debugPrint('[Onboarding] restore mark not removed: ${e.runtimeType}');
       }
     }
 
@@ -400,7 +428,9 @@ class OnboardingNotifier extends StateNotifier<OnboardingState> {
       final authService = _ref.read(authServiceProvider);
       _mark('read providers');
 
-      // Step 1: Restore keypair from mnemonic
+      // Step 1: Restore keypair from mnemonic. DR-4: marked first — until
+      // its first login succeeds the identity is not this device's account.
+      await RestorePending.mark(_ref.read(secureStorageProvider));
       final snowId = await identityManager.restoreIdentity(words);
       restoredHere = true;
       // The identity on this device is the restored account's now: a mark
@@ -426,6 +456,7 @@ class OnboardingNotifier extends StateNotifier<OnboardingState> {
           final snap = await authService.authenticate();
           _mark('authService.authenticate (network)');
           await _ref.read(tokenManagerProvider).setFromLogin(snap);
+          await RestorePending.clear(_ref.read(secureStorageProvider));
           debugPrint('[Onboarding] Authentication successful');
 
           // Step 3b: Check if existing user has displayName set.
@@ -469,24 +500,17 @@ class OnboardingNotifier extends StateNotifier<OnboardingState> {
           }));
           _mark('uploadPreKeys SCHEDULED (background)');
         } catch (e) {
-          debugPrint('[Onboarding] Authentication failed: $e');
-
-          if (e is DioException && e.response?.statusCode == 403) {
-            final msg =
-                e.response?.data?['error']?['message'] as String? ?? '';
-            if (msg.contains('already logged in')) {
-              await undoRestore();
-              state = state.copyWith(
-                isLoading: false,
-                error: 'Another phone is using this account right now. Reset SnowChat '
-                    'on that phone first (Settings → Reset App), or try again when it is offline.',
-                errorKind: OnboardingErrorKind.stop,
-              );
-              return;
-            }
-          }
-
-          isNewUser = true;
+          debugPrint('[Onboarding] Authentication failed: ${e.runtimeType}');
+          // DR-4: the server knows this account and the login failed — it is
+          // not a new account. The restored identity goes; nothing here
+          // continues without a login.
+          await undoRestore();
+          state = state.copyWith(
+            isLoading: false,
+            error: _restoreLoginFailure(e),
+            errorKind: _restoreLoginFailureKind(e),
+          );
+          return;
         }
       }
 
@@ -505,6 +529,50 @@ class OnboardingNotifier extends StateNotifier<OnboardingState> {
         error: 'Failed to restore identity: $e',
         errorKind: OnboardingErrorKind.retry,
       );
+    }
+  }
+
+  /// DR-4: the words for a restore whose login failed.
+  static String _restoreLoginFailure(Object e) {
+    if (e is AccountSuspended) {
+      return 'Your organisation has suspended this account. Contact your administrator.';
+    }
+    if (e is DioException && e.response?.statusCode == 403) {
+      final data = e.response?.data;
+      final error = data is Map ? data['error'] : null;
+      final msg = error is Map ? (error['message'] as String? ?? '') : '';
+      if (msg.contains('already logged in')) {
+        return 'Another phone is using this account right now. Reset SnowChat '
+            'on that phone first (Settings → Reset App), or try again when it is offline.';
+      }
+    }
+    final status = e is DioException ? e.response?.statusCode : null;
+    if (status != null && status >= 400 && status < 500) {
+      return 'This account could not log in on this phone.';
+    }
+    return 'Could not log in to this account. Check your connection and try again.';
+  }
+
+  /// DR-4: whether trying the restore again may pass — a refusal by the
+  /// server (4xx, a suspension) will not.
+  static OnboardingErrorKind _restoreLoginFailureKind(Object e) {
+    if (e is AccountSuspended) return OnboardingErrorKind.stop;
+    final status = e is DioException ? e.response?.statusCode : null;
+    if (status != null && status >= 400 && status < 500) return OnboardingErrorKind.stop;
+    return OnboardingErrorKind.retry;
+  }
+
+  /// DR-4: the restore that sent the user here cannot finish (the login was
+  /// refused): its identity goes, with its mark. Only a marked identity — a
+  /// restore's — is removed.
+  Future<void> _undoUnfinishedRestore() async {
+    final storage = _ref.read(secureStorageProvider);
+    try {
+      if (!await RestorePending.isMarked(storage)) return;
+      await _ref.read(identityManagerProvider).deleteIdentity();
+      await RestorePending.clear(storage);
+    } catch (e) {
+      debugPrint('[Onboarding] unfinished restore not removed: ${e.runtimeType}');
     }
   }
 
@@ -566,10 +634,13 @@ class OnboardingNotifier extends StateNotifier<OnboardingState> {
       try {
         final snap = await authService.authenticate();
         await _ref.read(tokenManagerProvider).setFromLogin(snap);
+        await RestorePending.clear(_ref.read(secureStorageProvider));
         debugPrint('[Onboarding] Authentication successful');
       } catch (e) {
         // Check if blocked by active session
         if (e is DioException && e.response?.statusCode == 403) {
+          // DR-4: nothing here can continue — the restored identity goes.
+          await _undoUnfinishedRestore();
           state = state.copyWith(
             isLoading: false,
             error: 'Another phone is using this account right now. Reset SnowChat '

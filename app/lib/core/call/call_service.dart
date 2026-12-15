@@ -6,7 +6,22 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-04-17
-/// @lastUpdated 2026-12-13 (I-1 D-3, design 2026-12-13-i1-ringing-caller-name §3.3: a ring timeout answers call_end only to
+/// @lastUpdated 2026-12-15 (call signals on a dropped socket — design
+///              Documentation/TO-DO/2026-12-15-call-signal-offline-send-design.md §5: every call has a gone signal
+///              (_callGone, completed by _cleanup) and a 20 s signal window (callSignalWindow, from the accept or the
+///              invite); a signal waits for the connection within them and a send whose call is gone stops
+///              (SendResult.gone). acceptCall goes connecting before it sends anything and runs once (_accepting);
+///              its call_answer does not end the call, the first rtc_answer that cannot be sent does (call_end
+///              failed); a restart answer never ends it. The rtc_answer and a retry receipt's resend do not hold the
+///              remote event queue. A decline does not wait for its call_end. An invite that never left (no
+///              connection, server refusal) is followed by no call_end; one with no ack is. Every step after a send
+///              checks the call is still the same). Earlier 2026-12-14 (an SDP no longer waits for the whole ICE gathering: once a relay candidate is in and no new
+///              candidate has come for iceGatherSettle (500 ms), the round is done — a TURN UDP allocation that gets no
+///              answer kept every round open until the 5 s iceGatherTimeout, and every offer and answer waited the full 5 s;
+///              diagnostics of each ICE gathering round: every candidate's kind and transport with
+///              the time since the round was armed, the gathering state changes, and at the end of the round the
+///              local candidates of getStats (kind, transport, relay transport, server URL) — never an address;
+///              debug output only). Earlier 2026-12-13 (I-1 D-3, design 2026-12-13-i1-ringing-caller-name §3.3: a ring timeout answers call_end only to
 ///              a caller this user vouched for (SC-43) — the same rule as a timed-out window whose invite was never read; a
 ///              user's decline is answered as before). Earlier 2026-12-11 (QA-12: the caller stays outgoing until the answer — connecting is emitted in _handleRemoteAnswer, not right after its own offer; R-03, F-27: an invite the organisation's block policy refused closes the system windows of
 ///              its call id, silently — _closeRefusedInvite). Earlier 2026-12-09 (a start that fails once outgoing — no relay credentials, no microphone, a failed send — ends
@@ -149,6 +164,12 @@
 ///  - CallService.acceptCall(): accept (call_answer) — rtc_answer is automatic after offer received
 ///  - CallService.endCall(): terminate + cleanup
 ///  - CallService._sendCallEndUnawaited(): call_end without waiting for the ack
+///  - CallService._sendCallSignal(peer, callId, type, payload, setup): a signal of one call — waits for the
+///    connection within the call's signal window, stops when the call is gone
+///  - CallService._sendAnswer(...): the rtc_answer, outside the remote event queue; the first one that cannot be
+///    sent ends the call
+///  - CallService._openCallScope() / _startSignalWindow() / _goneFor(callId) / _ensureSameCall(callId): the
+///    current call's gone signal and signal window
 ///  - CallService._scheduleIncomingTimeout() / _cancelIncomingTimeout(): callee ring timeout
 ///  - CallService.toggleMute() / toggleSpeaker()
 ///  - CallService._enqueueRemoteEvent() / remoteEventsSettled(): one remote event at a time
@@ -166,6 +187,8 @@
 ///  - CallService._refreshIceServers(callId): new TURN credentials into the live connection (setConfiguration)
 ///  - CallService._endOnIceRecoveryExhausted(): end the call and tell the peer (call_end failed)
 ///  - CallService._armIceGather() / _waitForIceGatherAndGetLocalSdp(): one gathering round per SDP sent
+///  - CallService._restartIceSettle(): ends the round iceGatherSettle after the last candidate once a relay one is in
+///  - CallService._candidateKind() / _logGatheredCandidates(): gathering diagnostics (kind, transport, server URL — no address)
 ///  - CallService.attachCallForTest(): test seam — a call on a peer connection from peerConnectionFactory
 ///  - CallService.bufferedOfferOf(sender): test seam — the offer buffered for a sender
 ///  - CallService._cleanup(): memory wipe (§23.4.5) + assert verification
@@ -412,6 +435,14 @@ class CallService {
   // [Trickle ICE off] Created in _createPeerConnection and awaited by _waitForIceGather().
   // Nulled in _cleanup(). Concurrent calls are blocked by policy (§9.3), so no race.
   Completer<void>? _iceGatheringCompleter;
+  // [Trickle ICE off] Diagnostics of the current gathering round: when it was armed and
+  // which candidates it found (kind and transport only, never an address). Debug output only.
+  final Stopwatch _iceGatherClock = Stopwatch();
+  final List<String> _iceGatherSeen = <String>[];
+  // [Trickle ICE off] The round's settle rule ([iceGatherSettle]): set once a relay
+  // candidate is in; the timer restarts on every candidate after that.
+  bool _iceGatherHasRelay = false;
+  Timer? _iceSettleTimer;
 
   // [ICE restart retry — 2026-04-21, reworked 2026-11-30]
   // International call testing observed disconnects from NAT rebinding (A7 ~3 min) /
@@ -461,6 +492,15 @@ class CallService {
   /// Limit on waiting for ICE candidate gathering before an SDP is sent.
   static const Duration iceGatherTimeout = Duration(seconds: 5);
 
+  /// Once the round holds a relay candidate, how long without a new candidate
+  /// before the SDP is sent without waiting for the gathering to complete.
+  /// "Complete" comes only when every server has answered or given up: a TURN
+  /// server that does not answer over UDP holds the round open for libwebrtc's
+  /// whole STUN retransmission (about 40 s), so without this every SDP waited
+  /// the full [iceGatherTimeout] (measured 2026-12-14: every useful candidate
+  /// in by 0.4 s, the UDP allocations to the TURN server never answered).
+  static const Duration iceGatherSettle = Duration(milliseconds: 500);
+
   /// 2026-05-04 fix: caller outgoing answer timeout (RFC 3261 Timer B = 32s).
   /// 30s timer at startCall. Cancelled when the real recipient answer (call_answer / rtc_answer)
   /// arrives. On expiry, automatic _cleanup(reason='timeout') → blocks the caller's endless
@@ -485,6 +525,81 @@ class CallService {
   /// so that when the system UI is up its own timeout ends the call first and
   /// the two never decline the same call at once.
   static const Duration incomingRingTimeout = Duration(seconds: 65);
+
+  /// How long the signals that set a call up (invite, offer, answer) may
+  /// wait for a connection, counted once per call from the accept (callee) or
+  /// the invite (caller) — not per signal: the caller gives up 30 s after its
+  /// invite, and call_answer then rtc_answer each waiting their own 10 s would
+  /// run past it. A normal reconnect takes 0.2 s.
+  static const Duration callSignalWindow = Duration(seconds: 20);
+
+  /// How long a later signal (an ICE-restart offer or answer, a call_end)
+  /// may wait for a connection.
+  static const Duration lateSignalWait = Duration(seconds: 10);
+
+  /// Completes when the current call is cleaned up: a signal of that call
+  /// still waiting for a connection stops (CallSignaling, SendResult.gone).
+  Completer<void>? _callGone;
+
+  /// The current call's [callSignalWindow].
+  Completer<void>? _signalWindow;
+  Timer? _signalWindowTimer;
+
+  /// acceptCall is running — a second accept (a plugin replay on resume, a
+  /// second tap) is dropped.
+  bool _accepting = false;
+
+  /// A call was bound (`_callId` set): its gone signal starts.
+  void _openCallScope() {
+    final previous = _callGone;
+    if (previous != null && !previous.isCompleted) previous.complete();
+    _callGone = Completer<void>();
+  }
+
+  /// The setup signals of this call may wait [callSignalWindow] from now.
+  void _startSignalWindow() {
+    _signalWindowTimer?.cancel();
+    final window = Completer<void>();
+    _signalWindow = window;
+    _signalWindowTimer = Timer(callSignalWindow, () {
+      if (!window.isCompleted) window.complete();
+    });
+  }
+
+  /// Completes when [callId] is not the current call any more (at once when
+  /// it is not now).
+  Future<void> _goneFor(String callId) {
+    final gone = _callGone;
+    if (_callId != callId || gone == null) return Future<void>.value();
+    return gone.future;
+  }
+
+  /// A signal of call [callId] to [peer]: it waits for a connection within
+  /// the call's signal window ([setup]) or [lateSignalWait], and stops when
+  /// the call is gone.
+  Future<SendResult> _sendCallSignal(
+    String peer,
+    String callId,
+    String eventType,
+    Map<String, dynamic> payload, {
+    bool setup = true,
+  }) {
+    return _signaling.sendSealedSignaling(
+      recipientSnowchatId: peer,
+      eventType: eventType,
+      innerPayload: payload,
+      cancel: _goneFor(callId),
+      waitUntil: setup ? _signalWindow?.future : null,
+      connectWait: setup ? callSignalWindow : lateSignalWait,
+    );
+  }
+
+  /// Throws [_CallCancelledException] when [callId] is not the current call
+  /// any more — every step after an await of the setup checks it, so an
+  /// ended call's next step never runs on the next call.
+  void _ensureSameCall(String callId, String where) {
+    if (_callId != callId) throw _CallCancelledException('call ended during $where');
+  }
   Timer? _incomingTimer;
 
   // Anti-replay set (Fix B 2026-05-06, narrowed 2026-12-01 — SC-36).
@@ -650,6 +765,8 @@ class CallService {
     _startInviteSent = false;
 
     _callId = _generateCallId();
+    _openCallScope();
+    final callId = _callId!;
     _remoteSnowchatId = recipientSnowchatId;
     _remoteDisplayName = remoteDisplayName;
     _alwaysRelay = alwaysRelay;
@@ -771,17 +888,24 @@ class CallService {
     // Stage 4 (design 2026-12-08 §6.4): on an organisation build it carries
     // this account's organisation proof — the callee's policy decides on it.
     final orgProof = await _ownOrgProof?.call();
-    await _signaling.sendSealedSignaling(
-      recipientSnowchatId: recipientSnowchatId,
-      eventType: 'call_invite',
-      innerPayload: {
-        'callId': _callId,
-        'alwaysRelay': alwaysRelay,
-        'mediaType': 'audio',
-        'orgProof': ?orgProof,
-      },
-    );
-    _startInviteSent = true;
+    _ensureSameCall(callId, 'start');
+    _startSignalWindow();
+    final invite = await _sendCallSignal(recipientSnowchatId, callId, 'call_invite', {
+      'callId': callId,
+      'alwaysRelay': alwaysRelay,
+      'mediaType': 'audio',
+      'orgProof': ?orgProof,
+    });
+    if (invite.isGone) throw const _CallCancelledException('call ended while the invite waited');
+    _ensureSameCall(callId, 'invite');
+    // An invite with no ack may have reached the server (the callee may ring):
+    // a failed start tells the callee. One the server refused, or that never
+    // left (no connection), rang nowhere — no call_end follows it (it would
+    // leave a missed-call row for a call that never rang).
+    if (!invite.isError || invite.errorCode == CallSignaling.ackTimeoutCode) {
+      _startInviteSent = true;
+    }
+    if (invite.isError) throw _SignalNotSent('call_invite', invite.errorCode);
 
     // Create + send SDP offer
     final offer = await _pc!.createOffer({
@@ -801,21 +925,23 @@ class CallService {
     // [Trickle ICE off] Wait until gather completes, then extract the candidate-inlined
     // SDP from _pc.localDescription.
     final finalSdp = await _waitForIceGatherAndGetLocalSdp(fallback: offer.sdp);
+    _ensureSameCall(callId, 'offer gathering');
 
     final fpSig = _fingerprintSignatureField(finalSdp);
     if (fpSig == null) {
       await _endOnLocalSigningFailed(_callId);
       return;
     }
-    await _signaling.sendSealedSignaling(
-      recipientSnowchatId: recipientSnowchatId,
-      eventType: 'rtc_offer',
-      innerPayload: {
-        'callId': _callId,
-        'sdp': finalSdp,
-        ...fpSig,
-      },
-    );
+    final sentOffer = await _sendCallSignal(recipientSnowchatId, callId, 'rtc_offer', {
+      'callId': callId,
+      'sdp': finalSdp,
+      ...fpSig,
+    });
+    if (sentOffer.isGone) throw const _CallCancelledException('call ended while the offer waited');
+    _ensureSameCall(callId, 'offer');
+    // Without the offer the callee can never answer: end now (failed, the
+    // callee told) instead of ringing back for 30 s.
+    if (sentOffer.isError) throw _SignalNotSent('rtc_offer', sentOffer.errorCode);
 
     // QA-12: the caller stays `outgoing` (its screen "Calling…", the ringback) until the
     // recipient answers — _handleRemoteAnswer moves it to `connecting` (features/call/CLAUDE.md
@@ -836,10 +962,34 @@ class CallService {
     final previous = _iceGatheringCompleter;
     if (previous != null && !previous.isCompleted) previous.complete();
     _iceGatheringCompleter = Completer<void>();
+    _iceSettleTimer?.cancel();
+    _iceSettleTimer = null;
+    _iceGatherHasRelay = false;
+    _iceGatherSeen.clear();
+    _iceGatherClock
+      ..reset()
+      ..start();
+  }
+
+  /// [Trickle ICE off] A candidate came in a round that already holds a relay
+  /// candidate: (re)start the settle timer. When [iceGatherSettle] passes with no
+  /// new candidate, the round is done — the SDP then carries every candidate
+  /// gathered so far, a relay one among them.
+  void _restartIceSettle() {
+    final round = _iceGatheringCompleter;
+    if (round == null || round.isCompleted) return;
+    _iceSettleTimer?.cancel();
+    _iceSettleTimer = Timer(iceGatherSettle, () {
+      if (!identical(round, _iceGatheringCompleter) || round.isCompleted) return;
+      debugPrint('[CallService] ICE gather settled — sending SDP '
+          '(after ${_iceGatherClock.elapsedMilliseconds}ms, found: ${_iceGatherSeen.join(' ')})');
+      round.complete();
+    });
   }
 
   /// [Trickle ICE off] Wait for the gathering round started by [_armIceGather]
-  /// (up to [iceGatherTimeout]), then return the SDP from _pc.localDescription.
+  /// — until it completes, settles ([_restartIceSettle]) or reaches
+  /// [iceGatherTimeout] — then return the SDP from _pc.localDescription.
   /// On timeout, the current local SDP (or [fallback]) — relay-only calls
   /// gather ICE quickly so connectivity impact is minimal.
   Future<String?> _waitForIceGatherAndGetLocalSdp({String? fallback}) async {
@@ -849,10 +999,54 @@ class CallService {
       try {
         await c.future.timeout(iceGatherTimeout);
       } on TimeoutException {
-        debugPrint('[CallService] ICE gather timeout — sending current SDP');
+        debugPrint('[CallService] ICE gather timeout — sending current SDP '
+            '(after ${_iceGatherClock.elapsedMilliseconds}ms, found: ${_iceGatherSeen.join(' ')})');
       }
     }
+    if (kDebugMode || kProfileMode) unawaited(_logGatheredCandidates());
     return (await _pc?.getLocalDescription())?.sdp ?? fallback;
+  }
+
+  /// [Trickle ICE off] The kind of one gathered candidate for the gathering
+  /// diagnostics: `type/protocol` plus the TCP type when there is one (for
+  /// example `relay/udp`, `host/tcp/passive`). Never the address. Null when
+  /// the line does not parse.
+  static String? _candidateKind(String? line) {
+    if (line == null) return null;
+    final parts = line.trim().split(RegExp(r'\s+'));
+    final typIndex = parts.indexOf('typ');
+    if (parts.length < 3 || typIndex < 0 || typIndex + 1 >= parts.length) return null;
+    final tcpIndex = parts.indexOf('tcptype');
+    final tcpType =
+        tcpIndex >= 0 && tcpIndex + 1 < parts.length ? '/${parts[tcpIndex + 1]}' : '';
+    return '${parts[typIndex + 1]}/${parts[2].toLowerCase()}$tcpType';
+  }
+
+  /// [Trickle ICE off] Debug output at the end of a gathering round: the local
+  /// candidates the connection holds, from getStats — kind, transport, the
+  /// transport to the relay server and that server's URL. A relay server with
+  /// no candidate here is one that did not answer in time. Never an address.
+  Future<void> _logGatheredCandidates() async {
+    final pc = _pc;
+    if (pc == null) return;
+    try {
+      final reports = await pc.getStats();
+      final lines = <String>[];
+      for (final r in reports) {
+        if (r.type != 'local-candidate') continue;
+        final v = r.values;
+        lines.add([
+          v['candidateType'],
+          v['protocol'],
+          if (v['relayProtocol'] != null) 'via=${v['relayProtocol']}',
+          if (v['url'] != null) 'url=${v['url']}',
+          if (v['networkType'] != null) 'net=${v['networkType']}',
+        ].join(' '));
+      }
+      debugPrint('[CallService] ICE local candidates (${lines.length}): ${lines.join(' | ')}');
+    } catch (e) {
+      debugPrint('[CallService] ICE local candidates unavailable: ${e.runtimeType}');
+    }
   }
 
   // ---------------------------------------------------------------------------
@@ -907,6 +1101,7 @@ class CallService {
       return;
     }
     _callId = callId;
+    _openCallScope();
     _remoteSnowchatId = callerSnowchatId;
     _remoteDisplayName = callerDisplayName;
     _alwaysRelay = remoteWantsRelay;
@@ -946,12 +1141,21 @@ class CallService {
 
   /// Invoked when the user taps accept. Prepares PeerConnection and sends rtc_answer.
   Future<void> acceptCall({required bool localAlwaysRelay}) async {
+    // One accept at a time: a second one while the first waits (a plugin
+    // replay on resume, a second tap) would set the call up twice.
+    if (_accepting) {
+      debugPrint('[CallService] acceptCall — an accept is already running, dropped');
+      return;
+    }
+    _accepting = true;
     try {
       await _acceptCallImpl(localAlwaysRelay: localAlwaysRelay);
     } on _CallCancelledException catch (e) {
       // 2026-05-04 fix: state race audit. cleanup fires in the middle of accept →
       // orphan resources cleaned up → silent return.
       debugPrint('[CallService] acceptCall cancelled mid-setup: ${e.reason}');
+    } finally {
+      _accepting = false;
     }
   }
 
@@ -1027,22 +1231,35 @@ class CallService {
     debugPrint('[CallService] acceptCall iceServers ${sw.elapsedMilliseconds}ms');
     await _createPeerConnection(iceServers: iceServers, relay: _alwaysRelay);
     debugPrint('[CallService] acceptCall peerConn ${sw.elapsedMilliseconds}ms');
+    final callId = _callId;
+    final peer = _remoteSnowchatId;
+    if (callId == null || peer == null) {
+      throw const _CallCancelledException('call ended before the answer');
+    }
 
-    await _signaling.sendSealedSignaling(
-      recipientSnowchatId: _remoteSnowchatId!,
-      eventType: 'call_answer',
-      innerPayload: {'callId': _callId},
-    );
-    debugPrint('[CallService] acceptCall sentAnswer ${sw.elapsedMilliseconds}ms');
-
+    // Connecting BEFORE anything is sent (2026-12-15): the sends below may
+    // wait for the connection, and an `incoming` status meanwhile let a
+    // second accept or a decline through (both guard on incoming).
     _emit(CallServiceStatus.connecting);
+    _startSignalWindow();
+
+    // call_answer: its failure does not end the call — the caller ignores it
+    // and waits for the rtc_answer, which decides. Not awaited: the answer to
+    // the offer is made meanwhile; one send line per peer keeps the order.
+    unawaited(_sendCallSignal(peer, callId, 'call_answer', {'callId': callId}).then(
+      (r) {
+        if (r.isError && !r.isGone) {
+          debugPrint('[CallService] call_answer not sent (${r.errorCode}) — the rtc_answer decides');
+        }
+      },
+      onError: (Object e) => debugPrint('[CallService] call_answer failed (${e.runtimeType})'),
+    ));
     debugPrint('[CallService] acceptCall EXIT ${sw.elapsedMilliseconds}ms');
 
     // [Pre-accept offer buffer] Process the bound peer's rtc_offer that arrived before _pc was
     // created (SC-36: only that peer's slot). Usually the caller sends invite + offer together,
     // so this is almost always populated.
-    final peer = _remoteSnowchatId;
-    final pending = peer == null ? null : _takeOfferSlot(peer);
+    final pending = _takeOfferSlot(peer);
     if (pending != null) {
       debugPrint('[CallService] processing the buffered rtc_offer');
       await _handleRemoteOffer(pending);
@@ -1064,13 +1281,10 @@ class CallService {
     final answer = reason != 'timeout' || await _vouched(peer);
     // The vouch read awaited: the call may have ended meanwhile.
     if (_callId != callId) return;
-    if (answer) {
-      await _signaling.sendSealedSignaling(
-        recipientSnowchatId: peer,
-        eventType: 'call_end',
-        innerPayload: {'callId': callId, 'reason': reason},
-      );
-    }
+    // Not awaited (2026-12-15): with no connection the call_end may wait,
+    // and the call must not stay "incoming" meanwhile (a new call would get
+    // busy).
+    if (answer) _sendCallEndUnawaited(reason);
     await _cleanup(endedReason: reason);
   }
 
@@ -1159,7 +1373,9 @@ class CallService {
         // sent cache, re-encrypted on a fresh session and resent.
         final hash = event.data['envelopeHash'] as String?;
         if (hash == null || hash.isEmpty) return;
-        await _signaling.handleRetryReceipt(hash, event.senderSnowchatId);
+        // Not awaited: the resend may wait for the connection, and the queue
+        // must go on (a call_end behind it ends the call at once).
+        unawaited(_signaling.handleRetryReceipt(hash, event.senderSnowchatId));
         return;
       }
       if (event.orgRefused) {
@@ -1495,16 +1711,47 @@ class CallService {
     // SC-36: the answer goes to the bound peer — never to whoever sent the
     // offer (the dispatcher only lets the peer's offers through anyway).
     final peer = _remoteSnowchatId;
-    if (peer == null || _callId != eventCallId) return;
-    await _signaling.sendSealedSignaling(
-      recipientSnowchatId: peer,
-      eventType: 'rtc_answer',
-      innerPayload: {
-        'callId': _callId,
-        'sdp': finalAnswer,
-        ...fpSig,
-      },
-    );
+    if (peer == null || eventCallId == null || _callId != eventCallId) return;
+    // Not awaited: this runs in the remote event queue, and the send may wait
+    // for the connection — the peer's call_end must be handled meanwhile.
+    unawaited(_sendAnswer(
+      peer,
+      eventCallId,
+      finalAnswer,
+      fpSig,
+      restart: event.data['restart'] == true,
+    ));
+  }
+
+  /// Send the rtc_answer of call [callId]. The first answer is what the
+  /// caller waits for: when it cannot be sent the call ends here as failed
+  /// (the caller told) — before, it was dropped and the caller rang 30 s. A
+  /// restart answer that cannot be sent leaves the call to the ICE recovery
+  /// deadline (§9.5).
+  Future<void> _sendAnswer(
+    String peer,
+    String callId,
+    String? sdp,
+    Map<String, String> fpSig, {
+    required bool restart,
+  }) async {
+    SendResult result;
+    try {
+      result = await _sendCallSignal(
+        peer,
+        callId,
+        'rtc_answer',
+        {'callId': callId, 'sdp': sdp, ...fpSig},
+        setup: !restart,
+      );
+    } catch (e) {
+      result = SendResult.error(code: 'SEAL_FAILED', message: e.runtimeType.toString());
+    }
+    if (!result.isError || result.isGone || restart) return;
+    if (_callId != callId) return;
+    debugPrint('[CallService] rtc_answer not sent (${result.errorCode}) — ending the call');
+    _sendCallEndUnawaited('failed');
+    await _cleanup(endedReason: 'failed');
   }
 
   Future<void> _handleRemoteAnswer(CallSignalingEvent event) async {
@@ -1703,13 +1950,23 @@ class CallService {
     //
     // No security impact: the candidates were already inside a sealed envelope before
     // (now they're inlined in the SDP instead). DTLS fingerprint / SAS / Sealed Sender all unchanged.
-    // Trade-off: call setup gets ~1-2s slower (waiting for ICE gather complete).
-    _pc!.onIceCandidate = (_) {};
+    // Trade-off: the SDP waits for the gathering round — until it completes, or settles
+    // once a relay candidate is in (iceGatherSettle), at most iceGatherTimeout.
+    _pc!.onIceCandidate = (candidate) {
+      final kind = _candidateKind(candidate.candidate);
+      if (kind == null) return;
+      _iceGatherSeen.add(kind);
+      debugPrint('[CallService] ICE candidate +${_iceGatherClock.elapsedMilliseconds}ms $kind');
+      if (kind.startsWith('relay/')) _iceGatherHasRelay = true;
+      if (_iceGatherHasRelay) _restartIceSettle();
+    };
 
     // [Trickle ICE off] Completes the gathering round armed by _armIceGather
     // (awaited by _waitForIceGatherAndGetLocalSdp).
     _pc!.onIceGatheringState = (state) {
+      debugPrint('[CallService] iceGatheringState=$state +${_iceGatherClock.elapsedMilliseconds}ms');
       if (state == RTCIceGatheringState.RTCIceGatheringStateComplete) {
+        _iceSettleTimer?.cancel();
         if (_iceGatheringCompleter != null &&
             !_iceGatheringCompleter!.isCompleted) {
           _iceGatheringCompleter!.complete();
@@ -1978,15 +2235,19 @@ class CallService {
         await _endOnLocalSigningFailed(callId);
         return;
       }
-      await _signaling.sendSealedSignaling(
-        recipientSnowchatId: remote,
-        eventType: 'rtc_offer',
-        innerPayload: {
+      // A restart offer that cannot be sent is left to the recovery: the
+      // next attempt, or call_end failed when the attempts run out.
+      await _sendCallSignal(
+        remote,
+        callId,
+        'rtc_offer',
+        {
           'callId': callId,
           'sdp': finalSdp,
           'restart': true,
           ...fpSig,
         },
+        setup: false,
       );
     } catch (e) {
       debugPrint('[CallService] ICE restart failed: ${e.runtimeType}');
@@ -2031,6 +2292,7 @@ class CallService {
     bool relay = false,
   }) async {
     _callId = callId;
+    _openCallScope();
     _remoteSnowchatId = remoteSnowchatId;
     _isOfferer = offerer;
     _alwaysRelay = relay;
@@ -2106,6 +2368,17 @@ class CallService {
       }());
     }
 
+    // The call is gone: any of its signals still waiting for a connection
+    // stops (2026-12-15).
+    final gone = _callGone;
+    _callGone = null;
+    if (gone != null && !gone.isCompleted) gone.complete();
+    _signalWindowTimer?.cancel();
+    _signalWindowTimer = null;
+    final window = _signalWindow;
+    _signalWindow = null;
+    if (window != null && !window.isCompleted) window.complete();
+
     // Explicit null assignment — Zero-Trace memory wipe (§23.4.5)
     _pc = null;
     _localStream = null;
@@ -2121,6 +2394,9 @@ class CallService {
       _iceGatheringCompleter!.complete();
     }
     _iceGatheringCompleter = null;
+    _iceSettleTimer?.cancel();
+    _iceSettleTimer = null;
+    _iceGatherHasRelay = false;
     _clearOfferBuffer();
     _peerKey = null;
     _ringbackPlayer = null;
@@ -2511,6 +2787,17 @@ class CallService {
 /// `_callId = null`, the newly created mic stream / PeerConnection
 /// leaks as an orphan. Throw this sentinel exception so the caller silently
 /// catches + cleans up. The cleanup itself is done right before the throw (track.stop / pc.close).
+/// A setup signal could not be sent (no connection, no ack, a server
+/// refusal): the start ends as failed.
+class _SignalNotSent implements Exception {
+  const _SignalNotSent(this.eventType, this.code);
+  final String eventType;
+  final String? code;
+
+  @override
+  String toString() => '_SignalNotSent($eventType, $code)';
+}
+
 class _CallCancelledException implements Exception {
   const _CallCancelledException(this.reason);
   final String reason;

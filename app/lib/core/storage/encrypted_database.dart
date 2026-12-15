@@ -32,7 +32,9 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-11-11
-/// @lastUpdated 2026-12-12
+/// @lastUpdated 2026-12-14 (DR-11, security delta review 2026-12-13: a failed PRAGMA key is rethrown without its statement —
+///              package:sqlite3 puts the causing statement, here the raw key, in the exception text, and an unhandled
+///              exception is printed to the device log; keyStatementFailure())
 ///
 /// @functions
 ///  - EncryptedDatabasePaths.resolve(): directory / file / sidecar paths
@@ -44,6 +46,7 @@
 ///  - classifyOpenFailure(): preflight verdict for a file the key cannot open
 ///  - preflightExistingDatabase(paths, hexKey): step 4 above
 ///  - encryptedConnectionSetup(hexKey): the drift connection setup (tests)
+///  - keyStatementFailure(e): DR-11 — the failure of the key statement, the same codes, the statement left out
 ///  - openEncryptedDatabase(): QueryExecutor for SnowDatabase
 ///  - deleteEncryptedDatabase(): reset / account delete — files, then key
 ///  - RetryableLazyDatabase: LazyDatabase whose open is retried after a
@@ -325,12 +328,29 @@ void _applyKey(sql.Database db, String hexKey) {
   }
   db.execute("PRAGMA cipher = '$cipherScheme';");
   db.execute('PRAGMA legacy = $cipherLegacyVersion;');
-  db.execute("PRAGMA key = \"x'$hexKey'\";");
+  try {
+    db.execute("PRAGMA key = \"x'$hexKey'\";");
+  } on sql.SqliteException catch (e) {
+    // DR-11: the causing statement holds the raw key — never in a text.
+    throw keyStatementFailure(e);
+  }
   checkCipherFormat(
     cipher: db.select('PRAGMA cipher;').first.values.first,
     legacy: db.select('PRAGMA legacy;').first.values.first,
   );
 }
+
+/// DR-11: [e] (a failure of the key statement) with the same result codes and
+/// message but without the statement or its parameters, which hold the raw key.
+/// A NOTADB still reads as NOTADB (preflightExistingDatabase).
+@visibleForTesting
+sql.SqliteException keyStatementFailure(sql.SqliteException e) => sql.SqliteException(
+      extendedResultCode: e.extendedResultCode,
+      message: e.message,
+      explanation: e.explanation,
+      causingStatement: 'PRAGMA key (statement withheld)',
+      operation: e.operation,
+    );
 
 /// The drift connection setup of [openEncryptedDatabase], for tests that open
 /// a file the way the app does.

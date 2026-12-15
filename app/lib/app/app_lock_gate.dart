@@ -14,7 +14,10 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-11-22
-/// @lastUpdated 2026-12-01 (SC-37: the single lock — the cold start too (no /pin-login); the resume
+/// @lastUpdated 2026-12-14 (DR-3: with "Require PIN for calls" on, the app's own incoming screen (V3, iOS when no
+///              CallKit window came up) is not drawn above the lock — only the lock shows, and the incoming screen
+///              comes up once the passcode is entered; its Accept answered without the passcode before).
+///              Earlier 2026-12-01 (SC-37: the single lock — the cold start too (no /pin-login); the resume
 ///              decision is synchronous (the passcode's presence cached in AppLockController);
 ///              the lock area has its own Navigator (lock screen first, reset pushed — the reset's
 ///              "Passcode options" sheet needs one) and its own ScaffoldMessenger (no SnackBar of the
@@ -27,7 +30,7 @@
 /// @functions
 ///  - AppLockGate: MaterialApp.builder wrapper; lifecycle → AppLockController
 ///  - _LockArea: the lock's own Navigator + ScaffoldMessenger (lock screen, in-gate reset)
-///  - _CallAboveLock: the app's own call screen, drawn above the lock
+///  - _CallAboveLock: the app's own call screen, drawn above the lock (not the incoming one with "Require PIN for calls" on — DR-3)
 ///
 /// Notes:
 ///  - The router is not touched: the lock is not a route and the router
@@ -48,6 +51,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../core/security/app_lock.dart';
+import '../features/call/providers/call_provider.dart' show CallStatus;
 import '../features/call/screens/call_screen_for.dart';
 import '../features/chat/providers/mark_read_helper.dart';
 import '../features/onboarding/screens/pin_login_screen.dart';
@@ -202,6 +206,14 @@ class _CallAboveLock extends ConsumerWidget {
     final (status, inAppIncoming) = ref.watch(
       callProvider.select((s) => (s.status, s.inAppIncoming)),
     );
+    // DR-3: "Require PIN for calls" — a call is answered only after the
+    // passcode, so the app's own incoming screen (and its Accept) is not
+    // drawn above the lock; it shows once the lock opens. Unknown = on.
+    ref.watch(settingsProvider.select((s) => s.callRequirePin));
+    if (status == CallStatus.incoming &&
+        ref.read(settingsProvider.notifier).callRequirePinNow) {
+      return const SizedBox.shrink();
+    }
     final screen = appDrawnCallScreen(status, inAppIncoming: inAppIncoming);
     if (screen == null) return const SizedBox.shrink();
     // The call screens paint a translucent black (black87): on the /call

@@ -14,7 +14,8 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-04-19
-/// @lastUpdated 2026-12-09 (kUnconfirmedCallMark — §6.4). Earlier 2026-12-06 (the only subscriber of FlutterCallkitIncoming.onEvent — the plugin keeps one native sink,
+/// @lastUpdated 2026-12-14 (DR-8: CallKitAction.ended — the plugin's ENDED is no longer folded into decline; a ringing
+///              window ended by the background isolate's cancel push was answered as the user's decline). Earlier 2026-12-09 (kUnconfirmedCallMark — §6.4). Earlier 2026-12-06 (the only subscriber of FlutterCallkitIncoming.onEvent — the plugin keeps one native sink,
 ///              and VoipPushService's own listener took it after this one, so no CallKit event (accept, window
 ///              shown, ...) reached Dart on iOS in 1010/1011; the VoIP token now reaches VoipPushService through
 ///              voipTokenUpdates). The build-1012 diagnostic lines are gone again. Earlier 2026-12-01 (SC-36: systemCallWindows() — the system call windows on screen, read
@@ -82,8 +83,15 @@ enum CallKitAction {
   /// System UI accept button.
   accept,
 
-  /// System UI decline / end button.
+  /// The user declined a ringing window (the plugin's DECLINE — iOS: an end
+  /// of a call not answered; Android: the Decline button).
   decline,
+
+  /// DR-8: the window ended without the user's decline (the plugin's ENDED) —
+  /// a hang-up of a call under way, or a ringing window something else ended
+  /// (the background isolate's cancel push on Android, the app itself). Never
+  /// a decline of a ringing call.
+  ended,
 
   /// Call duration expired (60s default ringer timeout).
   timeout,
@@ -526,8 +534,10 @@ class CallKitManager {
       case Event.actionCallAccept:
         return CallKitAction.accept;
       case Event.actionCallDecline:
-      case Event.actionCallEnded:
         return CallKitAction.decline;
+      case Event.actionCallEnded:
+        // DR-8: not the user's decline of a ringing window (that is DECLINE).
+        return CallKitAction.ended;
       case Event.actionCallTimeout:
         return CallKitAction.timeout;
       case Event.actionCallCallback:

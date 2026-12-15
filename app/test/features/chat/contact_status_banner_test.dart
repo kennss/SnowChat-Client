@@ -5,14 +5,16 @@
 ///              → the chat's block flow; a sent request: "Request sent"; a received request:
 ///              "Wants to be your friend" with Accept → accept and Decline → decline; a friend: no
 ///              bar; "Account unavailable"; a blocked account: Unblock → unblockContact. Nothing
-///              shows before the rows are read.
+///              shows before the rows are read. DR-7: on an organisation build Add and Accept ask first
+///              for an account the organisation has not confirmed (Cancel does nothing).
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-11-22
-/// @lastUpdated 2026-11-22
+/// @lastUpdated 2026-12-14 (DR-7: the organisation's confirmation before Add and Accept)
 ///
 /// @functions
 ///  - main(): the cases above
+///  - _OrgProofs: a proof service — a public build (no policy) or an organisation build
 ///  - _entry(): a contact row
 library;
 
@@ -21,8 +23,10 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:snowchat/app/providers.dart' show blockedAccountsProvider;
+import 'package:snowchat/app/providers.dart' show blockedAccountsProvider, orgProofServiceProvider;
+import 'package:snowchat/core/config/server_profile.dart' show OrgUnprovenPolicy;
 import 'package:snowchat/core/contacts/contact_store.dart';
+import 'package:snowchat/core/org/org_proof_service.dart';
 import 'package:snowchat/features/chat/widgets/contact_status_banner.dart';
 import 'package:snowchat/features/contacts/contact_provider.dart';
 
@@ -48,6 +52,22 @@ ContactEntry _entry({
       createdAtMs: 1,
       updatedAtMs: 1,
     );
+
+/// A proof service: [policy] null is a public build; [confirmed] accounts are the organisation's.
+class _OrgProofs extends Fake implements OrgProofService {
+  _OrgProofs({this.policy, this.confirmed = const {}});
+
+  @override
+  final OrgUnprovenPolicy? policy;
+  final Set<String> confirmed;
+
+  @override
+  Future<OrgPeerStatus?> statusOf(String snowId) async =>
+      confirmed.contains(snowId) ? OrgPeerStatus.confirmed : OrgPeerStatus.notConfirmed;
+
+  @override
+  Stream<String> get changes => const Stream.empty();
+}
 
 void main() {
   group('contactBannerStateOf', () {
@@ -89,6 +109,7 @@ void main() {
       ContactEntry? entry,
       Set<String> blocked = const {},
       Stream<List<ContactEntry>>? rows,
+      OrgProofService? orgProofs,
     }) async {
       contacts = FakeContactNotifier(const []);
       blockTaps = 0;
@@ -98,6 +119,7 @@ void main() {
           contactEntriesProvider.overrideWith(
               (ref) => rows ?? Stream.value([?entry])),
           blockedAccountsProvider.overrideWith((ref) => Stream.value(blocked)),
+          orgProofServiceProvider.overrideWithValue(orgProofs ?? _OrgProofs()),
         ],
         child: MaterialApp(
           home: Scaffold(
@@ -123,6 +145,41 @@ void main() {
       await tester.tap(find.text('Block'));
       await tester.pump();
       expect(blockTaps, 1);
+    });
+
+    testWidgets('DR-7: an organisation build asks before Add for an account it has not confirmed',
+        (tester) async {
+      await show(tester, orgProofs: _OrgProofs(policy: OrgUnprovenPolicy.warn));
+      await tester.tap(find.text('Add'));
+      await tester.pumpAndSettle();
+      expect(find.text('Not confirmed by your organisation'), findsOneWidget);
+      await tester.tap(find.widgetWithText(TextButton, 'Cancel'));
+      await tester.pumpAndSettle();
+      expect(contacts.calls, isEmpty, reason: 'Cancel sends nothing');
+      await tester.tap(find.text('Add'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('org_unconfirmed_confirm')));
+      await tester.pumpAndSettle();
+      expect(contacts.calls, [('request', _peer)]);
+    });
+
+    testWidgets('DR-7: …and before Accept', (tester) async {
+      await show(tester, entry: _entry(addedMe: true), orgProofs: _OrgProofs(policy: OrgUnprovenPolicy.warn));
+      await tester.tap(find.text('Accept'));
+      await tester.pumpAndSettle();
+      expect(find.text('Not confirmed by your organisation'), findsOneWidget);
+      await tester.tap(find.byKey(const Key('org_unconfirmed_confirm')));
+      await tester.pumpAndSettle();
+      expect(contacts.calls, [('accept', _peer)]);
+    });
+
+    testWidgets('DR-7: an account the organisation confirmed is added at once', (tester) async {
+      await show(tester,
+          orgProofs: _OrgProofs(policy: OrgUnprovenPolicy.warn, confirmed: {_peer}));
+      await tester.tap(find.text('Add'));
+      await tester.pumpAndSettle();
+      expect(find.byType(AlertDialog), findsNothing);
+      expect(contacts.calls, [('request', _peer)]);
     });
 
     testWidgets('a declined request reads as not in the list', (tester) async {

@@ -11,11 +11,13 @@
 ///              covering route is popped; a link handed over again (tapped
 ///              again) opens again;
 ///              the BFU waiting screen asks for a new start on resume and on
-///              the protected-data event, and on nothing else.
+///              the protected-data event, and on nothing else. DR-3: with "Require PIN for calls" on, the
+///              app's own incoming screen is not drawn above the lock.
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-12-01
-/// @lastUpdated 2026-12-13 (the lock screen draws only its background until the passcode kind is read: the prompt is
+/// @lastUpdated 2026-12-14 (DR-3: the in-app incoming screen stays off the lock when the passcode is required).
+///              Earlier 2026-12-13 (the lock screen draws only its background until the passcode kind is read: the prompt is
 ///              looked for after that read, the first frame checks that the app underneath is covered). Earlier 2026-12-09 (a link tapped again opens again — app_links hands each system delivery on once
 ///              per engine; the re-created Activity's old link is dropped in MainActivity). Earlier 2026-12-01 (the CallService fake has an empty unboundEnds — SC-36)
 ///
@@ -43,6 +45,8 @@ import 'package:snowchat/core/security/app_lock.dart';
 import 'package:snowchat/core/security/passcode.dart';
 import 'package:snowchat/core/storage/daos/message_dao.dart';
 import 'package:snowchat/core/storage/database.dart';
+import 'package:snowchat/features/call/screens/call_screen_for.dart';
+import 'package:snowchat/features/call/screens/incoming_call_screen.dart';
 import 'package:snowchat/features/chat/providers/mark_read_helper.dart';
 import 'package:snowchat/features/onboarding/screens/pin_login_screen.dart';
 import 'package:snowchat/shared/services/message_banner_service.dart';
@@ -51,12 +55,17 @@ import 'package:snowchat/shared/widgets/message_banner.dart';
 import '../core/crypto/identity_test_support.dart';
 
 class _Storage extends InMemorySecureStorage {
+  _Storage({this.requirePin = false});
+
+  /// The stored "Require PIN for calls".
+  final bool requirePin;
+
   @override
   Future<String?> getPreferredLanguage() async => null;
   @override
   Future<bool> getCallAlwaysRelay() async => false;
   @override
-  Future<bool> getCallRequirePin() async => false;
+  Future<bool> getCallRequirePin() async => requirePin;
   @override
   Future<bool> getCallShowCallerName() async => true;
   @override
@@ -235,7 +244,40 @@ class _Harness {
   }
 }
 
+/// A call notifier that holds [initial] (the app's own incoming screen, V3).
+class _RingingInApp extends CallNotifier {
+  _RingingInApp(CallState initial) : super(callService: _NoCalls()) {
+    state = initial;
+  }
+}
+
 void main() {
+  testWidgets('DR-3: the passcode is required — the in-app incoming screen is not drawn over the lock',
+      (tester) async {
+    const ringing = CallState(
+      status: CallStatus.incoming,
+      callId: 'c1',
+      remoteSnowchatId: 'snow0123456789abcdef0123456789abcdef',
+      inAppIncoming: true,
+    );
+    // The screen the lock would otherwise draw above itself.
+    expect(appDrawnCallScreen(ringing.status, inAppIncoming: true), isA<IncomingCallScreen>());
+    final container = ProviderContainer(overrides: [
+      secureStorageProvider.overrideWithValue(_Storage(requirePin: true)),
+      passcodeStoreProvider.overrideWithValue(_Store()),
+      callProvider.overrideWith((ref) => _RingingInApp(ringing)),
+    ]);
+    addTearDown(container.dispose);
+    container.read(appLockProvider.notifier).decideAtStartup(hasPasscode: true);
+    await tester.pumpWidget(UncontrolledProviderScope(
+      container: container,
+      child: const MaterialApp(home: AppLockGate(child: Text('CHATS'))),
+    ));
+    await tester.pumpAndSettle();
+    expect(find.byType(IncomingCallScreen), findsNothing);
+    expect(find.text('Enter your passcode'), findsOneWidget);
+  });
+
   testWidgets('a start with a passcode is locked from the first frame',
       (tester) async {
     final container = ProviderContainer(overrides: [

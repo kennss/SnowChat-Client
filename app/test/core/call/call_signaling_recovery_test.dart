@@ -7,7 +7,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-12-01
-/// @lastUpdated 2026-12-10 (R-06 A1: a call signal that does not parse — its Double Ratchet message or, once
+/// @lastUpdated 2026-12-15 (the socket fake is connected: isReadyToSend, waitConnected, reconnectNow). Earlier 2026-12-10 (R-06 A1: a call signal that does not parse — its Double Ratchet message or, once
 ///              decrypted, its payload — is dropped with no recovery and nothing sent). Earlier 2026-12-10 (an
 ///              unattributed failure is not recorded — §15.5). Earlier 2026-12-09 (Sealed Sender v3: the call context; a recovery only for a failure attributable to its sender; a consumed envelope is not handled twice). Earlier 2026-12-01
 ///
@@ -95,6 +95,18 @@ class _Sessions extends Fake implements SignalSessionManager {
 }
 
 class _Socket extends Fake implements SocketManager {
+  /// Connected: a signal goes at once (no wait for a connection).
+  @override
+  bool get isReadyToSend => true;
+
+  @override
+  Future<bool> waitConnected({required Duration timeout, Future<void>? cancel}) async => true;
+
+  int reconnects = 0;
+
+  @override
+  void reconnectNow(String why) => reconnects++;
+
   @override
   Stream<Map<String, dynamic>> get onSealedCallSignaling => const Stream.empty();
 }

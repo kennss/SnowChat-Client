@@ -7,7 +7,9 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-12-11
-/// @lastUpdated 2026-12-11
+/// @lastUpdated 2026-12-14 (DR-7, security delta review 2026-12-13: addFriend — a friend request this user sends vouches for
+///              the account too; every place that adds or accepts a friend asks — the 1:1 chat bar, the chat menu, the
+///              add-from-group sheet, the add-friend screen — not only the friend list's Accept)
 ///
 /// @functions
 ///  - OrgConfirmAction: what the user is about to do
@@ -26,6 +28,9 @@ enum OrgConfirmAction {
 
   /// Accept its friend request.
   acceptFriend,
+
+  /// Send it a friend request (it is vouched for at once — DR-7).
+  addFriend,
 
   /// Invite it from a community join request.
   inviteRequester,
@@ -51,6 +56,11 @@ Future<bool> confirmOrgUnconfirmed({
         'This account is not confirmed as one of your organisation\'s. It may be someone outside it. Accepting '
             'makes it a friend, and group pickers will list it with the people you know. Accept anyway?',
         'Accept anyway',
+      ),
+    OrgConfirmAction.addFriend => (
+        'This account is not confirmed as one of your organisation\'s. It may be someone outside it. Adding it '
+            'makes it one of the people you know: group pickers will list it. Add anyway?',
+        'Add anyway',
       ),
     OrgConfirmAction.inviteRequester => (
         'This account is not confirmed as one of your organisation\'s. It may be someone outside it. Inviting it '

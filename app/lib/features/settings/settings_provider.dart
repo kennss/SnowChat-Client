@@ -3,7 +3,9 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-03-29
-/// @lastUpdated 2026-12-08 (a notification nobody chose a level for shows the name only — with or without an app passcode, W-18). Earlier 2026-12-01 (SC-44 §3.1: read receipts, typing indicators and link previews are persisted and read with
+/// @lastUpdated 2026-12-14 (DR-3: callRequirePinNow — the "Require PIN for calls" answer as known now, true while the
+///              stored value is not known; the app lock uses it to keep the in-app incoming screen off the lock).
+///              Earlier 2026-12-08 (a notification nobody chose a level for shows the name only — with or without an app passcode, W-18). Earlier 2026-12-01 (SC-44 §3.1: read receipts, typing indicators and link previews are persisted and read with
 ///              *ForUse() — off while unreadable; the "Push Notifications" switch is gone (D2: the OS setting)).
 ///              Earlier 2026-12-01 (callRequirePinForCall(): the stored "Require PIN for calls", waited for —
 ///              a call can cold-start the app before the startup load; unreadable = PIN required,
@@ -29,6 +31,7 @@
 ///  - setCallAlwaysRelay(): VoIP call IP anonymization — force TURN relay (persisted)
 ///  - setCallRequirePin(): require PIN on call accept — default false (Signal UX)
 ///  - callRequirePinForCall(): the stored value for a call — true while it cannot be read
+///  - callRequirePinNow: that value as known now, without waiting (DR-3)
 ///  - setAutoLockSeconds(): auto-lock delay after the app goes to the background (default 60 s)
 ///  - setBiometricLock(): biometric unlock (now persisted)
 ///  - setCallShowCallerName(): caller name on system call screens (persisted, default on)
@@ -271,6 +274,12 @@ class SettingsNotifier extends StateNotifier<SettingsState> {
     if (!_callRequirePinKnown) await _loadCallRequirePin();
     return !_callRequirePinKnown || state.callRequirePin;
   }
+
+  /// DR-3: [callRequirePinForCall] as known now, without waiting — true while
+  /// the stored value is not known yet (SC-37). For a widget that decides
+  /// what shows over the app lock (watch [SettingsState.callRequirePin] to
+  /// rebuild when it is loaded).
+  bool get callRequirePinNow => !_callRequirePinKnown || state.callRequirePin;
 
   /// Load persisted callRequirePin. Absent = off. A read error leaves the
   /// value unknown (see [callRequirePinForCall]).

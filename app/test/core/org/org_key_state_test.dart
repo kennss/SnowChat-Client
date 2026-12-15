@@ -7,10 +7,13 @@
 ///              build cannot apply and across a gap, and a statement shown late gives the same keys (F-14); a replayed,
 ///              forged or foreign statement, or a rotate between keys nobody pinned, is not kept; the refresh reads the
 ///              whole chain, keeps what it accepted and a revocation stays when the server later shows nothing.
+///              DR-5: one stolen key and the server cannot fill seqs with rotates that change nothing here and so
+///              refuse a later revoke; a revoke is kept beside a rotate at its seq and folds first.
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-12-09
-/// @lastUpdated 2026-12-11 (R-02: pins with ORG_ID and a revoked list; the fold; no statement blocks another)
+/// @lastUpdated 2026-12-14 (DR-5: only rotates that can take effect are kept; a revoke is never refused for its seq).
+///              Earlier 2026-12-11 (R-02: pins with ORG_ID and a revoked list; the fold; no statement blocks another)
 library;
 
 import 'dart:convert';
@@ -154,6 +157,73 @@ void main() {
     final store = OrgKeyStateStore(InMemorySecureStorage());
     await refreshOrgKeyState(pins: pins, store: store, fetch: (after) async => after == 0 ? [base64Encode(junk)] : const []);
     expect(await store.statements(pins), isEmpty);
+  });
+
+  group('DR-5', () {
+    Uint8List rot(ed.SigningKey from, ed.SigningKey to, int seq) {
+      final m = orgRotateMessage(orgId, seq, Uint8List.fromList(from.verifyKey.asTypedList),
+          Uint8List.fromList(to.verifyKey.asTypedList), 1797100000000);
+      return Uint8List.fromList([...m, ...from.sign(m).signature.asTypedList, ...to.sign(m).signature.asTypedList]);
+    }
+
+    test('a stolen key and the server fill seqs with rotates to unpinned keys: the honest revoke still applies', () async {
+      final x = ed.SigningKey.generate();
+      final y = ed.SigningKey.generate();
+      // org1 → X (seq 1, signed with the stolen org1), X → Y at seq 2 — the seq of the honest revoke.
+      final served = [base64Encode(rot(signer('org1'), x, 1)), base64Encode(rot(x, y, 2)), base64Encode(revokeBytes)];
+      final store = OrgKeyStateStore(InMemorySecureStorage());
+      final result = await refreshOrgKeyState(
+          pins: pins, store: store, fetch: (after) async => after == 0 ? served : const []);
+      expect(result.state.revoked, contains(hexOf('org1')));
+      expect(result.state.active, [hexOf('org2')]);
+      final kept = await store.statements(pins);
+      expect(kept.whereType<OrgRotateStatement>(), isEmpty, reason: 'neither rotate can take effect here');
+      expect(kept.whereType<OrgRevokeStatement>().length, 1);
+    });
+
+    test('a revoke at the seq of a kept rotate is kept beside it and folds first', () async {
+      // A recovery-signed revoke of org1 at seq 1 — the seq the vector rotate holds.
+      final m = orgRevokeMessage(orgId, 1, pub('org1'), pub('org2'), 1797000000000, 1797100000000);
+      final revokeAt1 = Uint8List.fromList([...m, ...sign('recovery', m)]);
+      final store = OrgKeyStateStore(InMemorySecureStorage());
+      final result = await refreshOrgKeyState(
+          pins: pins,
+          store: store,
+          fetch: (after) async => after == 0 ? [base64Encode(rotateBytes), base64Encode(revokeAt1)] : const []);
+      expect(result.state.revoked, [hexOf('org1')]);
+      expect(result.state.active, [hexOf('org2')]);
+      expect((await store.statements(pins)).length, 2, reason: 'both kept, told apart by their bytes');
+      expect(acceptOrgKeyStatement(pins, [rotate], parseOrgKeyStatement(revokeAt1)!), isNull);
+      expect(acceptOrgKeyStatement(pins, [parseOrgKeyStatement(revokeAt1)!], rotate), OrgKeyStatementProblem.seq,
+          reason: 'a rotate still needs a seq not held');
+    });
+
+    test('a stored rotate that cannot take effect under this build is dropped when read', () async {
+      final storage = InMemorySecureStorage();
+      final x = ed.SigningKey.generate();
+      await OrgKeyStateStore(storage).keep(pins, [parseOrgKeyStatement(rot(signer('org1'), x, 3))!, rotate]);
+      final read = await OrgKeyStateStore(storage).statements(pins);
+      expect(read.map((s) => s.seq), [1]);
+    });
+  });
+
+  test('DR-10: the revoked keys of a build before R-02 stay revoked after the upgrade', () async {
+    final storage = InMemorySecureStorage();
+    // What 1022 stored: org1 revoked by a statement it had applied.
+    await storage.write('org_key_state',
+        jsonEncode({'seq': 2, 'active': [hexOf('org2')], 'revoked': [hexOf('org1')], 'orgId': v['orgIdHex']}));
+    final store = OrgKeyStateStore(storage);
+    // The server shows nothing (a T4 server hides the revoke): org1 stays out.
+    final result = await refreshOrgKeyState(pins: pins, store: store, fetch: (after) async => const []);
+    expect(result.state.active, isEmpty, reason: 'org1 revoked, org2 never put in force here');
+    expect(result.state.revoked, contains(hexOf('org1')));
+    expect(await storage.read('org_key_state'), isNull, reason: 'the old entry goes once carried');
+    expect((await store.load(pins)).revoked, contains(hexOf('org1')), reason: 'kept for good');
+    // Another organisation's old entry carries nothing.
+    final other = InMemorySecureStorage();
+    await other.write('org_key_state',
+        jsonEncode({'seq': 1, 'active': const [], 'revoked': [hexOf('org1')], 'orgId': '00' * 32}));
+    expect((await OrgKeyStateStore(other).load(pins)).revoked, isEmpty);
   });
 
   test('the state of another organisation, or of the old format, is not read', () async {

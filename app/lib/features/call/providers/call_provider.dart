@@ -5,7 +5,19 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-04-17
-/// @lastUpdated 2026-12-13 (I-1, design 2026-12-13-i1-ringing-caller-name: a ringing system call window's invite is fetched
+/// @lastUpdated 2026-12-15 (a call window coming up connects the socket at once (SocketManager.connectNow) — a push
+///              that woke the app found its socket dead and a reconnect 5 s away; a declined window's call_end is not
+///              awaited, the window closes at once). Earlier 2026-12-14 (DR-1, security delta review 2026-12-13: an accept that waits for the passcode (SC-37) is
+///              bound to its window and no longer outlives it — one at a time (a newer one replaces it), cancelled when the
+///              app closes that window, when the window is declined or ends, and after CallService.incomingRingTimeout; when
+///              the lock opens it answers only if the plugin still lists that window as accepted (no Android id fallback),
+///              and a bound call's accept also checks the caller it was given for. DR-8: an ENDED window
+///              (CallKitAction.ended) is not the user's decline of a ringing call — only a window the user accepted
+///              here and then ended answers its caller; a ringing window the background isolate's cancel push ended
+///              sends nothing, and the caller's end adds the missed-call row. DR-3: acceptInAppCall — the app's own
+///              incoming screen answers only past the passcode when "Require PIN for calls" asks for it. Before, the wait never expired and
+///              answered whatever call next rang under the same id at the next unlock — microphone open, no tap).
+///              Earlier 2026-12-13 (I-1, design 2026-12-13-i1-ringing-caller-name: a ringing system call window's invite is fetched
 ///              and read before the answer — once this isolate's sealed sender is ready and the socket is up (window shown,
 ///              socket connected, notifier built, app resumed) — so the window is named while it rings; the fetch is one per
 ///              window (_take), shared by that prefetch, the accept and the decline; SC-37 "Require PIN for calls" is
@@ -142,6 +154,7 @@
 /// @functions
 ///  - CallNotifier.startCall(): start outgoing call
 ///  - CallNotifier.acceptCall() / declineCall(): accept/decline incoming call
+///  - CallNotifier.acceptInAppCall(): DR-3 — Accept on the app's own incoming screen, only past the passcode when it is required
 ///  - CallNotifier.endCall(): end call
 ///  - CallNotifier.toggleMute() / toggleSpeaker()
 ///  - CallNotifier._onCallKitEvent(): Phase E-1 system UI action routing
@@ -153,6 +166,8 @@
 ///  - CallNotifier._take(windowId) / _runTake(windowId): the one fetch + read of a window's pending invite (I-1)
 ///  - CallNotifier._maybePrefetch(windowId) / _prefetchRingingWindows(): fetch a ringing window's invite before the answer (I-1)
 ///  - CallNotifier._acceptWhenUnlocked(windowId, accept): SC-37 — accept now, or once the app lock opens
+///  - CallNotifier._runDeferredAccept / _windowStillAccepted / _cancelDeferredAccept: DR-1 — the one accept waiting
+///    for the passcode, bound to its window, cancelled with it, answered only while the plugin still holds it accepted
 ///  - CallAcceptGate / AppLockCallAcceptGate: whether an accept waits for the passcode, and the wait
 ///  - CallNotifier._labelSystemCallWindow(windowId): the system call UI line — name (setting on), safety number in front (iOS)
 ///  - CallNotifier.systemCallLabel(name, sas): that line, "4781 · Alice" / "SnowChat Call · 4781"
@@ -418,8 +433,10 @@ abstract class CallAcceptGate {
   /// state still says open).
   Future<bool> mustWaitForUnlock();
 
-  /// Run [onOpen] once, the next time the app lock opens.
-  void whenUnlocked(void Function() onOpen);
+  /// Run [onOpen] once, the next time the app lock opens. Returns a function
+  /// that cancels the wait (DR-1: a wait never outlives the window it was
+  /// for); calling it after [onOpen] ran, or twice, does nothing.
+  void Function() whenUnlocked(void Function() onOpen);
 }
 
 /// The app's gate: the stored setting (awaited; unreadable = on) and the app
@@ -440,18 +457,34 @@ class AppLockCallAcceptGate implements CallAcceptGate {
   }
 
   @override
-  void whenUnlocked(void Function() onOpen) {
+  void Function() whenUnlocked(void Function() onOpen) {
+    var done = false;
     late final ProviderSubscription<bool> waiting;
     waiting = _ref.listen<bool>(
       appLockProvider.select((s) => s.locked),
       (prev, next) {
-        if (prev == true && !next) {
-          waiting.close();
-          onOpen();
-        }
+        if (done || prev != true || next) return;
+        done = true;
+        waiting.close();
+        onOpen();
       },
     );
+    return () {
+      if (done) return;
+      done = true;
+      waiting.close();
+    };
   }
+}
+
+/// DR-1: an accept waiting for the passcode — the window it was given for
+/// (lower case), how to cancel the wait, and its expiry.
+class _DeferredAccept {
+  _DeferredAccept(this.windowKey);
+
+  final String windowKey;
+  void Function()? cancelWait;
+  Timer? expiry;
 }
 
 /// What the one fetch + read of a system window's pending invite came to (I-1).
@@ -789,10 +822,76 @@ class CallNotifier extends StateNotifier<CallState> with WidgetsBindingObserver 
       return;
     }
     debugPrint('[CallNotifier] accept waits for the passcode');
-    gate.whenUnlocked(() {
-      if (!mounted || _isAppClosed(windowId)) return;
-      accept();
+    // DR-1: one accept waits at a time — a newer accept (another window, or
+    // the same one again) replaces it. The wait is bound to its window: it is
+    // cancelled when the app closes that window, when the window is declined
+    // or ends, and after the longest a call can ring here.
+    _cancelDeferredAccept();
+    final deferred = _DeferredAccept(windowId.toLowerCase());
+    _deferredAccept = deferred;
+    deferred.expiry = Timer(deferredAcceptLimit, () {
+      if (!identical(_deferredAccept, deferred)) return;
+      debugPrint('[CallNotifier] accept that waited for the passcode expired');
+      _cancelDeferredAccept();
     });
+    deferred.cancelWait = gate.whenUnlocked(() {
+      if (!identical(_deferredAccept, deferred)) return;
+      _deferredAccept = null;
+      deferred.expiry?.cancel();
+      unawaited(_runDeferredAccept(deferred.windowKey, accept));
+    });
+  }
+
+  /// DR-1: the longest an accept waits for the passcode — the longest a call
+  /// rings here (CallService's own ring backstop, past the system ringer).
+  static const Duration deferredAcceptLimit = CallService.incomingRingTimeout;
+
+  /// DR-1: the lock opened for the accept of [windowKey]. It answers only when
+  /// the plugin still lists that window as accepted by the user — a window
+  /// that ended, was declined or was replaced by a new ring under the same id
+  /// (not accepted) answers nothing. No Android id fallback here
+  /// ([_windowCallId] answers for a window that is gone).
+  Future<void> _runDeferredAccept(String windowKey, void Function() accept) async {
+    if (!mounted || _isAppClosed(windowKey)) return;
+    final held = await _windowStillAccepted(windowKey);
+    if (!mounted || _isAppClosed(windowKey)) return;
+    if (!held) {
+      debugPrint('[CallNotifier] accept that waited for the passcode: its window is gone — not answered');
+      _syncCallOverKeyguard(force: true);
+      return;
+    }
+    accept();
+  }
+
+  /// Whether the plugin lists the system call window [windowKey] now, accepted
+  /// by the user. Unreadable or no plugin: false.
+  Future<bool> _windowStillAccepted(String windowKey) async {
+    final ckm = _callKitManager;
+    if (ckm == null) return false;
+    try {
+      for (final w in await ckm.systemCallWindows()) {
+        if (w.windowId.toLowerCase() == windowKey) return w.accepted;
+      }
+    } catch (e) {
+      debugPrint('[CallNotifier] system call windows unreadable (${e.runtimeType})');
+    }
+    return false;
+  }
+
+  /// DR-1: drop the accept waiting for the passcode, if any.
+  void _cancelDeferredAccept() {
+    final d = _deferredAccept;
+    if (d == null) return;
+    _deferredAccept = null;
+    d.expiry?.cancel();
+    d.cancelWait?.call();
+  }
+
+  /// DR-1: drop the accept waiting for the passcode when it is for [windowId].
+  void _cancelDeferredAcceptOf(String windowId) {
+    if (_deferredAccept?.windowKey == windowId.toLowerCase()) {
+      _cancelDeferredAccept();
+    }
   }
 
   Future<void> _doVoipResume(Ref ref, String nonce) async {
@@ -823,6 +922,13 @@ class CallNotifier extends StateNotifier<CallState> with WidgetsBindingObserver 
   /// SC-37 for every accept of a system call window (null: none — tests, the
   /// idle placeholder notifier).
   final CallAcceptGate? _acceptGate;
+
+  /// DR-1: the one accept waiting for the passcode (null: none).
+  _DeferredAccept? _deferredAccept;
+
+  /// DR-8: system call windows the user accepted here (lower case), until
+  /// they end — an ENDED event for one is the user's end, not a cancel.
+  final Set<String> _acceptedWindows = <String>{};
 
   /// I-1: whether the socket is connected now (null: never — no prefetch).
   final bool Function()? _socketConnected;
@@ -1040,6 +1146,8 @@ class CallNotifier extends StateNotifier<CallState> with WidgetsBindingObserver 
   /// Mark [windowId] as closed by the app (see [_appClosedWindowIds]).
   void _markAppClosed(String windowId) {
     final key = windowId.toLowerCase();
+    _cancelDeferredAcceptOf(key);
+    _acceptedWindows.remove(key);
     _appClosedWindowIds.add(key);
     _appClosedExpiry.remove(key)?.cancel();
     _appClosedExpiry[key] = Timer(_appClosedTtl, () {
@@ -1117,6 +1225,14 @@ class CallNotifier extends StateNotifier<CallState> with WidgetsBindingObserver 
     final ckm = _callKitManager;
     final cid = state.callId;
     if (ckm == null) return;
+    // 2026-12-15: a call window is up — connect now. A push that woke the
+    // app found its socket dead and scheduled the reconnect; the seconds
+    // until the user answers go to the connection instead.
+    try {
+      _ref?.read(socketManagerProvider).connectNow('call window');
+    } catch (_) {
+      // No socket manager in this container (tests): nothing to connect.
+    }
     if (cid == null) {
       // I-1: nothing rings here yet — fetch this window's invite now, so the
       // window is named while it rings.
@@ -1216,10 +1332,13 @@ class CallNotifier extends StateNotifier<CallState> with WidgetsBindingObserver 
         state.status == CallStatus.incoming) {
       _aliasMap.register(windowId, ringing);
       unawaited(_labelSystemCallWindow(windowId));
+      final ringingPeer = state.remoteSnowchatId;
       unawaited(_acceptWhenUnlocked(windowId, () {
+        // DR-1: the call this accept was given for — its id and its caller.
         if (!mounted ||
             state.status != CallStatus.incoming ||
-            state.callId != ringing) {
+            state.callId != ringing ||
+            state.remoteSnowchatId != ringingPeer) {
           return;
         }
         unawaited(acceptCall(localAlwaysRelay: state.alwaysRelay));
@@ -1330,6 +1449,30 @@ class CallNotifier extends StateNotifier<CallState> with WidgetsBindingObserver 
       }
       rethrow;
     }
+  }
+
+  /// DR-3: Accept on the app's own incoming screen (V3). With "Require PIN for
+  /// calls" on and the app lock up nothing is answered — the screen is not
+  /// drawn over the lock then (app_lock_gate.dart), and a tap that raced the
+  /// lock is dropped: the user answers on the same screen after the passcode.
+  /// No wait is kept (DR-1: a wait outlives what it was for).
+  Future<void> acceptInAppCall({required bool localAlwaysRelay}) async {
+    final gate = _acceptGate;
+    if (gate != null) {
+      bool wait;
+      try {
+        wait = await gate.mustWaitForUnlock();
+      } catch (e) {
+        debugPrint('[CallNotifier] accept gate unreadable (${e.runtimeType}) — waits for the passcode');
+        wait = true;
+      }
+      if (!mounted) return;
+      if (wait) {
+        debugPrint('[CallNotifier] in-app accept dropped: the passcode comes first');
+        return;
+      }
+    }
+    await acceptCall(localAlwaysRelay: localAlwaysRelay);
   }
 
   Future<void> declineCall({String reason = 'declined'}) async {
@@ -1583,6 +1726,21 @@ class CallNotifier extends StateNotifier<CallState> with WidgetsBindingObserver 
       debugPrint('[CallNotifier] event of an app-closed window ignored');
       return;
     }
+    // DR-8: whether the user answered this window here (an accept event came
+    // for it — its accept may still wait for the passcode). An ENDED window
+    // the user answered is the user's end; one that only rang was ended by
+    // something else (the background isolate's cancel push) — never a decline.
+    final windowKey = event.callId.toLowerCase();
+    if (event.action == CallKitAction.accept) _acceptedWindows.add(windowKey);
+    final answeredHere = _acceptedWindows.contains(windowKey);
+    // DR-1: a window declined or ended (by the user or the system ringer)
+    // takes its waiting accept with it.
+    if (event.action == CallKitAction.decline ||
+        event.action == CallKitAction.timeout ||
+        event.action == CallKitAction.ended) {
+      _cancelDeferredAcceptOf(event.callId);
+      _acceptedWindows.remove(windowKey);
+    }
     debugPrint('[CallNotifier] CallKit ${event.action} (state ${state.status})');
 
     // Phase I (§25): FCM pending path — state is idle and callId matches
@@ -1639,6 +1797,17 @@ class CallNotifier extends StateNotifier<CallState> with WidgetsBindingObserver 
                 : 'declined',
           ));
           return;
+        case CallKitAction.ended:
+          // DR-8: the window is gone without the user's decline. An accept
+          // stashed for it does not resume; only a window the user answered
+          // and then ended tells its caller (as a decline did before).
+          if (CallNotifier._pendingVoipNonce == event.callId) {
+            CallNotifier._pendingVoipNonce = null;
+          }
+          if (answeredHere && _canTake && signaling != null) {
+            unawaited(declinePendingVoipCall(nonce: event.callId, reason: 'declined'));
+          }
+          return;
         case CallKitAction.callback:
           return; // app foreground only, no extra action
       }
@@ -1682,10 +1851,13 @@ class CallNotifier extends StateNotifier<CallState> with WidgetsBindingObserver 
           // (ring-time prefetch, or the socket) — the accept still waits for
           // the passcode when the setting asks for it.
           final ringing = state.callId;
+          final ringingPeer = state.remoteSnowchatId;
           unawaited(_acceptWhenUnlocked(event.callId, () {
+            // DR-1: the call this accept was given for — its id and its caller.
             if (!mounted ||
                 state.status != CallStatus.incoming ||
-                state.callId != ringing) {
+                state.callId != ringing ||
+                state.remoteSnowchatId != ringingPeer) {
               return;
             }
             unawaited(acceptCall(localAlwaysRelay: state.alwaysRelay));
@@ -1695,6 +1867,18 @@ class CallNotifier extends StateNotifier<CallState> with WidgetsBindingObserver 
       case CallKitAction.decline:
         if (state.status == CallStatus.incoming) {
           unawaited(declineCall());
+        } else if (state.status != CallStatus.idle) {
+          unawaited(endCall());
+        }
+        break;
+      case CallKitAction.ended:
+        if (state.status == CallStatus.incoming) {
+          // DR-8: a ringing window ended by something else (the background
+          // isolate's cancel push) is not a decline — the caller's own end
+          // comes over the socket and adds the missed-call row. A window the
+          // user answered (its accept may wait for the passcode) and then
+          // ended is the user's end.
+          if (answeredHere) unawaited(declineCall());
         } else if (state.status != CallStatus.idle) {
           unawaited(endCall());
         }
@@ -2067,15 +2251,17 @@ class CallNotifier extends StateNotifier<CallState> with WidgetsBindingObserver 
       final answer = reason != 'timeout' ||
           await signaling.sessionManager.signal.isVouched(caller);
       if (answer) {
-        try {
-          await signaling.sendSealedSignaling(
-            recipientSnowchatId: caller,
-            eventType: 'call_end',
-            innerPayload: {'callId': callId, 'reason': reason},
-          );
-        } catch (e) {
+        // Not awaited (2026-12-15): with no connection the call_end waits for
+        // one, and the window closes now.
+        unawaited(signaling
+            .sendSealedSignaling(
+              recipientSnowchatId: caller,
+              eventType: 'call_end',
+              innerPayload: {'callId': callId, 'reason': reason},
+            )
+            .then<void>((_) {}, onError: (Object e) {
           debugPrint('[CallNotifier] declined window: call_end failed (${e.runtimeType})');
-        }
+        }));
       }
       _closeSystemWindow(nonce);
     } catch (e) {
@@ -2229,6 +2415,8 @@ class CallNotifier extends StateNotifier<CallState> with WidgetsBindingObserver 
     }
     _appClosedExpiry.clear();
     _inAppIncomingTimer?.cancel();
+    _cancelDeferredAccept();
+    _acceptedWindows.clear();
     _socketSub?.cancel();
     for (final t in _windowTakeExpiry.values) {
       t.cancel();

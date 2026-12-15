@@ -8,7 +8,8 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-04-28
-/// @lastUpdated 2026-12-08 (moved from features/channels — communities left the server; friends live in contacts). Earlier 2026-12-08 (text fields ask the keyboard not to learn what is typed — enableIMEPersonalizedLearning: false, W-16). Earlier 2026-11-22 (the name collision warning names both accounts' short snowIds; the found
+/// @lastUpdated 2026-12-14 (DR-7: the request asks first for an account the organisation has not confirmed —
+///              confirmOrgUnconfirmed). Earlier 2026-12-08 (moved from features/channels — communities left the server; friends live in contacts). Earlier 2026-12-08 (text fields ask the keyboard not to learn what is typed — enableIMEPersonalizedLearning: false, W-16). Earlier 2026-11-22 (the name collision warning names both accounts' short snowIds; the found
 ///              account shows where it stands in the list (already a friend / asked already / asked
 ///              you — the button accepts); a blocked account asks to unblock first; a failed or
 ///              rate-limited lookup (nickname or id) is told apart from "not found"; the result
@@ -48,6 +49,7 @@ import '../../../core/crypto/key_derivation.dart';
 import '../../../shared/constants/colors.dart';
 import '../../../shared/constants/sizes.dart';
 import '../../../shared/widgets/snow_avatar.dart';
+import '../../org/org_confirm.dart';
 import '../blocked_peer_prompt.dart';
 import '../contact_provider.dart';
 
@@ -293,6 +295,18 @@ class _AddFriendScreenState extends ConsumerState<AddFriendScreen> {
     if (!mounted) return;
     // Adding an account that asked already accepts its request.
     final accepting = _listStateOf(account.snowId) == ContactLabel.requestReceived;
+    // DR-7: the request vouches for the account.
+    final go = await confirmOrgUnconfirmed(
+      context: context,
+      proofs: ref.read(orgProofServiceProvider),
+      snowId: account.snowId,
+      action: accepting ? OrgConfirmAction.acceptFriend : OrgConfirmAction.addFriend,
+    );
+    if (!mounted) return;
+    if (!go) {
+      setState(() => _isSending = false);
+      return;
+    }
     setState(() => _isSending = true);
     try {
       await ref.read(contactProvider.notifier).requestFound(account);

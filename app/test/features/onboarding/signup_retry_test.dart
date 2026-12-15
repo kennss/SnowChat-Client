@@ -4,11 +4,12 @@
 ///              the error is one to try again; "Try again" with the same identity goes
 ///              on as a login and still writes the new account's contact backup (no
 ///              false "No backup found"); an existing account is not treated as new;
-///              an upload that did not run is a failure; a taken nickname says so.
+///              an upload that did not run is a failure; a taken nickname says so. DR-4: an identity an
+///              unfinished restore left (RestorePending) is removed, never reused — a new one is made.
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-12-11
-/// @lastUpdated 2026-12-11
+/// @lastUpdated 2026-12-14 (DR-4: a restore's unfinished identity is not reused)
 ///
 /// @functions
 ///  - _Identity / _Auth / _Tokens / _Session / _Backup: the sign-up's collaborators
@@ -27,6 +28,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:snowchat/app/providers.dart';
 import 'package:snowchat/core/contacts/contact_backup.dart';
 import 'package:snowchat/core/crypto/identity_manager.dart';
+import 'package:snowchat/core/crypto/restore_pending.dart';
 import 'package:snowchat/core/crypto/signal_session_manager.dart';
 import 'package:snowchat/core/network/auth_service.dart';
 import 'package:snowchat/core/network/token_manager.dart';
@@ -40,12 +42,22 @@ const _words = ['w1', 'w2', 'w3', 'w4', 'w5', 'w6', 'w7', 'w8', 'w9', 'w10', 'w1
 class _Identity extends Fake implements IdentityManager {
   _Identity({this.has = false});
   bool has;
+  int creates = 0;
+  int deletes = 0;
   @override
   Future<bool> hasIdentity() async => has;
   @override
   Future<List<String>> createIdentity() async {
+    if (has) throw const IdentityExistsException();
+    creates++;
     has = true;
     return _words;
+  }
+
+  @override
+  Future<void> deleteIdentity() async {
+    deletes++;
+    has = false;
   }
 
   @override
@@ -177,6 +189,16 @@ void main() {
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(paths, null);
     docs.deleteSync(recursive: true);
+  });
+
+  test('DR-4: an identity an unfinished restore left is removed and a new one made', () async {
+    final rig = _Rig(hasIdentity: true);
+    await RestorePending.mark(rig.storage);
+    _signUp(rig);
+    expect(rig.identity.deletes, 1);
+    expect(rig.identity.creates, 1, reason: 'a new identity, not the restored one');
+    expect(await RestorePending.isMarked(rig.storage), isFalse);
+    expect(rig.state.step, OnboardingStep.backupPhrase);
   });
 
   test('160 s of key making is not a failure', () {

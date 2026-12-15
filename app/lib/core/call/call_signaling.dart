@@ -5,7 +5,13 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-04-17
-/// @lastUpdated 2026-12-11 (QA-13: a signal names the callee identity key it was sealed to; when the server answers
+/// @lastUpdated 2026-12-15 (a call signal waits for the connection before it is sealed — the ratchet does not move
+///              for a signal that never leaves; signals to one recipient go one at a time in order; a send whose
+///              call is gone (cancel) stops and answers SendResult.gone(); call_answer / rtc_offer / rtc_answer sent
+///              with no ack (ACK_TIMEOUT — the socket is dropped and made again first) or dropped after sealing go
+///              once more as the same envelope. A PushKit wake found the socket dead and a call answered within the
+///              5 s reconnect delay lost its call_answer and rtc_answer — design
+///              Documentation/TO-DO/2026-12-15-call-signal-offline-send-design.md §5). Earlier 2026-12-11 (QA-13: a signal names the callee identity key it was sealed to; when the server answers
 ///              RECIPIENT_KEY_CHANGED — the callee restored its account on a new device and could never open it —
 ///              the callee's identity is looked up again (ensureFreshSession) and the signal sent once more, sealed
 ///              to the new key. The refused one was not relayed, so an invite does not ring twice). Earlier same day (R-03, F-27: parseEnvelope — the decline and ring-timeout path — applies the organisation's
@@ -31,7 +37,9 @@
 ///              only a session with that identity opens the signal). Earlier 2026-11-23 (no account, conversation or community id in a log line — logRef). Earlier 2026-11-22 (no account or conversation id in a log line — logRef). Earlier 2026-11-21 (X1: the call signals of an account this user blocked are decrypted and go no further — not dispatched, not parsed for accept / decline, no recovery sent back; isBlocked). Earlier 2026-11-21 (no IdentityKeyChangedException (the legacy identity policy is gone)). Earlier 2026-11-10 (B-2 Identity Binding v1: decrypt() receives the sealed-certificate deviceId for binding.deviceId matching and caches it only after a verified decrypt; a hard identity rejection (IdentityBindingInvalidException) or a pending re-verification (IdentityKeyChangedException) skips the archive-reset + retry_receipt recovery — re-handshaking cannot fix an identity failure and would loop). Earlier 2026-08-03 (F3: dispatch now derives the DR messageType from the unsealed ciphertext via resolveSealedMessageType() instead of the cleartext data['messageType'] (which Sealed Sender never carries → always 1 → a prekey first-contact invite was misrouted as normal → _receiveSession never ran → first call to a brand-new contact rang forever). Also enforces Sealed Sender Step 9 identity cross-check on prekey invites). Earlier 2026-05-06 (Fix D + Fix E enabler — emit signalType='end' for call_end so server can selectively enqueue durable MessageQueue rows + fire sendVoipCancel FCM. Also emits envelope callId metadata for call_end (was invite-only) so server can thread the same Telecom Connection id into the cancel-wake FCM. Same plaintext class as recipientSnowchatId per §2.6.2). Earlier 2026-05-05 (Fix B: hoist envelopeBase64 + senderId out of try so catch never re-unseals — sealed envelope is one-shot and the previous catch died with "Sealed message rejected" before either archive_reset or retry_receipt could fire)
 ///
 /// @functions
-///  - CallSignaling.sendSealedSignaling(): wrap signaling event in Sealed envelope and send
+///  - CallSignaling.sendSealedSignaling(): wrap signaling event in Sealed envelope and send (waits for the
+///    connection, one line per recipient, same-envelope resend)
+///  - CallSignaling._seal() / _transmit(): the envelope, then the socket and its ack
 ///  - CallSignaling.onSignalingEvent: stream of unsealed inner events
 ///  - CallSignaling._dispatch(): decrypt incoming envelope + dispatch by type
 ///  - CallSignaling.injectEnvelope(): Phase I FCM Voice Push path — feed pending
@@ -194,6 +202,8 @@ class CallSignaling {
   /// Send a signaling event wrapped in a Sealed Sender envelope.
   ///
   /// Sender-side flow (§24.2.2):
+  /// 0. Wait for a connection (2026-12-15) — before the ratchet moves, so a
+  ///    wait that runs out leaves nothing sealed behind
   /// 1. ensureSession(recipientSnowchatId) — guarantee X3DH session
   /// 2. Serialize inner payload JSON `{type, data, timestamp}`
   /// 3. Double Ratchet encrypt → drCiphertext
@@ -201,40 +211,149 @@ class CallSignaling {
   /// 5. Look up recipient IK, then Sealed Sender seal
   /// 6. Send `sealed_call_signaling` over the socket (recipient ID + envelope base64 only)
   ///
-  /// Throws on failure. Caller handles via CallNotifier state transitions.
+  /// Signals to one recipient go one at a time, in the order asked
+  /// ([_sendChains]): a call_answer and the rtc_answer after it keep their
+  /// order through a wait, and two sends never set up the same session at once.
+  ///
+  /// [cancel]: completes when the call this signal belongs to is gone — the
+  ///   send stops where it is and answers [SendResult.gone] (nothing sent, or
+  ///   a sealed envelope not sent: the receiver's ratchet keeps the skipped key).
+  /// [waitUntil]: the wait for a connection ends here (the call's signal
+  ///   window), and in any case after [connectWait].
+  ///
+  /// A signal sent with no answer (ACK_TIMEOUT), or whose socket dropped
+  /// after it was sealed (NOT_CONNECTED), is sent once more — the same
+  /// envelope, after a new connection — for the signals in [resendableSignals].
+  /// The receiver drops a copy (the envelope string, its consumed ephemeral
+  /// key, the ratchet's duplicate check). An ACK_TIMEOUT first drops the
+  /// socket: it looked connected, but nothing came back.
+  ///
+  /// Throws when the signal cannot be sealed (no session, no key).
   Future<SendResult> sendSealedSignaling({
     required String recipientSnowchatId,
     required String eventType,
     required Map<String, dynamic> innerPayload,
-  }) async {
-    final first = await _sendSealedSignalingOnce(
-      recipientSnowchatId: recipientSnowchatId,
-      eventType: eventType,
-      innerPayload: innerPayload,
-    );
-    if (first.errorCode != recipientKeyChangedCode) return first;
-    // QA-13: the callee has other keys now. Look them up (the session with
-    // the old identity is put aside) and send once more — encrypted again,
-    // sealed to the new key. A failed lookup leaves the refusal as it was.
-    debugPrint('[CallSignaling] $eventType: callee has new keys — looking them up');
-    try {
-      await _sessionManager.ensureFreshSession(recipientSnowchatId);
-    } catch (e) {
-      debugPrint('[CallSignaling] key lookup failed (${e.runtimeType})');
-      return first;
-    }
-    return _sendSealedSignalingOnce(
-      recipientSnowchatId: recipientSnowchatId,
-      eventType: eventType,
-      innerPayload: innerPayload,
-    );
+    Future<void>? cancel,
+    Future<void>? waitUntil,
+    Duration connectWait = defaultConnectWait,
+  }) {
+    final budget = _SendBudget(connectWait: connectWait, cancel: cancel, waitUntil: waitUntil);
+    final previous = _sendChains[recipientSnowchatId] ?? Future<void>.value();
+    final result = previous.then((_) => _sendInTurn(
+          recipientSnowchatId: recipientSnowchatId,
+          eventType: eventType,
+          innerPayload: innerPayload,
+          budget: budget,
+        ));
+    final tail = result.then<void>((_) {}, onError: (Object _) {});
+    _sendChains[recipientSnowchatId] = tail;
+    unawaited(tail.whenComplete(() {
+      if (identical(_sendChains[recipientSnowchatId], tail)) {
+        _sendChains.remove(recipientSnowchatId);
+      }
+    }));
+    return result;
   }
+
+  /// How long a signal waits for a connection when its sender names no
+  /// shorter window.
+  static const Duration defaultConnectWait = Duration(seconds: 10);
+
+  /// The signals sent once more after ACK_TIMEOUT or a drop after sealing.
+  /// Not call_invite: the server makes a new nonce and push for each, so the
+  /// callee's window would come up twice. Not call_end: the server matches an
+  /// end to the caller's pending invite for the Android cancel push, and a
+  /// late copy must not reach a newer call. Not retry_receipt (no recursion).
+  static const Set<String> resendableSignals = {'call_answer', 'rtc_offer', 'rtc_answer'};
+
+  /// The per-recipient send lines (see [sendSealedSignaling]).
+  final Map<String, Future<void>> _sendChains = {};
 
   /// The server's refusal of a signal sealed to a key the callee no longer
   /// has (QA-13).
   static const String recipientKeyChangedCode = 'RECIPIENT_KEY_CHANGED';
 
-  Future<SendResult> _sendSealedSignalingOnce({
+  /// No connection (before the signal was sealed: nothing went; after: the
+  /// socket dropped before the send).
+  static const String notConnectedCode = 'NOT_CONNECTED';
+
+  /// The server did not answer within 5 s.
+  static const String ackTimeoutCode = 'ACK_TIMEOUT';
+
+  Future<SendResult> _sendInTurn({
+    required String recipientSnowchatId,
+    required String eventType,
+    required Map<String, dynamic> innerPayload,
+    required _SendBudget budget,
+  }) async {
+    try {
+      if (budget.gone) return const SendResult.gone();
+      if (!await _connected(budget)) return _notSent(budget);
+      final first = await _seal(
+        recipientSnowchatId: recipientSnowchatId,
+        eventType: eventType,
+        innerPayload: innerPayload,
+      );
+      if (budget.gone) return const SendResult.gone();
+      final result = await _transmitWithResend(first, budget);
+      if (result.errorCode != recipientKeyChangedCode) return result;
+      // QA-13: the callee has other keys now. Look them up (the session with
+      // the old identity is put aside) and send once more — encrypted again,
+      // sealed to the new key. A failed lookup leaves the refusal as it was.
+      debugPrint('[CallSignaling] $eventType: callee has new keys — looking them up');
+      try {
+        await _sessionManager.ensureFreshSession(recipientSnowchatId);
+      } catch (e) {
+        debugPrint('[CallSignaling] key lookup failed (${e.runtimeType})');
+        return result;
+      }
+      if (budget.gone) return const SendResult.gone();
+      if (!await _connected(budget)) return _notSent(budget);
+      final second = await _seal(
+        recipientSnowchatId: recipientSnowchatId,
+        eventType: eventType,
+        innerPayload: innerPayload,
+      );
+      if (budget.gone) return const SendResult.gone();
+      return await _transmitWithResend(second, budget);
+    } finally {
+      budget.close();
+    }
+  }
+
+  /// Whether a send can go now: at once when connected, else after waiting
+  /// for a connection within [budget].
+  Future<bool> _connected(_SendBudget budget) {
+    if (budget.over) return Future.value(_socketManager.isReadyToSend);
+    return _socketManager.waitConnected(timeout: budget.connectWait, cancel: budget.ended);
+  }
+
+  SendResult _notSent(_SendBudget budget) => budget.gone
+      ? const SendResult.gone()
+      : const SendResult.error(code: notConnectedCode, message: 'No connection for the call signal');
+
+  Future<SendResult> _transmitWithResend(_SealedSignal sealed, _SendBudget budget) async {
+    final first = await _transmit(sealed);
+    final code = first.errorCode;
+    if (code == ackTimeoutCode) {
+      // Sent on a socket that looked connected and answered nothing: it is
+      // dead and the client has not noticed yet.
+      _socketManager.reconnectNow('call signal ack timeout');
+    }
+    if (code != ackTimeoutCode && code != notConnectedCode) return first;
+    if (!resendableSignals.contains(sealed.eventType)) return first;
+    if (budget.gone) return const SendResult.gone();
+    if (!await _connected(budget)) return budget.gone ? const SendResult.gone() : first;
+    debugPrint('[CallSignaling] ${sealed.eventType}: sending the same envelope once more ($code)');
+    final second = await _transmit(sealed);
+    if (second.errorCode == ackTimeoutCode) {
+      _socketManager.reconnectNow('call signal ack timeout');
+    }
+    return second;
+  }
+
+  /// Steps 1-5: everything up to the envelope. The ratchet moves here.
+  Future<_SealedSignal> _seal({
     required String recipientSnowchatId,
     required String eventType,
     required Map<String, dynamic> innerPayload,
@@ -340,14 +459,28 @@ class CallSignaling {
       ));
     }
 
-    final completer = Completer<SendResult>();
-    _socketManager.sendSealedCallSignaling(
+    return _SealedSignal(
       recipientSnowchatId: recipientSnowchatId,
-      envelope: envelopeBase64,
+      eventType: eventType,
+      envelopeBase64: envelopeBase64,
       recipientIdentityKey: recipientIk,
       signalType: signalType,
       callId: callIdMetadata,
+    );
+  }
+
+  /// Step 6: hand the envelope to the socket and read the server's ack.
+  Future<SendResult> _transmit(_SealedSignal sealed) {
+    final eventType = sealed.eventType;
+    final completer = Completer<SendResult>();
+    _socketManager.sendSealedCallSignaling(
+      recipientSnowchatId: sealed.recipientSnowchatId,
+      envelope: sealed.envelopeBase64,
+      recipientIdentityKey: sealed.recipientIdentityKey,
+      signalType: sealed.signalType,
+      callId: sealed.callId,
       onAck: (response) {
+        if (completer.isCompleted) return;
         // The ack's error code is logged (debug builds only — SC-08: no
         // release-surviving channel, no ids).
         if (response is Map) {
@@ -372,14 +505,13 @@ class CallSignaling {
     // forever" — an emit at the moment the socket disconnected never gets its
     // onAck → the completer hangs → the caller of this hangs too → no call_end
     // goes out either → the caller rings forever. With a 5 s timeout, no
-    // normal ack means an error result, fail-loud → the caller (CallNotifier)
-    // decides to retry or end itself.
+    // normal ack means an error result, fail-loud → the caller decides.
     return completer.future.timeout(
       const Duration(seconds: 5),
       onTimeout: () {
         debugPrint('[CallSignaling] ack timeout $eventType — likely socket disconnected');
         return const SendResult.error(
-          code: 'ACK_TIMEOUT',
+          code: ackTimeoutCode,
           message: 'Socket emit ack timeout (5s)',
         );
       },
@@ -822,10 +954,75 @@ class SendResult {
   })  : errorCode = code,
         errorMessage = message;
 
+  /// The call the signal belonged to is gone: it was not sent (2026-12-15).
+  /// Not a failure to report — the sender stops.
+  const SendResult.gone()
+      : errorCode = callGoneCode,
+        errorMessage = 'The call ended before the signal could go';
+
+  static const String callGoneCode = 'CALL_GONE';
+
   final String? errorCode;
   final String? errorMessage;
 
   bool get isError => errorCode != null;
+
+  bool get isGone => errorCode == callGoneCode;
+}
+
+/// A call signal sealed and ready for the socket — kept to send the same
+/// envelope once more.
+class _SealedSignal {
+  const _SealedSignal({
+    required this.recipientSnowchatId,
+    required this.eventType,
+    required this.envelopeBase64,
+    required this.recipientIdentityKey,
+    required this.signalType,
+    required this.callId,
+  });
+
+  final String recipientSnowchatId;
+  final String eventType;
+  final String envelopeBase64;
+  final Uint8List recipientIdentityKey;
+  final String signalType;
+  final String? callId;
+}
+
+/// What one send may wait for a connection: until [connectWait] passes or
+/// its `waitUntil` completes ([over]); its `cancel` completing means the call
+/// is gone ([gone]) and ends every wait at once.
+class _SendBudget {
+  _SendBudget({
+    required this.connectWait,
+    Future<void>? cancel,
+    Future<void>? waitUntil,
+  }) {
+    _timer = Timer(connectWait, _end);
+    cancel?.then((_) => _cancel(), onError: (Object _) => _cancel());
+    waitUntil?.then((_) => _end(), onError: (Object _) => _end());
+  }
+
+  final Duration connectWait;
+  late final Timer _timer;
+  final Completer<void> _ended = Completer<void>();
+  bool _gone = false;
+
+  bool get gone => _gone;
+  bool get over => _ended.isCompleted;
+  Future<void> get ended => _ended.future;
+
+  void _cancel() {
+    _gone = true;
+    _end();
+  }
+
+  void _end() {
+    if (!_ended.isCompleted) _ended.complete();
+  }
+
+  void close() => _timer.cancel();
 }
 
 /// A1 (R-06): a decrypted call signal whose payload cannot be read — dropped with no recovery.

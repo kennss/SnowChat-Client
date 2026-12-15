@@ -4,11 +4,11 @@
 ///              classification, the "never run without SQLite3 Multiple
 ///              Ciphers" guard and the cipher format check,
 ///              the on-disk layout and the retry-after-locked-keychain
-///              lazy executor.
+///              lazy executor. DR-11: a failed key statement is rethrown without the statement.
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-11-11
-/// @lastUpdated 2026-12-12
+/// @lastUpdated 2026-12-14 (DR-11: keyStatementFailure)
 ///
 /// @functions
 ///  - _TestDb: minimal drift database for the executor tests
@@ -97,6 +97,23 @@ void main() {
       expect(() => checkCipherFormat(cipher: null, legacy: null),
           throwsStateError);
     });
+  });
+
+  test('DR-11: a failed key statement keeps its codes, not the key', () {
+    final key = 'ab' * 32;
+    final failed = sql.SqliteException(
+      extendedResultCode: sql.SqlError.SQLITE_NOTADB,
+      message: 'file is not a database',
+      causingStatement: "PRAGMA key = \"x'$key'\";",
+      parametersToStatement: const [],
+      operation: 'executing',
+    );
+    expect(failed.toString(), contains(key), reason: 'what package:sqlite3 prints');
+    final clean = keyStatementFailure(failed);
+    expect(clean.toString(), isNot(contains(key)));
+    expect(clean.resultCode, sql.SqlError.SQLITE_NOTADB);
+    expect(clean.extendedResultCode, failed.extendedResultCode);
+    expect(clean.message, failed.message);
   });
 
   test('layout: database lives in its own backup-excluded directory', () {

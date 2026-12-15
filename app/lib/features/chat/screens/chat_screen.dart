@@ -3,7 +3,8 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-03-29
-/// @lastUpdated 2026-12-11 (QA-7: closing a 1:1 opened from the friend list with nothing written takes its empty row away; QA-12: Cancel on the first-call policy dialog calls nobody; QA-9: a reply to one of this user's own messages names "You"; QA-25: a failed message to a peer that no longer exists (ContactEntry.isUnavailable) says so — MessageBubble.recipientGone — and offers no retry). Earlier 2026-12-09 (a call that cannot start says so in words — callStartFailureText; a failure after the call
+/// @lastUpdated 2026-12-14 (DR-7: adding a friend from the menu or from a group's members asks first for an account the
+///              organisation has not confirmed — confirmOrgUnconfirmed). Earlier 2026-12-11 (QA-7: closing a 1:1 opened from the friend list with nothing written takes its empty row away; QA-12: Cancel on the first-call policy dialog calls nobody; QA-9: a reply to one of this user's own messages names "You"; QA-25: a failed message to a peer that no longer exists (ContactEntry.isUnavailable) says so — MessageBubble.recipientGone — and offers no retry). Earlier 2026-12-09 (a call that cannot start says so in words — callStartFailureText; a failure after the call
 ///              went out shows on the call screen). Earlier 2026-12-09 (OrgStatusBar under the friend bar of a 1:1 chat — organisation builds, §6.4). Earlier 2026-12-09 (a narrow screen — under 360 dp — puts Summarize and Translation in the menu: with four header buttons a 320 dp phone left the title 28 dp, no name and the trust shield cut; found by the two-device test). Earlier 2026-12-09 (a group a member started over — Gv2Standing.moved — says so above and takes nothing below, design 2026-12-08 §6.6). Earlier 2026-12-08 (MessageAction.copy copies through SecureClipboard, marked sensitive, and says when it failed — W-18). Earlier 2026-12-07 (1:1 header: the trust shield — green / grey / red — after the name, a tap opens the
 ///              safety number; the red banner shows while a refused key's warning is unread, verified
 ///              or not — design 2026-12-07-peer-trust-shield). Earlier 2026-12-07 (1:1: "Edit name" in the menu — the name this user gives the peer — and a mark after
@@ -71,6 +72,7 @@ import '../providers/link_preview_draft.dart';
 import '../providers/mark_read_helper.dart';
 import '../utils/sender_name_resolver.dart';
 import '../widgets/contact_status_banner.dart';
+import '../../org/org_confirm.dart';
 import '../../org/org_status.dart';
 import '../widgets/disappearing_timer_selector.dart';
 import '../widgets/identity_change_banner.dart';
@@ -362,6 +364,14 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with RouteAware {
       } else {
         final accepting = entry?.label == ContactLabel.requestReceived &&
             entry!.isVisible;
+        // DR-7: adding (or accepting) vouches for the account.
+        final go = await confirmOrgUnconfirmed(
+          context: context,
+          proofs: ref.read(orgProofServiceProvider),
+          snowId: otherSnowId,
+          action: accepting ? OrgConfirmAction.acceptFriend : OrgConfirmAction.addFriend,
+        );
+        if (!go || !mounted) return;
         try {
           final title = conversation?.title;
           await ref.read(contactProvider.notifier).request(otherSnowId,
@@ -484,6 +494,15 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with RouteAware {
     if (selected.isNotEmpty && mounted) {
       var sentOk = 0;
       for (final snowId in selected) {
+        // DR-7: each request vouches for its account.
+        final go = await confirmOrgUnconfirmed(
+          context: context,
+          proofs: ref.read(orgProofServiceProvider),
+          snowId: snowId,
+          action: OrgConfirmAction.addFriend,
+        );
+        if (!mounted) return;
+        if (!go) continue;
         try {
           await ref.read(contactProvider.notifier).request(snowId);
           sentOk++;

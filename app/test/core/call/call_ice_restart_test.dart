@@ -10,7 +10,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-11-30
-/// @lastUpdated 2026-11-30
+/// @lastUpdated 2026-12-15 (the signaling fake takes the wait arguments of a send (cancel, waitUntil, connectWait)). Earlier 2026-11-30
 ///
 /// @functions
 ///  - _Signaling: records the sealed signaling CallService sends; pushes events in
@@ -51,6 +51,9 @@ class _Signaling extends Fake implements CallSignaling {
     required String recipientSnowchatId,
     required String eventType,
     required Map<String, dynamic> innerPayload,
+    Future<void>? cancel,
+    Future<void>? waitUntil,
+    Duration connectWait = CallSignaling.defaultConnectWait,
   }) async {
     sent.add((recipientSnowchatId, eventType, innerPayload));
     return const SendResult.accepted();

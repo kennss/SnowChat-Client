@@ -8,7 +8,9 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-12-11
-/// @lastUpdated 2026-12-11
+/// @lastUpdated 2026-12-14 (DR-9, security delta review 2026-12-13: the text says what the server reported, not that the
+///              recovery phrase was used — a server or a front that lies can raise this screen too; this phone's chats
+///              stay until the user resets it)
 ///
 /// @functions
 ///  - DeviceReplacedGate: MaterialApp.builder wrapper; shows DeviceReplacedScreen above the app
@@ -115,9 +117,11 @@ class _DeviceReplacedScreenState extends ConsumerState<DeviceReplacedScreen> {
                 style: TextStyle(color: SnowColors.textPrimary, fontSize: 22, fontWeight: FontWeight.w700),
               ),
               const SizedBox(height: 12),
+              // DR-9: what the server reported — this phone cannot check it.
               const Text(
-                'Your recovery phrase was used to sign in on another phone, so this phone was signed out. '
-                'If that wasn\'t you, someone else has your recovery phrase.',
+                'The server reports that this account signed in on another phone, so this phone was signed out. '
+                'If you did not sign in elsewhere, someone else may have your recovery phrase. '
+                'Your chats stay on this phone until you reset it.',
                 textAlign: TextAlign.center,
                 style: TextStyle(color: SnowColors.textSecondary, fontSize: 15, height: 1.5),
               ),

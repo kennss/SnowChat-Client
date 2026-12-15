@@ -7,7 +7,9 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-03-29
-/// @lastUpdated 2026-12-09 (authenticate(): 403 ACCOUNT_SUSPENDED → accountSuspended + AccountSuspended — stage 3-3).
+/// @lastUpdated 2026-12-15 (W-20 D1: on 409 IDENTITY_KEY_TAKEN — another account holds this device's identity key —
+///              the Signal identity is replaced (replaceSignalIdentity) and the login tried once more).
+///              Earlier 2026-12-09 (authenticate(): 403 ACCOUNT_SUSPENDED → accountSuspended + AccountSuspended — stage 3-3).
 ///              Earlier 2026-12-09 (register() on an organisation build: proof v2 with the kept enrolment; the invite key
 ///              goes and the account proof stays once the server took it; ENROLLMENT_REFUSED → OrgEnrollmentRefused —
 ///              stage 3-2). Earlier 2026-12-01 (register() sends the registration proof — SC-46 §3.3-2). Earlier 2026-11-30 (deviceInfo carries no appVersion — the server stores no build number (the build travels in the X-SnowChat-Build header)). Earlier 2026-11-29 (A-10: isRegistered() answers false only on 404 — any other failure,
@@ -24,6 +26,7 @@
 ///  - AuthService.authenticate(): challenge-response (signAuthChallenge), returns TokenSnapshot
 ///  - AuthService._buildDeviceInfo(): device payload incl. Ed25519 key + identity binding (B-2)
 ///  - AuthService._isDeviceIdOwnedByAnotherAccount(): detect the 403 deviceId-conflict (L5)
+///  - isIdentityKeyTakenResponse(e): detect the 409 IDENTITY_KEY_TAKEN (W-20)
 ///  - AuthService._authenticateWithConflictRetry(): 503 registration-race backoff
 ///  - AuthService.isRegistered(): check whether registered with the server
 
@@ -59,12 +62,17 @@ class AuthService {
   final IdentityManager identityManager;
   final SecureStorageService secureStorage;
 
+  /// W-20 D1: make a new Signal identity (SignalSessionManager.replaceSignalIdentity) — run when the server answers
+  /// the login with 409 IDENTITY_KEY_TAKEN, before the login is tried once more.
+  final Future<void> Function() replaceSignalIdentity;
+
   static const _deviceIdKey = 'device_id';
 
   AuthService({
     required this.apiClient,
     required this.identityManager,
     required this.secureStorage,
+    required this.replaceSignalIdentity,
   });
 
   /// Register a new identity with the server.
@@ -199,19 +207,37 @@ class AuthService {
   }
 
   Future<TokenSnapshot> _authenticateOrRebind() async {
-    try {
-      return await _authenticateWithConflictRetry();
-    } on DioException catch (e) {
-      if (!_isDeviceIdOwnedByAnotherAccount(e)) rethrow;
-      // B-2 L5: our stored device_id belongs to another account on the
-      // server (e.g. a Keychain item that survived an account switch). The
-      // server refuses to rebind it — mint a fresh deviceId and retry ONCE
-      // with a brand-new challenge (the old nonce may already be consumed).
-      // This is the ONLY error that regenerates the deviceId.
-      debugPrint('[AuthService] deviceId owned by another account — '
-          'regenerating deviceId and retrying once');
-      await secureStorage.write(_deviceIdKey, const Uuid().v4());
-      return _authenticateWithConflictRetry();
+    var deviceIdRenewed = false;
+    var identityReplaced = false;
+    while (true) {
+      try {
+        return await _authenticateWithConflictRetry();
+      } on DioException catch (e) {
+        if (!deviceIdRenewed && _isDeviceIdOwnedByAnotherAccount(e)) {
+          // B-2 L5: our stored device_id belongs to another account on the
+          // server (e.g. a Keychain item that survived an account switch). The
+          // server refuses to rebind it — mint a fresh deviceId and retry ONCE
+          // with a brand-new challenge (the old nonce may already be consumed).
+          // This is the ONLY error that regenerates the deviceId.
+          debugPrint('[AuthService] deviceId owned by another account — '
+              'regenerating deviceId and retrying once');
+          deviceIdRenewed = true;
+          await secureStorage.write(_deviceIdKey, const Uuid().v4());
+          continue;
+        }
+        if (!identityReplaced && isIdentityKeyTakenResponse(e)) {
+          // W-20 D1: another account's device holds our identity key — it was
+          // freed when a login on another phone removed this device's row, and
+          // taken. This key can never be ours on the server again: make a new
+          // Signal identity and retry ONCE (a new key is never taken).
+          debugPrint('[AuthService] identity key held by another account — '
+              'replacing the Signal identity and retrying once');
+          identityReplaced = true;
+          await replaceSignalIdentity();
+          continue;
+        }
+        rethrow;
+      }
     }
   }
 
@@ -414,4 +440,13 @@ class AuthService {
     if (Platform.isAndroid) return 'Android';
     return 'Unknown';
   }
+}
+
+/// W-20: true for the server's 409 IDENTITY_KEY_TAKEN — the identity key sent
+/// is held by another account's device.
+bool isIdentityKeyTakenResponse(DioException e) {
+  if (e.response?.statusCode != 409) return false;
+  final data = e.response?.data;
+  final error = data is Map ? data['error'] : null;
+  return error is Map && error['code'] == 'IDENTITY_KEY_TAKEN';
 }

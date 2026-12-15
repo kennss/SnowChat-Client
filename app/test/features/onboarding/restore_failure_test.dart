@@ -2,11 +2,13 @@
 /// @description QA-30: a restore that stops after it wrote the identity (the account is in use on another device —
 ///              403 — or a later failure) takes that identity off this device again, so "Create New Identity"
 ///              does not log in to the other account; a restore that fails before writing anything (the words
-///              are not a phrase) leaves the identity this device held alone.
+///              are not a phrase) leaves the identity this device held alone. DR-4: a login that fails for
+///              any reason takes the identity off again (it went on as a new account before); the restore is
+///              marked until its first login succeeds; "Create New Identity" removes a marked identity.
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-12-11
-/// @lastUpdated 2026-12-11 (QA-4: the "account in use" wording)
+/// @lastUpdated 2026-12-14 (DR-4: every failed login undoes the restore; the RestorePending mark). Earlier 2026-12-11 (QA-4: the "account in use" wording)
 ///
 /// @functions
 ///  - _Identity / _Auth / _Tokens: the restore's collaborators
@@ -21,6 +23,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:snowchat/app/providers.dart';
 import 'package:snowchat/core/crypto/identity_manager.dart';
+import 'package:snowchat/core/crypto/restore_pending.dart';
 import 'package:snowchat/core/network/auth_service.dart';
 import 'package:snowchat/core/network/token_manager.dart';
 import 'package:snowchat/features/onboarding/onboarding_provider.dart';
@@ -106,17 +109,19 @@ void main() {
 
   late _Identity identity;
   late _Auth auth;
+  late InMemorySecureStorage storage;
   late ProviderContainer container;
   final words = List.filled(24, 'abandon');
 
   setUp(() {
     identity = _Identity();
     auth = _Auth();
+    storage = InMemorySecureStorage();
     container = ProviderContainer(overrides: [
       identityManagerProvider.overrideWithValue(identity),
       authServiceProvider.overrideWithValue(auth),
       tokenManagerProvider.overrideWithValue(_Tokens()),
-      secureStorageProvider.overrideWithValue(InMemorySecureStorage()),
+      secureStorageProvider.overrideWithValue(storage),
       onboardingProvider.overrideWith((ref) => OnboardingNotifier(ref)),
     ]);
   });
@@ -149,5 +154,50 @@ void main() {
     expect(state().error, startsWith('Failed to restore identity'));
     expect(identity.deletes, 0);
     expect(identity.held, isTrue);
+    expect(await RestorePending.isMarked(storage), isFalse);
+  });
+
+  group('DR-4', () {
+    test('a login that fails on the network: the restored identity goes, try again', () async {
+      auth.login = DioException(
+        requestOptions: RequestOptions(path: '/auth/verify'),
+        type: DioExceptionType.connectionTimeout,
+      );
+      await notifier().restoreIdentity(words);
+      expect(state().isNewUserFromRestore, isFalse, reason: 'not a new account');
+      expect(state().errorKind, OnboardingErrorKind.retry);
+      expect(identity.held, isFalse);
+      expect(await RestorePending.isMarked(storage), isFalse);
+    });
+
+    test('a login refused for another reason (403): the restored identity goes, stop', () async {
+      final options = RequestOptions(path: '/auth/verify');
+      auth.login = DioException(
+        requestOptions: options,
+        response: Response(requestOptions: options, statusCode: 403, data: {
+          'error': {'message': 'Refused'},
+        }),
+        type: DioExceptionType.badResponse,
+      );
+      await notifier().restoreIdentity(words);
+      expect(state().errorKind, OnboardingErrorKind.stop);
+      expect(identity.held, isFalse);
+      expect(await RestorePending.isMarked(storage), isFalse);
+    });
+
+    test('a login that succeeds: the identity stays and the mark is gone', () async {
+      await notifier().restoreIdentity(words);
+      expect(state().error, isNull);
+      expect(identity.held, isTrue);
+      expect(await RestorePending.isMarked(storage), isFalse);
+    });
+
+    test('an account the server does not know: marked until it registers and logs in', () async {
+      auth.registered = false;
+      await notifier().restoreIdentity(words);
+      expect(state().isNewUserFromRestore, isTrue);
+      expect(identity.held, isTrue);
+      expect(await RestorePending.isMarked(storage), isTrue);
+    });
   });
 }

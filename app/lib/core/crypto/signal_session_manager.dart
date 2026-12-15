@@ -3,7 +3,9 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-03-29
-/// @lastUpdated 2026-12-11 (QA-25: a bundle fetch answered 404 USER_NOT_FOUND (the account is gone) is not retried — RecipientAccountNotFound; QA-26: uploadPreKeys() returns whether the keys reached the server — an upload
+/// @lastUpdated 2026-12-15 (replaceSignalIdentity() — W-20 D1: the server refused our identity key at login because another
+///              account holds it; a new Signal identity replaces the old one, sessions and prekeys included).
+///              Earlier 2026-12-11 (QA-25: a bundle fetch answered 404 USER_NOT_FOUND (the account is gone) is not retried — RecipientAccountNotFound; QA-26: uploadPreKeys() returns whether the keys reached the server — an upload
 ///              that stopped because this device was not ready returned as if it had, and sign-up went on
 ///              with an account without keys). Earlier 2026-12-10 (R-06: a failed session-store write is retried with backoff — 1 s doubling to 60 s — until one
 ///              succeeds; saveRetryBackoff for tests). Earlier same day (decrypt keepOpenedAs, openedFor, forgetOpened — Sealed Sender v3 §15.3; no directory lookup on
@@ -42,6 +44,7 @@
 ///  - SignalSessionManager.archivePeerSessions(): Archive the sessions with a peer that lost its own; nothing is fetched or sent
 ///  - SignalSessionManager.resetSession(): Backward-compat wrapper for archiveAndResetSession
 ///  - SignalSessionManager.resetSessionData(): Reset all E2EE session data (on app reset/onboarding)
+///  - SignalSessionManager.replaceSignalIdentity(): Make a new Signal identity when another account holds ours (W-20 D1)
 ///  - SignalSessionManager.dispose(): Persist session state and release resources
 
 import 'dart:async';
@@ -1665,6 +1668,46 @@ class SignalSessionManager {
     await _sessionStore.deleteAll();
     _initialized = false;
     debugPrint('[SignalSessionManager] All session data reset');
+  }
+
+  /// W-20 D1 (design 2026-12-14-w20-identity-key-one-account §9): the server
+  /// refused our identity key at login — another account's device holds it.
+  /// That happens only after this device's row was removed (a login on
+  /// another phone replaced it) and someone took the key the directory had
+  /// shown. Make a new Signal identity: every session, prekey and binding of
+  /// the old one goes, in memory and on disk, and the store is sealed under
+  /// the new key. Nothing is sent here — the caller logs in again with the
+  /// new key, and the prekey check on the next connect uploads a signed
+  /// prekey and one-time prekeys for it (the new device row has none).
+  ///
+  /// Nothing of value is lost: the sessions were with an identity the server
+  /// had already moved away from, so peers start new sessions either way.
+  /// Peers see a new identity key, as after any new device.
+  Future<void> replaceSignalIdentity() async {
+    // No save of the old store may land after this point.
+    _saveStoreDebouncer?.cancel();
+    _saveStoreDebouncer = null;
+    _saveRetryTimer?.cancel();
+    _saveRetryTimer = null;
+    _saveRetryAttempt = 0;
+    await resetSessionData();
+    await _identityManager.deleteSignalIdentity();
+    await _identityManager.generateSignalIdentityKey();
+    await _setupStoreEncryptionKey();
+    await _sessionStore.initialize();
+    try {
+      await refreshLocalIdentityBinding();
+    } catch (e) {
+      // The login that follows signs the binding itself (_buildDeviceInfo).
+      debugPrint('[SignalSessionManager] binding for the new identity not '
+          'ready: ${e.runtimeType}');
+    }
+    // The new identity reaches disk before the login advertises it.
+    if (!await _saveSessionStore()) {
+      throw StateError('replaceSignalIdentity: the new session store was not saved');
+    }
+    _initialized = _signal.hasIdentityKey && _signal.signingKeySeed != null;
+    debugPrint('[SignalSessionManager] Signal identity replaced');
   }
 
   /// 2026-05-04 regression fix: per-peer local session wipe (no peer notification).

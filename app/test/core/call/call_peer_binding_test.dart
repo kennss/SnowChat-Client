@@ -12,7 +12,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-12-01
-/// @lastUpdated 2026-12-11 (R-03, F-27: an invite the organisation policy refused closes the windows of its call,
+/// @lastUpdated 2026-12-15 (the signaling fake takes the wait arguments of a send (cancel, waitUntil, connectWait)). Earlier 2026-12-11 (R-03, F-27: an invite the organisation policy refused closes the windows of its call,
 ///              silently). Earlier 2026-12-06 (an unbound call_end that waited in the 1:1 queue carries its server time
 ///              to UnboundCallEnd.queuedAt — the time the missed-call row shows; §3.5-1)
 ///
@@ -55,6 +55,9 @@ class _Signaling extends Fake implements CallSignaling {
     required String recipientSnowchatId,
     required String eventType,
     required Map<String, dynamic> innerPayload,
+    Future<void>? cancel,
+    Future<void>? waitUntil,
+    Duration connectWait = CallSignaling.defaultConnectWait,
   }) async {
     sent.add((recipientSnowchatId, eventType, innerPayload));
     return const SendResult.accepted();

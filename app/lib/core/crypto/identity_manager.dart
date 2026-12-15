@@ -3,7 +3,10 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-03-29
-/// @lastUpdated 2026-12-09 (signRegistrationV2(): the registration proof on an organisation's server — stage 3-2).
+/// @lastUpdated 2026-12-15 (deleteSignalIdentity(): the whole Signal identity — X25519 pair, Ed25519 signing key, registration
+///              id, binding — from storage and memory; deleteIdentity() uses it and drops the account's binding epochs,
+///              so an account made again on this install gets a new Ed25519 key — W-21).
+///              Earlier 2026-12-09 (signRegistrationV2(): the registration proof on an organisation's server — stage 3-2).
 ///              Earlier 2026-12-09 (deriveListingKey(): the key of a public community listing, design 2026-12-08 §3.10).
 ///              Earlier 2026-12-01 (signRegistration(): the registration proof of SC-46 §3.3-2). Earlier 2026-11-22 (createIdentity() refuses to overwrite an existing identity — IdentityExistsException; deriveContactBackupKey(): the key of the sealed contact backup). Earlier 2026-11-21 (snowIdStorageKey made public: the database key manager's readability probe). Earlier 2026-11-20 (matchesRecoveryPhrase(): local proof of the recovery phrase, for resetting a forgotten PIN). Earlier 2026-11-20 (group protocol v2: purpose-bound uses of the account key — deriveGroupMemberKey(), signGroupMemberCert(), signAccountDeleted(), deriveGroupBackupKey()). Earlier 2026-11-10 (B-2 Identity Binding v1: account-key signing is purpose-bound — signAuthChallenge() with a strict nonce regex and signIdentityBinding(); the generic sign()/signString() are private (signing-oracle fix §3.1). currentIdentityBinding() mints/reuses the local binding with a monotonic epoch, re-signed whenever the X25519 IK, the Signal Ed25519 key or the deviceId changes). Earlier 2026-04-26 (header English translation)
 ///
@@ -38,6 +41,7 @@
 ///  - IdentityManager.generateSignalIdentityKey(): Generate and store Signal Curve25519 keypair
 ///  - IdentityManager.getSignalPublicKey(): Get Signal public key
 ///  - IdentityManager.hasSignalIdentity(): Check whether Signal keypair exists
+///  - IdentityManager.deleteSignalIdentity(): Delete the Signal identity (storage and memory), keep the account
 ///  - IdentityManager.deleteIdentity(): Delete all identity data
 
 import 'dart:convert';
@@ -638,15 +642,36 @@ class IdentityManager {
     return key != null && key.isNotEmpty;
   }
 
-  /// Delete all identity data (dangerous!).
+  /// Delete this device's Signal identity — the X25519 pair, the Ed25519
+  /// signing key, the registration id and the binding over them — from secure
+  /// storage and from the Signal layer's memory. The account key and the
+  /// binding epochs stay (a new binding must still land above them); the next
+  /// [generateSignalIdentityKey] makes every Signal key anew.
+  ///
+  /// W-20 D1: the server refused our identity key — another account holds it.
+  /// W-21: part of [deleteIdentity], so an account made again on this install
+  /// does not reuse the deleted one's Ed25519 key.
+  Future<void> deleteSignalIdentity() async {
+    _signalService?.clearIdentity();
+    await _secureStorage.delete(_signalIdentityPublicKey);
+    await _secureStorage.delete(_signalIdentityPrivateKey);
+    await _secureStorage.delete(_signalSigningSeedKey);
+    await _secureStorage.delete(_signalVerifyKeyKey);
+    await _secureStorage.delete(_signalRegistrationIdKey);
+    await _secureStorage.delete(_localBindingKey);
+  }
+
+  /// Delete all identity data (dangerous!): the account key and everything
+  /// of the Signal identity (W-21 — the Ed25519 key too), with the binding
+  /// epochs that belonged to this account.
   Future<void> deleteIdentity() async {
     await _secureStorage.delete(_mnemonicKey);
     await _secureStorage.delete(_privateKeyKey);
     await _secureStorage.delete(_publicKeyKey);
     await _secureStorage.delete(_snowIdKey);
-    await _secureStorage.delete(_signalIdentityPublicKey);
-    await _secureStorage.delete(_signalIdentityPrivateKey);
-    await _secureStorage.delete(_localBindingKey);
+    await deleteSignalIdentity();
+    await _secureStorage.delete(_lastBindingEpochKey);
+    await _secureStorage.delete(_accountMaxBindingEpochKey);
   }
 
   // --- Hex helpers ---

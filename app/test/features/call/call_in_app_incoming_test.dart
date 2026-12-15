@@ -8,7 +8,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-11-21
-/// @lastUpdated 2026-12-01 (SC-36: a window counts for the ringing call only when the plugin's
+/// @lastUpdated 2026-12-15 (the signaling fake takes the wait arguments of a send (cancel, waitUntil, connectWait)). Earlier 2026-12-01 (SC-36: a window counts for the ringing call only when the plugin's
 ///              window list gives it that call id — the fake lists its windows; the nonce is a
 ///              UUID). Earlier 2026-11-29 (W-14: the fake signaling answers SendResult.accepted). Earlier 2026-11-23 (_CallKit records showIncoming / updateCallerName: the Android branch
 ///              of CallNotifier now runs under debugDefaultTargetPlatformOverride)
@@ -42,6 +42,9 @@ class _Signaling extends Fake implements CallSignaling {
     required String recipientSnowchatId,
     required String eventType,
     required Map<String, dynamic> innerPayload,
+    Future<void>? cancel,
+    Future<void>? waitUntil,
+    Duration connectWait = CallSignaling.defaultConnectWait,
   }) async {
     sent.add((eventType, innerPayload));
     return const SendResult.accepted();

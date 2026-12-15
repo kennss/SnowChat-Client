@@ -3,7 +3,9 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-03-29
-/// @lastUpdated 2026-12-13 (I-1: the call notifier hears the socket (re)connect and whether it is connected — a system call
+/// @lastUpdated 2026-12-15 (W-20 D1: AuthService replaces the Signal identity through the session manager when the server
+///              says another account holds its key). Earlier 2026-12-14 (DR-4: app start removes an identity a restore wrote and never logged in with
+///              (RestorePending) and starts at onboarding — no login with it). Earlier 2026-12-13 (I-1: the call notifier hears the socket (re)connect and whether it is connected — a system call
 ///              window that rings unread gets its invite read before the answer). Earlier 2026-12-11 (QA-25: a send refused with USER_NOT_FOUND is checked with the identity directory at once (accountPresenceProvider, fresh) — an account it does not know either is unavailable without two more refusals; QA-31: accountPresenceProvider / accountPresenceOfProvider — the identity directory says
 ///              whether an account still exists; the group runtime asks it before an invite. QA-19: the group runtime pump after a kept join request is a MainIsolateProbe phase). Earlier 2026-12-11 (R-03 — design 2026-12-10-r02-r03-org-key-state-proofs: orgKeysRefresherProvider refreshes
 ///              the organisation key state at start, on resume, on every socket (re)connect and for a proof that does
@@ -147,6 +149,7 @@ import '../core/notifications/notification_service.dart';
 import '../shared/services/badge_service.dart';
 import '../core/notifications/push_service.dart';
 import '../core/crypto/identity_manager.dart';
+import '../core/crypto/restore_pending.dart';
 import '../core/crypto/verified_identity_store.dart';
 import '../core/crypto/session_store.dart';
 import '../core/crypto/signal_protocol_service.dart';
@@ -363,6 +366,23 @@ final appStartupProvider = FutureProvider<AppStartupOutcome>((ref) async {
     return AppStartupOutcome.ready;
   }
 
+  // DR-4: an identity a restore wrote and never logged in with is not this
+  // device's account — it is removed and onboarding starts over. No login
+  // with it: an account in use on another phone would be taken from it.
+  try {
+    final storage = ref.read(secureStorageProvider);
+    if (await RestorePending.isMarked(storage)) {
+      debugPrint('[AppStartup] Unfinished restore — its identity is removed');
+      await identityManager.deleteIdentity();
+      await RestorePending.clear(storage);
+      return AppStartupOutcome.ready;
+    }
+  } catch (e) {
+    debugPrint('[AppStartup] restore mark unreadable (${e.runtimeType}) — '
+        'waiting for the device unlock');
+    return AppStartupOutcome.waitingForUnlock;
+  }
+
   debugPrint('[AppStartup] Identity found: ${logRef(snowId)}');
 
   // Step 1.5 (Phase 11): hydrate TokenManager from storage. Restores a
@@ -555,6 +575,8 @@ final authServiceProvider = Provider<AuthService>((ref) {
     apiClient: ref.read(apiClientProvider),
     identityManager: ref.read(identityManagerProvider),
     secureStorage: ref.read(secureStorageProvider),
+    // W-20 D1: read when needed — the session manager is not built for every login.
+    replaceSignalIdentity: () => ref.read(signalSessionManagerProvider).replaceSignalIdentity(),
   );
 });
 

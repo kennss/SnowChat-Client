@@ -401,6 +401,31 @@ await _callSignaling.sendSealedSignaling(
 - **복호 실패 복구**: `SignalSessionManager.recoverAfterFailedDecrypt(knownPeer: CallService.isCallPeer)` — 아는 상대에게만, 쿨다운·기기 전체 분당 6번, 리셋이 실제로 돌았을 때만 `retry_receipt`. 최근 끝난 callId의 초대에 대한 `call_end`도 vouch한 상대에게만.
 - 설계: `Documentation/TO-DO/2026-11-30-audit-1130-fixes-design.md` §1.1·§2.5.
 
+### 3.3.2 연결이 없을 때의 신호 (2026-12-15)
+
+PushKit으로 깨어난 아이폰은 그제야 죽은 소켓을 알아차린다. 다시 연결하기까지 5초 동안 받으면 `call_answer`·`rtc_answer`가 `NOT_CONNECTED`로 버려졌고, 거는 쪽은 30초 동안 울렸다. 그래서 다음과 같이 바꿨다.
+
+- **소켓**(`SocketManager`):
+  - 망이 끊긴 경우(`transport close`·`transport error`·`ping timeout`)는 첫 재시도만 0~500 ms에 바로 한다. 서버가 끊은 경우는 5초부터, 앱이 끊은 경우는 재시도하지 않는다. 회차는 연결이 30초 유지된 뒤에만 초기화한다.
+  - 핸드셰이크가 진행 중이면 어떤 경로도 새로 시작하지 않는다.
+  - `connectNow`·`reconnectNow`(살아 있는 척하는 소켓을 버림)·`waitConnected`를 둔다.
+  - 수신 창이 뜨면 바로 연결한다(`CallNotifier._onWindowShown`).
+- **신호**(`CallSignaling.sendSealedSignaling`):
+  - **봉인 전에** 연결을 기다린다. 끝내 못 보낸 신호에 래칫이 움직이지 않는다.
+  - 받는 사람마다 한 줄로, 요청한 순서대로 나간다.
+  - `cancel`(통화가 사라짐)이면 `SendResult.gone()`이다. 대기는 `waitUntil`이나 `connectWait`에서 끝난다.
+  - `call_answer`·`rtc_offer`·`rtc_answer`는 ack가 없거나(소켓을 먼저 버림) 봉인 뒤 끊겼을 때 **같은 봉투**를 한 번 더 보낸다. 받는 쪽은 중복을 버린다.
+  - `call_invite`·`call_end`는 두 번 보내지 않는다. 초대는 창이 두 번 뜨고, end는 새 통화의 Android 취소 푸시에 닿을 수 있다.
+- **통화**(`CallService`):
+  - 통화마다 `_callGone`(정리 때 완료)과 `callSignalWindow` 20초(받기·초대부터, 신호마다가 아님)를 둔다. 재시작 신호와 `call_end`는 `lateSignalWait` 10초다.
+  - `call_end`는 그 통화의 정리로 취소되지 않는다.
+  - 받기는 보내기 전에 `connecting`이 되고, 한 번만 돈다(`_accepting`).
+  - `call_answer`의 실패로는 끝내지 않는다. 첫 `rtc_answer`를 못 보내면 `failed`로 끝내고 상대에게 알린다. 재시작 응답 실패는 §9.5에 맡긴다.
+  - 나가지 못한 초대(연결 없음·서버 거절) 뒤에는 `call_end`가 없다. ack 없는 초대 뒤에는 있다.
+  - `rtc_answer`와 retry_receipt 재전송은 원격 이벤트 큐를 붙잡지 않는다. 거절은 `call_end`를 기다리지 않는다.
+  - 모든 await 뒤에서 같은 통화인지 확인한다(`_ensureSameCall`).
+- 설계: `Documentation/TO-DO/2026-12-15-call-signal-offline-send-design.md`. 시험: `socket_manager_reconnect_test.dart`, `call_signaling_ack_test.dart`, `call_signal_wait_test.dart`.
+
 서버 측 단일 이벤트 `sealed_call_signaling`만 존재하며, 이벤트 타입은 봉투 내부. 평문으로 전달되는 것은 **수신자 ID (`recipientSnowchatId`)** 와 **봉인한 수신자 신원 키(`recipientIdentityKey`, 2026-12-11 QA-13)** — 둘 다 받는 쪽에 대한 것이고 서버가 이미 아는 값이다(신원 키는 `/keys/identity`로 공개). 거는 쪽에 대한 것은 없다.
 
 **받는 쪽 키가 바뀐 신호 (QA-13, 2026-12-11)**: 받는 쪽이 복구 문구로 새 기기에 복원하면 기기 신원 키가 바뀐다. 옛 키로 봉인한 신호는 열 수 없고 보낸 사람도 알 수 없어 조용히 사라진다(초대면 아무것도 울리지 않는다). 서버는 `recipientIdentityKey`가 받는 계정 기기 키 중 하나가 아니면 `RECIPIENT_KEY_CHANGED`로 답하고 중계·푸시·대기 저장을 하지 않는다(필드가 없는 옛 앱은 확인 안 함). `CallSignaling.sendSealedSignaling`은 그 답에 `ensureFreshSession`으로 키를 다시 찾고 **한 번 더** 보낸다 — 거절된 초대는 중계되지 않았으므로 두 번 울리지 않는다. 키 확인은 차단·접속 여부와 무관해서 W-14(ack가 받는 쪽 상태를 말하지 않음)를 깨지 않는다. 설계: `Documentation/TO-DO/2026-12-11-qa-high-fixes.md`.
@@ -682,7 +707,7 @@ Future<void> handleIncomingCall(CallInvitePayload payload) async {
 - **거는 쪽(처음 offer를 만든 쪽, `_isOfferer`)만 재시작 offer를 보낸다.** 받는 쪽은 끊겨도 offer를 보내지 않고 `iceRecoveryAnswererDeadline`(75초) 동안 거는 쪽의 재시작을 기다린다 — 양쪽이 동시에 offer를 보내면 서로 have-local-offer에서 상대 offer를 받아 둘 다 실패한다(libwebrtc는 암묵적 rollback 없음).
 - 끊김 = ICE Failed, 또는 Disconnected 10초. 한 번 끊긴 동안 회복은 하나만(`_iceRecovering`).
 - **재시작 SDP(거는 쪽 offer, 받는 쪽 answer)는 매번 새 TURN 자격 증명으로**: `_turnManager.invalidate()` → `getIceServers()`(3초 제한) → `_pc.setConfiguration(_peerConnectionConfig(servers, relay: _pcRelay))`. 받기 실패면 지금 설정 그대로.
-- **trickle이 꺼져 있으니 재시작 SDP도 후보를 다 모은 뒤 보낸다**: `setLocalDescription` 직전 `_armIceGather()`, 보내기 전 `_waitForIceGatherAndGetLocalSdp()`(최대 5초). 캐시된 gathering 상태를 보지 않는다(재시작 직후엔 이전 라운드의 Complete가 남아 있다).
+- **trickle이 꺼져 있으니 재시작 SDP도 한 라운드를 기다린 뒤 보낸다**: `setLocalDescription` 직전 `_armIceGather()`, 보내기 전 `_waitForIceGatherAndGetLocalSdp()`. 캐시된 gathering 상태를 보지 않는다(재시작 직후엔 이전 라운드의 Complete가 남아 있다). 라운드가 끝나는 때는 §9.6.
 - 시도: 최대 3번, 보낸 뒤 10·12·15초 기다림. 다 쓰면(또는 받는 쪽 마감) `call_end` reason `failed`를 상대에게 보내고 끝.
 
 ```dart
@@ -700,6 +725,18 @@ await _signaling.sendSealedSignaling(
 ```
 
 설계: `Documentation/TO-DO/2026-11-30-turn-refresh-ice-restart-design.md`. 시험: `test/core/call/call_ice_restart_test.dart`.
+
+### 9.6 후보 모으기 라운드가 끝나는 때 (2026-12-14)
+
+trickle이 꺼져 있어 SDP(처음 offer, 모든 answer, 재시작 offer)는 그 라운드에서 모은 후보를 담아 한 번에 보낸다. 라운드는 셋 중 먼저 오는 것에서 끝난다.
+
+1. **Complete** — libwebrtc가 모든 서버의 응답(또는 포기)을 받았을 때.
+2. **Settle** — relay 후보가 하나라도 들어온 뒤, 새 후보 없이 `CallService.iceGatherSettle`(500 ms)이 지났을 때(`_restartIceSettle`: 후보마다 타이머를 다시 건다). relay 후보가 없으면 settle하지 않는다 — 대칭 NAT에서 연결을 지키는 것은 relay이기 때문.
+3. **Timeout** — `iceGatherTimeout`(5초). 그때까지 모은 SDP를 보낸다.
+
+**이유 (2026-12-14 측정)**: Complete는 모든 포트가 끝나야 온다. TURN 서버가 UDP로 답하지 않으면 그 할당은 libwebrtc의 STUN 재전송(약 40초) 동안 열려 있고, Android는 loopback·IPv6 네트워크에도 포트를 만들어 그쪽 UDP 할당도 매달린다. 에뮬레이터에서 쓸 만한 후보(host·srflx·TCP/TLS relay)는 0.4초 안에 다 들어왔는데 Complete는 30초 넘게 오지 않았고, 그래서 모든 offer·answer가 5초를 꽉 채워 기다렸다(갤럭시 실기도 발신 → 연결음 5.2~6.4초). Settle 뒤엔 거는 쪽 0.6초, 받는 쪽 0.8초에 보낸다.
+
+**잃는 것**: settle 뒤에 늦게 오는 후보는 SDP에 없다(정상 서버의 relay는 0.14초 안에 온다). 진단: debug/profile 빌드는 후보마다 `ICE candidate +Nms type/protocol`, 라운드 끝에 `ICE gather settled|timeout`과 getStats의 로컬 후보(종류·전송·relay 전송·서버 URL)를 찍는다 — 주소는 찍지 않는다.
 
 ---
 
@@ -903,4 +940,7 @@ Phase E (PushKit/CallKit/ConnectionService)
 | 2026-12-11 | R-03 (F-27, 2026-12-10 보안 보고서): ORG_UNPROVEN_POLICY block에서 확인 안 된 거는 쪽의 초대 — 거절·울림 시한 경로의 `parseEnvelope`도 정책을 적용해 null(아무것도 보내지 않고 창만 닫음, 초대의 증명은 먼저 처리), 메인 isolate가 초대를 읽으면 그 callId의 시스템 창을 조용히 닫는다(`CallSignalingEvent.orgRefused` → `CallService._closeRefusedInvite` → 좁힌 Fix B, 부재중 행 없음). 메인 isolate가 돌지 않는 잠긴 기기는 사용자가 누를 때까지 울린다. 설계 `Documentation/TO-DO/2026-12-10-r02-r03-org-key-state-proofs.md`. |
 | 2026-12-11 | QA-13 — 통화 신호가 봉인한 받는 쪽 신원 키(`recipientIdentityKey`)를 함께 보낸다. 받는 쪽이 새 기기로 복원해 키가 바뀌었으면 서버가 `RECIPIENT_KEY_CHANGED`로 거절(중계·푸시 없음), 거는 쪽은 키를 다시 찾아 한 번 더 보낸다. §3.4·§3.5. 거는 쪽 메타데이터는 늘지 않는다(받는 쪽의 공개 키). |
 | 2026-12-13 | I-1 — 울리는 동안 초대 읽기(이름이 울릴 때부터), 가져오기는 창마다 한 번, SC-37을 모든 시스템 창 받기로, 울림 시간 초과 call_end는 보증한 계정에만(D-3), 서버 S-1(가져간 통화 표시로 Android 취소 푸시 유지). §2.6.1. 설계 `Documentation/TO-DO/2026-12-13-i1-ringing-caller-name-design.md`. |
+| 2026-12-14 | 보안 변경분 검토(2026-12-13) — DR-1: "Require PIN for calls"로 미룬 받기는 그 창에 묶인다(한 번에 하나, 창이 닫히거나 거절·ENDED·65초면 취소, 잠금 해제 때 플러그인이 그 창을 "받음"으로 가질 때만, 묶인 통화는 거는 쪽까지 확인). DR-3: PIN 필요 + 잠금이면 앱 안 수신 화면은 잠금 위에 그려지지 않고, 그 받기(`acceptInAppCall`)는 잠금 중 버린다. DR-8: 플러그인 ENDED는 `CallKitAction.ended` — 울리던 창의 ENDED(백그라운드 취소 푸시)는 거절이 아니다(call_end 없음), 사용자가 받은 창의 ENDED만 사용자 종료. 문서 `Documentation/TO-DO/2026-12-13-security-delta-review.md`. |
+| 2026-12-14 | §9.6 신설 — 후보 모으기 라운드는 Complete·settle(relay 후보가 있고 500 ms 새 후보 없음)·5초 중 먼저 오는 것에서 끝난다. 응답 없는 TURN UDP 할당이 모든 SDP를 5초 붙잡던 것(측정: 쓸 만한 후보 0.4초, Complete 30초 넘게 안 옴). 라운드 진단 로그(주소 없음) 추가. 시험 `call_ice_gather_settle_test.dart` |
+| 2026-12-15 | §3.3.2 신설 — 연결이 없을 때의 신호. 잠긴 아이폰이 PushKit으로 깨어나 받으면 `call_answer`·`rtc_answer`가 5초 재연결 공백에 `NOT_CONNECTED`로 버려져 거는 쪽이 30초 울리던 것(2026-12-15 실기 3회, `log collect`로 확정). 망 끊김은 바로 재연결, 핸드셰이크 단일화, 수신 창에서 미리 연결, 봉인 전 연결 대기, 수신자별 순서, 같은 봉투 한 번 재전송(invite·end 제외), 통화 취소·20초 창, 받기 한 번·먼저 connecting, 첫 응답 실패는 `failed`, 큐·거절 비대기. 앱만 바뀜(서버·전송 형식 그대로). |
 | 2026-11-23 | **`includesCallsInRecents` 위반 수정**(§7.1·§7.3·§10) — iOS의 어느 경로도 값을 넘기지 않았고 포크 기본값이 `true`여서 통화가 Phone 앱 최근 기록에 남았다. PushKit dict·모든 `IOSParams`에 `false` 명시, 포크 `Call.swift` 기본값 `false`, 포크 Dart `IOSParams`에 필드 추가. **시스템 통화 화면의 이름 설정**(§2.6.1, 오너 결정, 기본 켜짐) — 모든 창은 익명으로 띄우고, 메인 isolate가 복호한 뒤 켜져 있으면 기기의 이름으로 `updateCallerName`(포크 새 메서드: iOS `CXCallUpdate.localizedCallerName`, Android Telecom 표시 이름·알림·전체 화면, 이름은 메모리에만). 꺼지면 "SnowChat Call"만(Android 메인 isolate 경로 포함). iOS 발신 창도 설정을 따르고 handle은 비운다(snowId 없음). 포크의 Telecom 로그에서 이름 제거. |

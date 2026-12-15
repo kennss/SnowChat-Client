@@ -8,7 +8,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-11-23
-/// @lastUpdated 2026-12-09 (the "⚠ Unconfirmed" mark — §6.4). Earlier 2026-12-06 (owner decision A: on iOS the safety number joins the system call UI line once known —
+/// @lastUpdated 2026-12-15 (the signaling fake takes the wait arguments of a send (cancel, waitUntil, connectWait)). Earlier 2026-12-09 (the "⚠ Unconfirmed" mark — §6.4). Earlier 2026-12-06 (owner decision A: on iOS the safety number joins the system call UI line once known —
 ///              "4781 · Alice", "SnowChat Call · 4781" with the name off, nothing new for the same number,
 ///              Android unchanged). Earlier 2026-12-01 (SC-36: a PushKit window is named only once the plugin's window list
 ///              says it is this call's — the fake lists its windows with their call ids).
@@ -42,6 +42,9 @@ class _Signaling extends Fake implements CallSignaling {
     required String recipientSnowchatId,
     required String eventType,
     required Map<String, dynamic> innerPayload,
+    Future<void>? cancel,
+    Future<void>? waitUntil,
+    Duration connectWait = CallSignaling.defaultConnectWait,
   }) async =>
       const SendResult.accepted();
 }

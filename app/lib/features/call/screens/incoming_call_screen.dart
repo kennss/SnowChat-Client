@@ -6,7 +6,8 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-04-17
-/// @lastUpdated 2026-12-09 (the caller's organisation status — §6.4). Earlier 2026-04-26 (header + inline English translation; UI: portrait lock + Stack/Center layout)
+/// @lastUpdated 2026-12-14 (DR-3: Accept goes through CallNotifier.acceptInAppCall — not past the passcode when
+///              "Require PIN for calls" asks for it). Earlier 2026-12-09 (the caller's organisation status — §6.4). Earlier 2026-04-26 (header + inline English translation; UI: portrait lock + Stack/Center layout)
 ///
 /// @functions
 ///  - IncomingCallScreen.build(): incoming-call UI
@@ -137,7 +138,8 @@ class _IncomingCallScreenState extends ConsumerState<IncomingCallScreen> {
                             final localAlwaysRelay = ref
                                 .read(settingsProvider)
                                 .callAlwaysRelay;
-                            ref.read(callProvider.notifier).acceptCall(
+                            // DR-3: never past the passcode when it is required.
+                            ref.read(callProvider.notifier).acceptInAppCall(
                                 localAlwaysRelay: localAlwaysRelay);
                           },
                           child:

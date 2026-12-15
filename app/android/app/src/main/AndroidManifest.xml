@@ -78,12 +78,25 @@
              way (D15). Dart's app lock covers everything but the call screen
              while the app is over the keyguard, and a call that ends there
              finishes the Activity (SystemNavigator.pop()).
+
+             autoRemoveFromRecents (2026-12-14): a task whose MainActivity has
+             finished leaves Recents. With taskAffinity="" a launch looks for an
+             existing task by component and skips tasks with no live activity,
+             so after a finish (Back at the root, or SystemNavigator.pop() after
+             a call on the keyguard) the launcher starts MainActivity in a new
+             task, and the old, empty task stayed in Recents. Opening that old
+             card restored its task with a second MainActivity — a second
+             FlutterEngine in the same process: two sockets with one device id
+             replaced each other every few seconds and calls failed both ways.
+             MainActivity.removeEmptyTasks() clears such cards left by builds
+             without this attribute.
         -->
         <activity
             android:name=".MainActivity"
             android:exported="true"
             android:launchMode="singleTask"
             android:taskAffinity=""
+            android:autoRemoveFromRecents="true"
             android:theme="@style/LaunchTheme"
             android:configChanges="orientation|keyboardHidden|keyboard|screenSize|smallestScreenSize|locale|layoutDirection|fontScale|screenLayout|density|uiMode"
             android:hardwareAccelerated="true"

@@ -9,7 +9,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-11-21
-/// @lastUpdated 2026-12-11 (R-03, F-27: the organisation block policy on the decline path and the refused-invite
+/// @lastUpdated 2026-12-15 (the socket fake is connected: isReadyToSend, waitConnected, reconnectNow). Earlier 2026-12-11 (R-03, F-27: the organisation block policy on the decline path and the refused-invite
 ///              event). Earlier 2026-12-09 (Sealed Sender v3: seal takes the sending identity; unseal the receiving one and the context; certificates for an identity key). Earlier 2026-11-29 (A-14: decrypt takes the sealed certificate's identity key — certifiedIdentityKey). Earlier 2026-11-22 (SealedSenderService takes trustedServerKeys). Earlier 2026-11-21
 ///
 /// @functions
@@ -64,6 +64,18 @@ class _Sessions extends Fake implements SignalSessionManager {
 }
 
 class _Socket extends Fake implements SocketManager {
+  /// Connected: a signal goes at once (no wait for a connection).
+  @override
+  bool get isReadyToSend => true;
+
+  @override
+  Future<bool> waitConnected({required Duration timeout, Future<void>? cancel}) async => true;
+
+  int reconnects = 0;
+
+  @override
+  void reconnectNow(String why) => reconnects++;
+
   final StreamController<Map<String, dynamic>> incoming =
       StreamController<Map<String, dynamic>>.broadcast();
 

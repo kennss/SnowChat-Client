@@ -3,7 +3,9 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-03-29
-/// @lastUpdated 2026-12-11 (QA-19: the store's encode and seal are MainIsolateProbe phases). Earlier 2026-12-10 (R-06: the unused _archiveDecryptDirty flag removed — SignalSessionManager now retries a failed store write; F-09 — base-key states kept 2 x the largest Sealed Sender window (16 days), derived
+/// @lastUpdated 2026-12-15 (clearIdentity(): the whole Signal identity leaves memory — W-21, the deleted identity's Ed25519
+///              key is not reused by the next account; W-20 D1, an identity another account holds is replaced).
+///              Earlier 2026-12-11 (QA-19: the store's encode and seal are MainIsolateProbe phases). Earlier 2026-12-10 (R-06: the unused _archiveDecryptDirty flag removed — SignalSessionManager now retries a failed store write; F-09 — base-key states kept 2 x the largest Sealed Sender window (16 days), derived
 ///              from the windows; F-11 — the opened journal capped at 4 MiB as well as 2,000 entries, an entry living
 ///              the largest window (8 days), a dropped plaintext zeroed, also on clearAllSessions and a reload (A4);
 ///              A1 — a message that does not parse is a MalformedMessageException (strict JSON object, strict hex,
@@ -31,6 +33,7 @@
 /// @functions
 ///  - SignalProtocolService: Pure Dart Signal Protocol implementation class
 ///  - SignalProtocolService.generateIdentityKeyPair(): Generate X25519 identity keypair
+///  - SignalProtocolService.clearIdentity(): Drop the identity, its prekeys, sessions, binding and store key from memory
 ///  - SignalProtocolService.generateSignedPreKey(): Generate a signed prekey
 ///  - SignalProtocolService.generateOneTimePreKeys(): Generate a batch of one-time prekeys
 ///  - SignalProtocolService.hasOneTimePreKey(keyId): whether a one-time prekey is still held (tests)
@@ -467,6 +470,34 @@ class SignalProtocolService {
     // Do NOT clear _signedPreKeys and _oneTimePreKeys — they are needed
     // by _deriveReceivedSession() to process incoming prekey messages.
     debugPrint('[SignalProtocolService] All sessions cleared (prekeys kept)');
+  }
+
+  /// Drop this device's Signal identity from memory: the X25519 pair and the
+  /// Ed25519 signing key (both zeroed), the registration id, every signed and
+  /// one-time prekey with its acceptance record, every session and the peer
+  /// keys learned from them, our binding, and the store key derived from the
+  /// old private key. The next [generateIdentityKeyPair] makes each of them
+  /// anew — it reuses an Ed25519 key only while one is held here.
+  ///
+  /// W-21: an identity deleted with its account must not leave its Ed25519 key
+  /// to the next account made on this install (the directory would link the
+  /// two). W-20 D1: an identity key another account holds is replaced.
+  void clearIdentity() {
+    clearAllSessions();
+    _remoteIdentityKeys.clear();
+    _signedPreKeys.clear();
+    _spkAcceptedAtMs.clear();
+    _spkSupersededAtMs.clear();
+    _oneTimePreKeys.clear();
+    _identityKeyPair?.privateKey.fillRange(0, _identityKeyPair!.privateKey.length, 0);
+    _identityKeyPair = null;
+    _identitySigningKeySeed?.fillRange(0, _identitySigningKeySeed!.length, 0);
+    _identitySigningKeySeed = null;
+    _identityVerifyKey = null;
+    _registrationId = null;
+    _localBinding = null;
+    _storeEncryptionKey = null;
+    debugPrint('[SignalProtocolService] Identity cleared');
   }
 
   // ---------------------------------------------------------------------------

@@ -2,17 +2,20 @@
 /// @description BackupScreen (QA-22): the recovery phrase is shown only after the app
 ///              passcode — a wrong entry shows nothing and says how many attempts are
 ///              left, a running wait is reported without a check, the right one reads
-///              the phrase (behind tap-to-reveal), and leaving the app locks it again.
+///              the phrase (behind tap-to-reveal), and leaving the app locks it again. DR-12: leaving
+///              while the passcode is checked opens nothing.
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-12-11
-/// @lastUpdated 2026-12-11
+/// @lastUpdated 2026-12-14 (DR-12: a check in flight when the app is left)
 ///
 /// @functions
-///  - _Store: a PasscodeStore that records each check (no KDF)
+///  - _Store: a PasscodeStore that records each check (no KDF); [hold] keeps the answer back
 ///  - _Identity: an IdentityManager whose phrase is fixed and counts its reads
 ///  - main(): the cases
 library;
+
+import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -31,6 +34,9 @@ class _Store extends PasscodeStore {
   final Duration lockedOut;
   final checked = <String>[];
 
+  /// When set, a check answers only once it completes (the KDF still runs).
+  Completer<void>? hold;
+
   @override
   Future<PasscodeKind?> kind() async => PasscodeKind.numeric6;
 
@@ -38,6 +44,7 @@ class _Store extends PasscodeStore {
   Future<PasscodeCheck> check(String entry) async {
     if (lockedOut > Duration.zero) return PasscodeLockedOut(lockedOut);
     checked.add(entry);
+    await hold?.future;
     if (entry == _right) return const PasscodeAccepted();
     return const PasscodeRejected(wait: Duration.zero, attemptsLeft: 4);
   }
@@ -118,6 +125,29 @@ void main() {
     await tester.tap(find.text('Tap to reveal'));
     await tester.pumpAndSettle();
     expect(find.textContaining('alpha'), findsWidgets);
+  });
+
+  testWidgets('DR-12: leaving the app while the passcode is checked opens nothing', (tester) async {
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    final r = await pump(tester);
+    r.store.hold = Completer<void>();
+    await tester.enterText(find.byKey(const ValueKey('backup-passcode')), '123456');
+    await tester.pump();
+    await tester.tap(find.text('Show recovery phrase'));
+    await tester.pump();
+    // Left while the check runs.
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+    r.store.hold!.complete();
+    await tester.pump();
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pumpAndSettle();
+    expect(r.identity.reads, 0, reason: 'the words are not read');
+    expect(find.text('Tap to reveal'), findsNothing);
+    expect(find.text('Show recovery phrase'), findsOneWidget);
   });
 
   testWidgets('leaving the app locks the screen again', (tester) async {

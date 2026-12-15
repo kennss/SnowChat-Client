@@ -5,7 +5,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-12-09
-/// @lastUpdated 2026-12-09
+/// @lastUpdated 2026-12-15 (AuthService takes replaceSignalIdentity — never called on these answers)
 library;
 
 import 'package:dio/dio.dart';
@@ -48,6 +48,7 @@ void main() {
       apiClient: _Refusing({'error': {'code': 'ACCOUNT_SUSPENDED', 'message': 'This account is suspended'}}),
       identityManager: identity,
       secureStorage: storage,
+      replaceSignalIdentity: () async => fail('the identity is not replaced on this answer'),
     );
     await expectLater(auth.authenticate(), throwsA(isA<AccountSuspended>()));
     expect(accountSuspended.value, isTrue);
@@ -58,6 +59,7 @@ void main() {
       apiClient: _Refusing({'error': {'code': 'FORBIDDEN', 'message': 'Account deletion in progress'}}),
       identityManager: identity,
       secureStorage: storage,
+      replaceSignalIdentity: () async => fail('the identity is not replaced on this answer'),
     );
     await expectLater(auth.authenticate(), throwsA(isA<DioException>()));
     expect(accountSuspended.value, isFalse);

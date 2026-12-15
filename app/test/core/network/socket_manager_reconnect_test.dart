@@ -8,12 +8,18 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-12-09
-/// @lastUpdated 2026-12-09
+/// @lastUpdated 2026-12-15 (a network drop — transport close / error, ping timeout — reconnects at once the first
+///              time, a server disconnect after 5 s, a disconnect this app made never; the backoff resets only after a
+///              connection held 30 s; connectNow / reconnectNow / waitConnected)
 ///
 /// @functions
 ///  - main(): the cases above
-///  - _Socket / _Manager: record the handlers SocketManager registers, fire events
+///  - _Socket / _Manager: record the handlers SocketManager registers, fire events; [connected] is what the
+///    library would say, [disconnects] counts the app's disconnects
 library;
+
+import 'dart:async';
+import 'dart:math' show Random;
 
 import 'package:fake_async/fake_async.dart';
 import 'package:flutter/services.dart';
@@ -32,6 +38,11 @@ class _Socket extends Fake implements sio.Socket {
   String? get id => 'test';
 
   @override
+  bool connected = false;
+
+  int disconnects = 0;
+
+  @override
   Function() on(String event, dynamic Function(dynamic) handler) {
     handlers[event] = handler;
     return () => handlers.remove(event);
@@ -41,7 +52,10 @@ class _Socket extends Fake implements sio.Socket {
   late sio_manager.Manager io = _Manager(this);
 
   @override
-  sio.Socket disconnect() => this;
+  sio.Socket disconnect() {
+    disconnects++;
+    return this;
+  }
 
   @override
   void dispose() {}
@@ -65,14 +79,19 @@ void main() {
   const networkError = 'HttpException: Connection closed before full header was received';
 
   /// A manager whose connect() asks for a token and stops there (the count says how often it tried).
-  ({SocketManager manager, _Socket socket, List<String?> asks}) make() {
+  ({SocketManager manager, _Socket socket, List<String?> asks}) make({
+    bool hang = false,
+    String? Function()? token,
+  }) {
     final asks = <String?>[];
     final manager = SocketManager(
-      tokenProvider: () => 'access',
-      ensureFreshToken: ({String? rejectedAccess}) async {
+      tokenProvider: token ?? () => 'access',
+      ensureFreshToken: ({String? rejectedAccess}) {
         asks.add(rejectedAccess);
-        return null;
+        // hang: the token refresh never answers — connect() stays in flight.
+        return hang ? Completer<String?>().future : Future<String?>.value();
       },
+      random: Random(1),
     );
     final socket = _Socket();
     manager.attachForTest(socket);
@@ -100,15 +119,179 @@ void main() {
     });
   });
 
-  test('a connection resets the backoff', () {
+  test('a connection that held 30 s resets the backoff; one that drops at once does not', () {
     fakeAsync((async) {
       final m = make();
       m.socket.fire('connect_error', networkError);
       async.elapse(const Duration(seconds: 5));
+      expect(m.asks.length, 1);
       m.socket.fire('connect', null);
       m.socket.fire('connect_error', networkError);
+      async.elapse(const Duration(seconds: 9));
+      expect(m.asks.length, 1, reason: 'a connection that did not hold: still backing off (10 s)');
+      async.elapse(const Duration(seconds: 1));
+      expect(m.asks.length, 2);
+      m.socket.fire('connect', null);
+      async.elapse(SocketManager.stableConnection);
+      m.socket.fire('connect_error', networkError);
       async.elapse(const Duration(seconds: 5));
-      expect(m.asks.length, 2, reason: 'back to 5 s after a connection');
+      expect(m.asks.length, 3, reason: 'back to 5 s after a connection that held');
+      m.manager.dispose();
+    });
+  });
+
+  test('a network drop reconnects at once the first time (within 500 ms), then backs off from 5 s', () {
+    fakeAsync((async) {
+      final m = make();
+      m.socket.fire('disconnect', 'transport close');
+      async.elapse(const Duration(milliseconds: SocketManager.immediateRetryJitterMs));
+      expect(m.asks.length, 1, reason: 'at once');
+      m.socket.fire('connect', null);
+      m.socket.fire('disconnect', 'ping timeout');
+      async.elapse(const Duration(seconds: 4));
+      expect(m.asks.length, 1, reason: 'the immediate retry is spent until a connection holds');
+      async.elapse(const Duration(seconds: 1));
+      expect(m.asks.length, 2);
+      m.manager.dispose();
+    });
+  });
+
+  test('after a connection held, a network drop is immediate again', () {
+    fakeAsync((async) {
+      final m = make();
+      m.socket.fire('disconnect', 'transport error');
+      async.elapse(const Duration(seconds: 1));
+      m.socket.fire('connect', null);
+      async.elapse(SocketManager.stableConnection);
+      m.socket.fire('disconnect', 'transport close');
+      async.elapse(const Duration(milliseconds: SocketManager.immediateRetryJitterMs));
+      expect(m.asks.length, 2);
+      m.manager.dispose();
+    });
+  });
+
+  test('a server disconnect waits 5 s; a disconnect this app made is not retried', () {
+    fakeAsync((async) {
+      final m = make();
+      m.socket.fire('disconnect', 'io server disconnect');
+      async.elapse(const Duration(seconds: 4));
+      expect(m.asks, isEmpty, reason: 'the server ended it: not at once');
+      async.elapse(const Duration(seconds: 1));
+      expect(m.asks.length, 1);
+
+      final c = make();
+      c.socket.fire('disconnect', 'io client disconnect');
+      c.socket.fire('disconnect', 'forced close');
+      async.elapse(const Duration(seconds: 60));
+      expect(c.asks, isEmpty);
+      m.manager.dispose();
+      c.manager.dispose();
+    });
+  });
+
+  test('connectNow connects at once and cancels the scheduled retry; a connect in flight is not started again', () {
+    fakeAsync((async) {
+      final m = make(hang: true);
+      m.socket.fire('disconnect', 'io server disconnect');
+      m.manager.connectNow('test');
+      async.flushMicrotasks();
+      expect(m.asks.length, 1, reason: 'at once');
+      m.manager.connectNow('test');
+      async.elapse(const Duration(seconds: 60));
+      expect(m.asks.length, 1, reason: 'one connect in flight; the 5 s retry was cancelled');
+      m.manager.dispose();
+    });
+  });
+
+  test('connectNow does nothing when connected or without a token', () {
+    fakeAsync((async) {
+      final m = make();
+      m.socket.connected = true;
+      m.manager.connectNow('test');
+      final n = make(token: () => null);
+      n.manager.connectNow('test');
+      async.elapse(const Duration(seconds: 1));
+      expect(m.asks, isEmpty);
+      expect(n.asks, isEmpty);
+      m.manager.dispose();
+      n.manager.dispose();
+    });
+  });
+
+  group('waitConnected', () {
+    test('true at once when connected', () {
+      fakeAsync((async) {
+        final m = make();
+        m.socket.connected = true;
+        bool? got;
+        m.manager.waitConnected(timeout: const Duration(seconds: 10)).then((v) => got = v);
+        async.flushMicrotasks();
+        expect(got, isTrue);
+        expect(m.asks, isEmpty, reason: 'no connect');
+        m.manager.dispose();
+      });
+    });
+
+    test('starts a connect and answers true when the connection comes', () {
+      fakeAsync((async) {
+        final m = make();
+        bool? got;
+        m.manager.waitConnected(timeout: const Duration(seconds: 10)).then((v) => got = v);
+        async.elapse(const Duration(seconds: 1));
+        expect(m.asks.length, 1, reason: 'connectNow');
+        expect(got, isNull);
+        m.socket.connected = true;
+        m.socket.fire('connect', null);
+        async.flushMicrotasks();
+        expect(got, isTrue);
+        m.manager.dispose();
+      });
+    });
+
+    test('false when the time runs out, or when cancelled', () {
+      fakeAsync((async) {
+        final m = make();
+        bool? timedOut;
+        bool? cancelled;
+        final cancel = Completer<void>();
+        m.manager.waitConnected(timeout: const Duration(seconds: 10)).then((v) => timedOut = v);
+        m.manager
+            .waitConnected(timeout: const Duration(seconds: 10), cancel: cancel.future)
+            .then((v) => cancelled = v);
+        async.elapse(const Duration(seconds: 2));
+        cancel.complete();
+        async.flushMicrotasks();
+        expect(cancelled, isFalse);
+        expect(timedOut, isNull);
+        async.elapse(const Duration(seconds: 8));
+        expect(timedOut, isFalse);
+        m.manager.dispose();
+      });
+    });
+
+    test('false at once when no connection can come (no token)', () {
+      fakeAsync((async) {
+        final m = make(token: () => null);
+        bool? got;
+        m.manager.waitConnected(timeout: const Duration(seconds: 10)).then((v) => got = v);
+        async.flushMicrotasks();
+        expect(got, isFalse);
+        m.manager.dispose();
+      });
+    });
+  });
+
+  test('reconnectNow drops a socket that looks connected and connects again', () {
+    fakeAsync((async) {
+      final m = make();
+      m.socket.connected = true;
+      m.socket.fire('connect', null);
+      expect(m.manager.isReadyToSend, isTrue);
+      m.manager.reconnectNow('test');
+      async.flushMicrotasks();
+      expect(m.socket.disconnects, 1, reason: 'the dead socket is closed');
+      expect(m.manager.isReadyToSend, isFalse);
+      expect(m.asks.length, 1, reason: 'a new connect');
       m.manager.dispose();
     });
   });

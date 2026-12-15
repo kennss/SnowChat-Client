@@ -9,7 +9,15 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-12-09
-/// @lastUpdated 2026-12-11 (ofProfile derives the id of a profile from before R-02 (no ORG_ID) from its first key — moved here from ServerProfile, which the release gate runs without packages; R-02: ORG_ID pinned — never the hash of the first key; ORG_REVOKED_KEYS; the device keeps the
+/// @lastUpdated 2026-12-14 (DR-10: the revoked keys a build before R-02 (1022) had applied are carried from its key-list
+///              entry into their own entry and stay revoked — the entry was deleted unread before, so an upgraded
+///              device trusted a revoked key again until the server showed the revoke; OrgKeyStateStore.effectivePins).
+///              DR-5, security delta review 2026-12-13: a rotate is kept only when it can take effect in
+///              this build — its old key pinned active or reserve, its new key a pinned reserve key; a revoke (the
+///              recovery key signs) is never refused for its seq or for the cap — one stolen key and the server could
+///              fill seqs with rotates between unpinned keys and so refuse a later honest revoke; statements are told
+///              apart by their bytes, not their seq, and at one seq a revoke folds before a rotate).
+///              Earlier 2026-12-11 (ofProfile derives the id of a profile from before R-02 (no ORG_ID) from its first key — moved here from ServerProfile, which the release gate runs without packages; R-02: ORG_ID pinned — never the hash of the first key; ORG_REVOKED_KEYS; the device keeps the
 ///              accepted statements, not a derived key list, and folds them with the build's pins on every load — a
 ///              revoke applies whatever the gaps and no statement blocks another; the refresh reads the whole chain)
 ///
@@ -19,7 +27,8 @@
 ///  - parseOrgKeyStatement(): a rotate (258 bytes) or a revoke (202 bytes), or null
 ///  - acceptOrgKeyStatement(): whether a statement may be kept (null) or the problem
 ///  - orgKeyStateOf(): the keys in force after the accepted statements
-///  - OrgKeyStateStore: the accepted statements in secure storage (load / statements / keep)
+///  - OrgKeyStateStore: the accepted statements in secure storage (load / statements / keep), and the revoked keys
+///    carried from a build before R-02 (effectivePins — DR-10)
 ///  - refreshOrgKeyState(): read GET /org/keys from the start, keep what is accepted, fold — the state and whether
 ///    the keys in force or the revoked keys changed
 ///
@@ -27,8 +36,10 @@
 ///  - Fold, from revoked = pins.revoked: rotate — old in force, new a pinned reserve key, not revoked → new in force;
 ///    revoke — the revoked key is revoked (always), its new key in force when pinned active or reserve, not revoked
 ///    and not the revoked key. In force = (pins.active ∪ added) \ revoked.
-///  - A rotate is kept only when its old key is one this organisation knows (pinned, or named by a kept
-///    statement): a rotate between keys nobody pinned is never stored. At most [orgMaxKeptStatements].
+///  - DR-5: a rotate is kept only when it can take effect in this build (old key pinned active or reserve, new key a
+///    pinned reserve key, the two differ) and its seq is not held; at most [orgMaxKeptStatements] rotates. A revoke
+///    (signed by the recovery key) is kept whatever seq it names and however many are kept — only one with the same
+///    bytes is not kept twice. At one seq, a revoke folds before a rotate.
 ///  - Nothing here logs keys.
 library;
 
@@ -187,11 +198,13 @@ bool _same(Uint8List a, Uint8List b) {
 
 enum OrgKeyStatementProblem { organisation, seq, signature }
 
-/// Whether [s] may be kept next to [accepted]: this organisation, a seq not held yet, its signatures (the
-/// server's acceptKeyStatement). Null when it may.
+/// Whether [s] may be kept next to [accepted]: this organisation, a seq from 1, its signatures (the server's
+/// acceptKeyStatement). A rotate's seq must not be held yet; a revoke's may be (DR-5: a revoke signed by the
+/// recovery key is never refused because of what else holds its seq). Null when it may.
 OrgKeyStatementProblem? acceptOrgKeyStatement(OrgKeyPins pins, List<OrgKeyStatement> accepted, OrgKeyStatement s) {
   if (!_same(s.orgId, pins.orgId)) return OrgKeyStatementProblem.organisation;
-  if (s.seq < 1 || accepted.any((a) => a.seq == s.seq)) return OrgKeyStatementProblem.seq;
+  if (s.seq < 1) return OrgKeyStatementProblem.seq;
+  if (s is OrgRotateStatement && accepted.any((a) => a.seq == s.seq)) return OrgKeyStatementProblem.seq;
   final ok = switch (s) {
     OrgRotateStatement() =>
       verifyEd25519Strict(s.oldPub, s.message, s.sigOld) && verifyEd25519Strict(s.newPub, s.message, s.sigNew),
@@ -209,7 +222,7 @@ OrgKeyState orgKeyStateOf(OrgKeyPins pins, List<OrgKeyStatement> accepted) {
   final added = <String>{};
   Set<String> inForce() => {...active, ...added}.where((k) => !revoked.contains(k)).toSet();
   var seq = 0;
-  for (final s in [...accepted]..sort((a, b) => a.seq.compareTo(b.seq))) {
+  for (final s in [...accepted]..sort(_foldOrder)) {
     if (s.seq > seq) seq = s.seq;
     switch (s) {
       case OrgRotateStatement():
@@ -226,28 +239,114 @@ OrgKeyState orgKeyStateOf(OrgKeyPins pins, List<OrgKeyStatement> accepted) {
   return OrgKeyState(seq: seq, active: inForce().toList(), revoked: revoked.toList());
 }
 
-/// The keys this organisation knows: pinned in any role but recovery, or named by a kept statement.
-Set<String> _knownKeys(OrgKeyPins pins, List<OrgKeyStatement> accepted) => {
-      for (final k in [...pins.active, ...pins.reserve, ...pins.revoked]) _hex(k),
-      for (final s in accepted)
-        ...switch (s) {
-          OrgRotateStatement() => [_hex(s.oldPub), _hex(s.newPub)],
-          OrgRevokeStatement() => [_hex(s.revokedPub), _hex(s.newPub)],
-        },
+/// Seq order; at one seq (only a revoke can share one — DR-5) the revoke first.
+int _foldOrder(OrgKeyStatement a, OrgKeyStatement b) {
+  final bySeq = a.seq.compareTo(b.seq);
+  if (bySeq != 0) return bySeq;
+  if (a is OrgRevokeStatement && b is! OrgRevokeStatement) return -1;
+  if (b is OrgRevokeStatement && a is! OrgRevokeStatement) return 1;
+  return 0;
+}
+
+/// DR-5: whether a rotate can take effect in this build — its old key pinned active or reserve, its new key a
+/// pinned reserve key, the two different. Any other rotate is never kept: it changes nothing here, and kept it
+/// would hold a seq.
+bool _rotateCanTakeEffect(OrgKeyPins pins, OrgRotateStatement s) {
+  final oldH = _hex(s.oldPub);
+  final newH = _hex(s.newPub);
+  if (oldH == newH) return false;
+  final reserve = {for (final k in pins.reserve) _hex(k)};
+  final pinned = {for (final k in pins.active) _hex(k), ...reserve};
+  return pinned.contains(oldH) && reserve.contains(newH);
+}
+
+/// Whether [s] may join [kept] (accepted already): a rotate that can take effect, within the cap; a revoke always,
+/// unless the same statement is kept.
+bool _keepable(OrgKeyPins pins, List<OrgKeyStatement> kept, OrgKeyStatement s) => switch (s) {
+      OrgRotateStatement() => _rotateCanTakeEffect(pins, s) &&
+          kept.whereType<OrgRotateStatement>().length < orgMaxKeptStatements,
+      OrgRevokeStatement() => !kept.any((k) => _same(k.bytes, s.bytes)),
     };
 
 /// The accepted statements in secure storage, for one organisation.
 class OrgKeyStateStore {
   static const String _key = 'org_key_chain';
 
-  /// The key-list format before R-02 (seq, active, revoked) — deleted, never read (no backward compatibility).
+  /// The key-list format before R-02 (seq, active, revoked). DR-10: its revoked keys are carried into
+  /// [_carriedKey] before it is deleted; nothing else of it is read.
   static const String _oldKey = 'org_key_state';
+
+  /// DR-10: the revoked keys carried from [_oldKey] ({orgId, revoked: [hex]}), kept for good.
+  static const String _carriedKey = 'org_key_revoked_carried';
 
   final SecureStorageService _storage;
   OrgKeyStateStore(this._storage);
 
+  /// DR-10: carry the revoked keys of a key-list entry from before R-02 (same organisation) into [_carriedKey],
+  /// then delete that entry.
+  Future<void> _carryOldEntry(OrgKeyPins pins) async {
+    final raw = await _storage.read(_oldKey);
+    if (raw == null) return;
+    try {
+      final json = jsonDecode(raw) as Map<String, dynamic>;
+      if (json['orgId'] == _hex(pins.orgId)) {
+        final old = [
+          for (final k in (json['revoked'] as List? ?? const []))
+            if (k is String && _isKeyHex(k)) k,
+        ];
+        if (old.isNotEmpty) {
+          final kept = await _carried(pins);
+          await _storage.write(
+              _carriedKey,
+              jsonEncode({
+                'orgId': _hex(pins.orgId),
+                'revoked': {...kept, ...old}.toList(),
+              }));
+        }
+      }
+    } on Object {
+      // An entry this build cannot read carries nothing.
+    }
+    await _storage.delete(_oldKey);
+  }
+
+  static bool _isKeyHex(String k) => RegExp(r'^[0-9a-f]{64}$').hasMatch(k);
+
+  /// The carried revoked keys of [pins]' organisation (hex).
+  Future<List<String>> _carried(OrgKeyPins pins) async {
+    final raw = await _storage.read(_carriedKey);
+    if (raw == null) return const [];
+    try {
+      final json = jsonDecode(raw) as Map<String, dynamic>;
+      if (json['orgId'] != _hex(pins.orgId)) return const [];
+      return [
+        for (final k in (json['revoked'] as List? ?? const []))
+          if (k is String && _isKeyHex(k)) k,
+      ];
+    } on Object {
+      return const [];
+    }
+  }
+
+  /// [pins] with the revoked keys carried from a build before R-02 added to its revoked keys (DR-10) — the pins
+  /// every fold of this device uses.
+  Future<OrgKeyPins> effectivePins(OrgKeyPins pins) async {
+    await _carryOldEntry(pins);
+    final carried = await _carried(pins);
+    if (carried.isEmpty) return pins;
+    final have = {for (final k in pins.revoked) _hex(k)};
+    return OrgKeyPins(
+      orgId: pins.orgId,
+      active: pins.active,
+      reserve: pins.reserve,
+      revoked: [...pins.revoked, for (final k in carried) if (!have.contains(k)) _unhex(k)],
+      recovery: pins.recovery,
+    );
+  }
+
   /// The statements kept for [pins]' organisation, in seq order.
   Future<List<OrgKeyStatement>> statements(OrgKeyPins pins) async {
+    await _carryOldEntry(pins);
     final raw = await _storage.read(_key);
     if (raw == null) return const [];
     try {
@@ -257,16 +356,25 @@ class OrgKeyStateStore {
       final out = <OrgKeyStatement>[];
       for (final text in list.whereType<String>()) {
         final s = parseOrgKeyStatement(base64Decode(text));
-        if (s != null && s.seq > 0 && !out.any((o) => o.seq == s.seq)) out.add(s);
+        if (s == null || s.seq < 1) continue;
+        // DR-5: told apart by their bytes — a revoke may share its seq with a rotate kept before it. A rotate
+        // that cannot take effect in this build (kept by an earlier one) is dropped.
+        if (out.any((o) => _same(o.bytes, s.bytes))) continue;
+        if (s is OrgRotateStatement &&
+            (!_rotateCanTakeEffect(pins, s) || out.any((o) => o is OrgRotateStatement && o.seq == s.seq))) {
+          continue;
+        }
+        out.add(s);
       }
-      return out..sort((a, b) => a.seq.compareTo(b.seq));
+      return out..sort(_foldOrder);
     } on Object {
       return const [];
     }
   }
 
-  /// The keys in force with this build's [pins].
-  Future<OrgKeyState> load(OrgKeyPins pins) async => orgKeyStateOf(pins, await statements(pins));
+  /// The keys in force with this build's [pins] (and the revoked keys carried from before R-02 — DR-10).
+  Future<OrgKeyState> load(OrgKeyPins pins) async =>
+      orgKeyStateOf(await effectivePins(pins), await statements(pins));
 
   /// Keep [statements] (already accepted) for [pins]' organisation.
   Future<void> keep(OrgKeyPins pins, List<OrgKeyStatement> statements) async {
@@ -289,7 +397,9 @@ Future<({OrgKeyState state, bool changed})> refreshOrgKeyState({
   required Future<List<String>> Function(int after) fetch,
 }) async {
   final kept = [...await store.statements(pins)];
-  final before = orgKeyStateOf(pins, kept);
+  // DR-10: the fold counts the revoked keys carried from a build before R-02.
+  final folding = await store.effectivePins(pins);
+  final before = orgKeyStateOf(folding, kept);
   var after = 0;
   var added = false;
   for (var page = 0; page < _maxPages; page++) {
@@ -303,18 +413,17 @@ Future<({OrgKeyState state, bool changed})> refreshOrgKeyState({
       }
       if (s == null) continue;
       if (s.seq > after) after = s.seq;
-      if (kept.length >= orgMaxKeptStatements || acceptOrgKeyStatement(pins, kept, s) != null) continue;
-      if (s is OrgRotateStatement && !_knownKeys(pins, kept).contains(_hex(s.oldPub))) continue;
+      if (acceptOrgKeyStatement(pins, kept, s) != null || !_keepable(pins, kept, s)) continue;
       kept.add(s);
       added = true;
     }
     if (batch.length < 100) break;
   }
   if (added) {
-    kept.sort((a, b) => a.seq.compareTo(b.seq));
+    kept.sort(_foldOrder);
     await store.keep(pins, kept);
   }
-  final state = orgKeyStateOf(pins, kept);
+  final state = orgKeyStateOf(folding, kept);
   final changed = state.active.toSet().difference(before.active.toSet()).isNotEmpty ||
       before.active.toSet().difference(state.active.toSet()).isNotEmpty ||
       state.revoked.toSet().difference(before.revoked.toSet()).isNotEmpty;

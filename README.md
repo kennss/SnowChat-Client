@@ -33,7 +33,7 @@ Side-load on Android 7.0 or later (arm64). Enable "Install from unknown sources"
 
 ### iOS
 
-TestFlight build available on request — email **kennt@calidalab.ai** with your Apple ID and we'll send the invitation.
+**[Join the TestFlight beta](https://testflight.apple.com/join/C6Kh7zma)** — open the link on your iPhone (TestFlight installs SnowChat and delivers updates). If the link does not work, email **kennt@calidalab.ai** with your Apple ID and we'll send an invitation.
 
 ---
 
@@ -58,7 +58,7 @@ To verify **reply quotes**: long-press any message → Reply → send. The new m
 - From a 1:1 conversation, tap the 📞 phone icon. Both peers can receive on locked screen (CallKit on iOS, Telecom ConnectionService on Android). Decline / accept / end-call all work cold-launch.
 
 ### What's *not* in this build
-- App Store iOS distribution — TestFlight only.
+- App Store iOS distribution — TestFlight beta only (public link above).
 - Korean UI — locked to English at the OS level for V1 (the CallKit banner stays consistent on Korean-locale devices).
 
 ---

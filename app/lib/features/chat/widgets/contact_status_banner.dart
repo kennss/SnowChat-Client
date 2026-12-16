@@ -1,7 +1,7 @@
 /// @file        contact_status_banner.dart
 /// @description The slim bar at the top of a 1:1 chat that says where the peer stands in this
 ///              user's friend list (design 2026-11-22-friend-graph-off-server §5.7, §5.1): not in
-///              the list ("Not in your friends" — Add / Block), a request this user sent ("Request
+///              the list ("Not in your friends" — Add / Block / Report), a request this user sent ("Request
 ///              sent"), a request the peer sent ("Wants to be your friend" — Accept / Decline), an
 ///              account the server refused again and again as not existing ("Account
 ///              unavailable"), an account this user blocked (Unblock). A friend shows no bar. The
@@ -9,7 +9,8 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-11-22
-/// @lastUpdated 2026-12-14 (DR-7: Add and Accept ask first for an account the organisation has not confirmed —
+/// @lastUpdated 2026-12-15 (Report on the "Not in your friends" bar — the chat screen's report flow, design
+///              2026-12-15-app-review-1028 §4.1). Earlier 2026-12-14 (DR-7: Add and Accept ask first for an account the organisation has not confirmed —
 ///              confirmOrgUnconfirmed, as the friend list's Accept does)
 ///
 /// @functions
@@ -81,11 +82,15 @@ class ContactStatusBanner extends ConsumerStatefulWidget {
   /// removed).
   final VoidCallback onBlock;
 
+  /// "Report" — the chat screen's report flow (the report screen with this chat's messages).
+  final VoidCallback onReport;
+
   const ContactStatusBanner({
     super.key,
     required this.peerSnowId,
     required this.peerName,
     required this.onBlock,
+    required this.onReport,
   });
 
   @override
@@ -169,6 +174,7 @@ class _ContactStatusBannerState extends ConsumerState<ContactStatusBanner> {
                   failure: 'Could not send the friend request.',
                 )),
             _action('Block', widget.onBlock, color: SnowColors.error),
+            _action('Report', widget.onReport, color: SnowColors.error),
           ],
         );
       case ContactBannerState.requestSent:

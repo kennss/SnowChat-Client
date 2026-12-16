@@ -9,7 +9,7 @@
 // @author      Kennt Kim
 // @company     Calida Lab
 // @created     2026-03-29
-// @lastUpdated 2026-12-10 (R-06 F-40: the APNs registration line carries no token bytes — os_log with a fixed
+// @lastUpdated 2026-12-15 (in-app AI removed — the llama.cpp bridge, the model downloader and the snowchat/device_capability channel are gone; the fallback registrar key is SnowChatRunnerBridges). Earlier 2026-12-10 (R-06 F-40: the APNs registration line carries no token bytes — os_log with a fixed
 //              text; the token prefix NSLog is gone). Earlier 2026-12-08 ("Block third-party keyboards": application(_:shouldAllowExtensionPointIdentifier:)
 //              refuses the keyboard extension point while the switch is on — the value in
 //              UserDefaults, set through snowchat/keyboard_extensions, registered in both paths;
@@ -71,12 +71,8 @@ import flutter_local_notifications
 @main
 @objc class AppDelegate: FlutterAppDelegate, FlutterImplicitEngineDelegate, CallkitIncomingAppDelegate {
 
-  /// Phase 10: llama.cpp AI bridge
-  private var llamaBridge: LlamaBridge?
   /// Phase 10: Apple Translation API bridge
   private var translationBridge: AnyObject?
-  /// Phase 10: Foreground URLSession downloader for large AI models
-  private var foregroundDownloader: IOSForegroundDownloader?
   /// Phase E-2 (2026-04-29): PushKit VoIP — wakes the app on incoming call
   /// when backgrounded/locked. Registered after Flutter engine init so the
   /// plugin's sharedInstance is available.
@@ -119,14 +115,12 @@ import flutter_local_notifications
 
     GeneratedPluginRegistrant.register(with: engineBridge.pluginRegistry)
 
-    // Register the AI bridge + Translation bridge + VoIP bridge
+    // Register the Translation bridge + VoIP bridge
     if let controller = window?.rootViewController as? FlutterViewController {
       let messenger = controller.binaryMessenger
-      llamaBridge = LlamaBridge.register(with: messenger)
       if #available(iOS 18.0, *) {
         translationBridge = TranslationBridge.register(with: messenger)
       }
-      foregroundDownloader = IOSForegroundDownloader.register(with: messenger)
       // Phase E-2 v3.1: native VoIP bridge (audio session / reset events,
       // the PushKit nonce → call id map).
       VoipNativeBridge.register(with: messenger)
@@ -135,12 +129,6 @@ import flutter_local_notifications
       // PKPushRegistry's didUpdate silently drops the token (Optional chaining).
       voipPushBridge = VoipPushBridge()
       voipPushBridge?.start()
-      // Phase 10 RAM gate (2026-05-06): physical memory query for the AI
-      // tile gating in DeviceCapability (Dart). Read once on demand from
-      // ProcessInfo.physicalMemory and return raw bytes; conversion to MB
-      // and the 7000 MB cutoff live on the Dart side so iOS + Android stay
-      // identical.
-      registerDeviceCapabilityChannel(messenger: messenger)
       // At-rest level 1 (2026-11-11): backup exclusion + attachment
       // data-protection class for the Dart storage layer.
       registerFileProtectionChannel(messenger: messenger)
@@ -149,13 +137,12 @@ import flutter_local_notifications
       // 2026-12-08: the "Block third-party keyboards" switch.
       registerKeyboardExtensionsChannel(messenger: messenger)
       NSLog("[AppDelegate] All bridges registered via FlutterViewController")
-    } else if let registrar = engineBridge.pluginRegistry.registrar(forPlugin: "LlamaBridge") {
+    } else if let registrar = engineBridge.pluginRegistry.registrar(forPlugin: "SnowChatRunnerBridges") {
+      // The key only names this registrar; it must not be a plugin's key.
       let messenger = registrar.messenger()
-      llamaBridge = LlamaBridge.register(with: messenger)
       if #available(iOS 18.0, *) {
         translationBridge = TranslationBridge.register(with: messenger)
       }
-      foregroundDownloader = IOSForegroundDownloader.register(with: messenger)
       // Phase E-2 v3.1: mirror the native VoIP bridge in the fallback path
       // too (audit CM-2 — fallback fires on some launches).
       VoipNativeBridge.register(with: messenger)
@@ -163,9 +150,6 @@ import flutter_local_notifications
       // code path per field logs). Same plugin-readiness rationale.
       voipPushBridge = VoipPushBridge()
       voipPushBridge?.start()
-      // Phase 10 RAM gate (2026-05-06) — mirror in fallback path so cold
-      // launches via the engineBridge route still expose the channel.
-      registerDeviceCapabilityChannel(messenger: messenger)
       // At-rest level 1 — mirror in the fallback path (cold launches).
       registerFileProtectionChannel(messenger: messenger)
       // W-18 — mirror in the fallback path (cold launches).
@@ -270,32 +254,6 @@ import flutter_local_notifications
   ) {
     NSLog("[AppDelegate] APNs alert register FAILED: \(error.localizedDescription)")
     super.application(application, didFailToRegisterForRemoteNotificationsWithError: error)
-  }
-
-  // MARK: – Device capability (Phase 10 RAM gate, 2026-05-06)
-  //
-  // Returns ProcessInfo.physicalMemory raw bytes to Dart's
-  // DeviceCapability.totalRamMB(). Dart applies the 7000 MB cutoff and
-  // surfaces the AI-unavailable dialog on the SnowChat AI tile. iOS
-  // reports physicalMemory close to the actual installed RAM (e.g.
-  // iPhone 13 4 GB → ~3.74 GB, iPhone 15 Pro 8 GB → ~7.4 GB), so the
-  // bytes value passed back is faithful enough to gate on directly.
-  private func registerDeviceCapabilityChannel(messenger: FlutterBinaryMessenger) {
-    let channel = FlutterMethodChannel(
-      name: "snowchat/device_capability",
-      binaryMessenger: messenger
-    )
-    channel.setMethodCallHandler { call, result in
-      switch call.method {
-      case "getTotalRamBytes":
-        let bytes = ProcessInfo.processInfo.physicalMemory
-        // UInt64 → Int64 — iPhone 5s+ is all 64-bit, max physicalMemory
-        // we will see on shipping hardware is ~12 GB which fits in Int64.
-        result(NSNumber(value: bytes))
-      default:
-        result(FlutterMethodNotImplemented)
-      }
-    }
   }
 
   // MARK: – At-rest file protection (level 1, 2026-11-11)

@@ -3,7 +3,8 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-03-29
-/// @lastUpdated 2026-12-11 (_CallRouteHost pops at idle only while /call is the top route — after the listener popped it, a second pop took the chat under it; QA-1: the main shell allows the start prompts — explained first to an install that never asked; the restore notice waits for it). Earlier 2026-12-10 (the Communities tab shows a badge: the join requests waiting for this admin and the
+/// @lastUpdated 2026-12-15 (the main shell asks an account that has not agreed to the Terms of Use in force — once,
+///              before the start prompts; design 2026-12-15-app-review-1028 §4.3). Earlier 2026-12-15 (in-app AI removed — /ai-chat and /ai-onboarding routes gone). Earlier 2026-12-11 (_CallRouteHost pops at idle only while /call is the top route — after the listener popped it, a second pop took the chat under it; QA-1: the main shell allows the start prompts — explained first to an install that never asked; the restore notice waits for it). Earlier 2026-12-10 (the Communities tab shows a badge: the join requests waiting for this admin and the
 ///              community invitations waiting for this account). Earlier 2026-12-09 (/org-enroll[?restore=true]: joining an
 ///              organisation — OrgEnrollScreen, stage 3-2).
 ///              Earlier 2026-12-09 (/discover-communities: public listings — DiscoverCommunitiesScreen, design 2026-12-08 §3.10). Earlier 2026-12-09 (/create-group?startOver=<groupId>: start a group over, design 2026-12-08 §6.6). Earlier 2026-12-08 (/join?l=<link>: a community request link — JoinCommunityScreen; communities are group protocol v2 rosters: /contacts is CommunityListScreen (?expand=<groupId>), /create-community, /create-group?roster=<groupId>; the server community routes — /add-channel, /create-channel, /channel-info, /channel-admin, /invite, /join-with-code, /invite-link — are gone; the friend screens live in features/contacts). Earlier 2026-12-01 (SC-37: no /pin-login or /pin-reset — the app lock is AppLockGate alone,
@@ -74,12 +75,11 @@ import '../features/settings/screens/settings_screen.dart';
 import '../features/settings/screens/device_management_screen.dart';
 import '../features/settings/screens/profile_edit_screen.dart';
 import '../features/settings/screens/backup_screen.dart';
-import '../features/ai/screens/ai_chat_screen.dart';
-import '../features/ai/screens/ai_onboarding_screen.dart';
 import '../features/call/screens/call_screen_for.dart';
 import '../features/security/screens/verify_identity_screen.dart';
 import 'providers.dart';
 import 'startup_prompts_explainer.dart';
+import '../features/legal/terms_agreement.dart';
 import 'viewing_route_observer.dart';
 
 /// Public so app.dart's securityAlert and other global dialog sites can use it.
@@ -329,18 +329,6 @@ final routerProvider = Provider<GoRouter>((ref) {
         builder: (_, __) => const BlockedContactsScreen(),
       ),
 
-      // Phase 10: AI
-      GoRoute(
-        path: '/ai-chat',
-        parentNavigatorKey: _rootNavigatorKey,
-        builder: (_, __) => const AiChatScreen(),
-      ),
-      GoRoute(
-        path: '/ai-onboarding',
-        parentNavigatorKey: _rootNavigatorKey,
-        builder: (_, __) => const AiOnboardingScreen(),
-      ),
-
       // P0-2: Safety Number verification screen (1:1 only).
       // peerSnowId in the path; peerDisplayName from query string so a
       // shared link / future deep-link without UI context still works.
@@ -396,8 +384,11 @@ class _MainShellState extends ConsumerState<_MainShell> {
     // QA-1: the start prompts (notifications, microphone) only now that there
     // is an account — explained first when this install never asked. Before
     // the restore notice, so the two never stack.
+    // The Terms of Use come first: an account that has not agreed to the
+    // version in force (made before it) agrees before anything else.
     _startupPrompts = Future<void>(() async {
       await WidgetsBinding.instance.endOfFrame;
+      if (mounted) await askUpdatedTermsIfNeeded(context, ref.read(secureStorageProvider));
       if (mounted) await allowStartupPromptsFromShell(context);
     });
     // The contact restore of a new install is told once (design §5.10) —

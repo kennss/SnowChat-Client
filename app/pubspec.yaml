@@ -1,7 +1,7 @@
 name: snowchat
 description: E2EE Messenger
 publish_to: 'none'
-version: 1.0.0+1026
+version: 1.0.0+1028
 
 environment:
   sdk: ^3.11.0
@@ -114,13 +114,7 @@ dependencies:
   # our process so the disappearing TTL promise is preserved.
   pdfx: ^2.9.2
   connectivity_plus: ^7.1.1
-  background_downloader: ^8.6.0
-  permission_handler: ^12.0.1
-  photo_manager: ^3.9.0
-  battery_plus: ^7.0.0
-  device_info_plus: ^12.4.0
   package_info_plus: ^8.0.0       # Phase 8.2 Path B v4 (C2) — read pubspec buildNumber for callHandler PATHB_MIN_CLIENT_VERSION gate
-  device_calendar: ^4.3.1
 
   # Phase 8.2 VoIP — WebRTC P2P + CallKit/ConnectionService + Cloudflare TURN
   flutter_webrtc: ^1.4.1           # WebRTC Peer-to-Peer (Spike 검증 완료: iOS 26 + Android 16)

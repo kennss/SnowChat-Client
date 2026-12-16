@@ -5,7 +5,6 @@
 list(APPEND FLUTTER_PLUGIN_LIST
   app_links
   audioplayers_windows
-  battery_plus
   connectivity_plus
   file_selector_windows
   firebase_core
@@ -13,7 +12,6 @@ list(APPEND FLUTTER_PLUGIN_LIST
   flutter_webrtc
   local_auth_windows
   pdfx
-  permission_handler_windows
   record_windows
   share_plus
   url_launcher_windows

@@ -1,9 +1,10 @@
 /// @file        message_context_menu.dart
-/// @description Message context-menu bottom sheet — provides reply, copy text, and delete options
+/// @description Message context-menu bottom sheet — provides reply, copy text, report and delete options
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-03-30
-/// @lastUpdated 2026-12-08 (Copy Text only returns MessageAction.copy — the chat screen copies through SecureClipboard, W-18). Earlier 2026-04-26 (header English translation; previous: 2026-03-30)
+/// @lastUpdated 2026-12-15 (Report — another account's message, not a deleted or system one: the chat screen opens the
+///              report screen with it checked — design 2026-12-15-app-review-1028 §4.1). Earlier 2026-12-08 (Copy Text only returns MessageAction.copy — the chat screen copies through SecureClipboard, W-18). Earlier 2026-04-26 (header English translation; previous: 2026-03-30)
 ///
 /// @functions
 ///  - showMessageContextMenu(): show the message context-menu bottom sheet
@@ -14,7 +15,7 @@ import '../../../shared/constants/colors.dart';
 import '../models/message.dart';
 
 /// Result of the context menu selection.
-enum MessageAction { reply, copy, deleteForMe, deleteForEveryone }
+enum MessageAction { reply, copy, report, deleteForMe, deleteForEveryone }
 
 /// Shows a Session-style dark bottom sheet with message actions.
 ///
@@ -91,6 +92,15 @@ class MessageContextMenu extends StatelessWidget {
               // The copy itself is made by the chat screen (SecureClipboard), which can
               // say when it failed.
               onTap: () => Navigator.pop(context, MessageAction.copy),
+            ),
+
+          // Report the sender (another account's message)
+          if (!isMine && !message.isDeleted && message.type != MessageType.system)
+            _ActionTile(
+              icon: Icons.flag_outlined,
+              label: 'Report',
+              color: SnowColors.error,
+              onTap: () => Navigator.pop(context, MessageAction.report),
             ),
 
           const Divider(color: SnowColors.divider, height: 1),

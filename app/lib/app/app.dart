@@ -3,7 +3,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-03-29
-/// @lastUpdated 2026-12-11 (QA-5: DeviceReplacedGate under the app lock; a deviceReplaced token event is kept (noteDeviceReplaced) and the expiredHard recovery never logs in while it stands). Earlier 2026-12-10 (watches gv2JoinRequestNotifierProvider — a join request that starts waiting is notified to
+/// @lastUpdated 2026-12-15 (in-app AI removed — the note on the AI model download is gone). Earlier 2026-12-11 (QA-5: DeviceReplacedGate under the app lock; a deviceReplaced token event is kept (noteDeviceReplaced) and the expiredHard recovery never logs in while it stands). Earlier 2026-12-10 (watches gv2JoinRequestNotifierProvider — a join request that starts waiting is notified to
 ///              this admin). Earlier 2026-12-09 (AccountSuspendedGate under UpdateRequiredGate; an expiredHard whose re-auth finds the
 ///              account suspended navigates nowhere — stage 3-3; an expiredHard of the start-up, emitted before the
 ///              listener existed, is caught up through TokenManager.hardExpired). Earlier 2026-12-09 (no sealed sender auto-init watch — the service is derived from the token, B-1). Earlier 2026-12-06 (SC-61: the expiredHard listener does nothing once the TokenManager is
@@ -182,19 +182,6 @@ class SnowChatApp extends ConsumerWidget {
         // nonce → callId map) stays alive whatever the route. The native
         // accept fetch is gone (SC-48 §3.5) — Dart fetches the envelopes.
         ref.read(voipNativeBridgeProvider);
-
-        // 2026-05-06: cold-launch auto-download removed. The AI flow is now
-        // gated by DeviceCapability on the SnowChat AI tile (ai_chat_tile.dart);
-        // an explicit tap on the tile is what triggers the 2.9 GB fetch via
-        // /ai-onboarding → startManualDownload. iPhone 13 (4 GB) field
-        // testing showed the eager download — followed by an OOM during
-        // model load — bricked the app for users whose hardware can never
-        // run Gemma 4 E2B in the first place. The status-disk-sync side
-        // effect (fresh AIModelManager instance defaulting to idle even
-        // when the file already lives on disk) is preserved by
-        // aiModelManagerProvider firing syncStatusFromDisk() on first
-        // read; a returning user with the model installed sees the
-        // "On-Device" badge as soon as the chat list builds.
 
         // Group protocol v2: kept alive here so that it is built — and
         // rebuilt — as soon as an account is signed in and the sealed sender

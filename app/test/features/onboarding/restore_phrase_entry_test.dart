@@ -3,12 +3,13 @@
 ///              (autocorrect and suggestions off, visible-password keyboard); a word that is not a
 ///              BIP39 word is named by its position and nothing is tried; a phrase of real words that
 ///              fails its checksum says to check the words and their order; a right phrase is tried.
-///              The welcome screen clears an earlier flow's error before it opens the next one.
+///              The welcome screen clears an earlier flow's error before it opens the next one, and opens
+///              none before the Terms of Use are agreed to (kept as agreed when it does).
 ///              KeyDerivation.isPhraseWord knows the BIP39 English list.
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-12-11
-/// @lastUpdated 2026-12-11
+/// @lastUpdated 2026-12-15 (the welcome screen waits for the terms agreement). Earlier 2026-12-11
 ///
 /// @functions
 ///  - _Onboarding: an OnboardingNotifier that records restore attempts (nothing is restored)
@@ -17,9 +18,12 @@ library;
 
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:go_router/go_router.dart';
+import 'package:snowchat/core/config/server_profile.dart';
 import 'package:snowchat/core/crypto/key_derivation.dart';
+import 'package:snowchat/features/legal/terms_agreement.dart';
 import 'package:snowchat/features/onboarding/onboarding_provider.dart';
 import 'package:snowchat/features/onboarding/screens/restore_screen.dart';
 import 'package:snowchat/features/onboarding/screens/welcome_screen.dart';
@@ -128,6 +132,7 @@ void main() {
   });
 
   testWidgets('welcome clears an earlier flow\'s error (QA-29)', (tester) async {
+    FlutterSecureStorage.setMockInitialValues({});
     late _Onboarding onboarding;
     final router = GoRouter(initialLocation: '/welcome', routes: [
       GoRoute(path: '/welcome', builder: (_, _) => const WelcomeScreen()),
@@ -146,8 +151,16 @@ void main() {
     ));
     await tester.pumpAndSettle();
     expect(container.read(onboardingProvider).error, isNotNull);
+    // Nothing opens before the Terms of Use are agreed to.
     await tester.tap(find.text('Create New Identity'));
     await tester.pumpAndSettle();
+    expect(find.text('setup'), findsNothing);
+    expect(container.read(onboardingProvider).error, isNotNull);
+    await tester.tap(find.byKey(const ValueKey('terms:checkbox')));
+    await tester.pump();
+    await tester.tap(find.text('Create New Identity'));
+    await tester.pumpAndSettle();
+    expect(await const FlutterSecureStorage().read(key: termsAgreedVersionKey), activeServerProfile.termsVersion);
     expect(container.read(onboardingProvider).error, isNull);
     expect(container.read(onboardingProvider).errorKind, isNull);
     expect(onboarding.tried, isEmpty);

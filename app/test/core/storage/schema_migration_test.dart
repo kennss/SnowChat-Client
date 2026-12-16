@@ -9,7 +9,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-11-13
-/// @lastUpdated 2026-12-11 (v26 → v27: org_peer_proofs.pending_proof — R-03; the v23 step is checked at v27, where
+/// @lastUpdated 2026-12-15 (v27 → v28: ai_messages goes — the in-app AI was removed). Earlier 2026-12-11 (v26 → v27: org_peer_proofs.pending_proof — R-03; the v23 step is checked at v27, where
 ///              the table it creates in its current shape belongs). Earlier 2026-12-09 (v24 → v25: sealed_consumed; v25 → v26: sealed_consumed rebuilt with sender tags, gv2_inbox.server_day — Sealed
 ///              Sender v3 §7.1, §15). Earlier 2026-12-09 (v23 → v24: org_peer_proofs — organisation account proofs, §6.4). Earlier 2026-12-09 (v22 → v23: gv2_listings, gv2_hidden_listings, gv2_links.listing — public listings). Earlier 2026-12-09 (v21 → v22: gv2_groups.moved_by_snow_id and moving_to — start over). Earlier 2026-12-08 (v21 also makes gv2_links, gv2_join_requests and gv2_removed_accounts; v20 → v21: the groups of format v1 go with their rows and chats, the 1:1 rooms stay; gv2_groups.valid_title_payload and gv2_members.join_name come). Earlier 2026-12-07 (v19 → v20: peer_aliases comes, empty; the contact rows stay). Earlier 2026-11-27 (v18 → v19: the four wallet tables and their indexes go, the other rows
 ///              stay; the fresh install makes seven hand-made indexes, not ten). Earlier 2026-11-22 (v17 → v18 marks the contact restore done with the block replace due — an
@@ -184,13 +184,15 @@ void main() {
       'org_peer_proofs',
       'sealed_consumed',
     });
-    // v18 dropped the never-written contacts table, v19 the wallet tables.
+    // v18 dropped the never-written contacts table, v19 the wallet tables,
+    // v28 the in-app AI's history.
     const dropped = {
       'contacts',
       'wallet_balances',
       'wallet_tx_cache',
       'wallet_address_book',
       'pending_transfers',
+      'ai_messages',
     };
     expect(before.keys.toSet().difference(now.keys.toSet()), dropped);
     // Everything else v10 had is unchanged, but for the one column v17
@@ -698,6 +700,36 @@ void main() {
     final row = (await db.select(db.orgPeerProofs).get()).single;
     expect(row.pendingProof, isNull);
     expect(row.proof, hasLength(66));
+  });
+
+  test('v27 → v28: ai_messages goes with the AI history; the messages stay '
+      '(in-app AI removed)', () async {
+    final schema = await verifier.schemaAt(27);
+    final raw = schema.rawDatabase;
+    const peer = 'snow0123456789abcdef0123456789abcdef';
+    raw.execute(
+        "INSERT INTO ai_messages (id, role, content, session_id, created_at) "
+        "VALUES ('a1', 'user', 'question', 's1', 1)");
+    raw.execute(
+        'INSERT INTO conversations (id, type, participant_ids, created_at, updated_at) '
+        "VALUES (?, 'direct', '[]', 1, 2)",
+        [peer]);
+    raw.execute(
+        'INSERT INTO local_messages (id, conversation_id, sender_snowchat_id, '
+        "date_sent, date_received, plaintext) VALUES ('m1', ?, ?, 1, 2, 'kept')",
+        [peer, peer]);
+
+    final db = SnowDatabase(schema.newConnection());
+    addTearDown(db.close);
+    await verifier.migrateAndValidate(db, 28, options: strict);
+
+    final tables = {
+      for (final r in await db.customSelect(listNames,
+          variables: [Variable.withString('table')]).get())
+        r.read<String>('name'),
+    };
+    expect(tables.contains('ai_messages'), isFalse);
+    expect((await db.messageDao.getMessageById('m1'))!.plaintext, 'kept');
   });
 
   test('a new install (no upgrade) makes the sync state on first use: not '

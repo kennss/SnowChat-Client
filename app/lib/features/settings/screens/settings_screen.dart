@@ -3,7 +3,8 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-03-29
-/// @lastUpdated 2026-12-11 (QA-2: the biometric line names the platform's own unlock; QA-24: the account deletion text says the recovery phrase brings nothing back; the reset moved to app/app_reset.dart (resetThisDevice), unchanged — the "signed out by another phone" screen uses it too (QA-5); the offline-retention sheet says "up to" (F-21)). Earlier 2026-12-09 (F-13: the link preview line says the phone opens the page and a preview shows in the size;
+/// @lastUpdated 2026-12-15 (About: Terms of Use, Privacy Policy and Contact — the pages and address of this build's
+///              server profile, design 2026-12-15-app-review-1028 §4.4). Earlier 2026-12-15 (supported_languages moved to features/translation). Earlier 2026-12-11 (QA-2: the biometric line names the platform's own unlock; QA-24: the account deletion text says the recovery phrase brings nothing back; the reset moved to app/app_reset.dart (resetThisDevice), unchanged — the "signed out by another phone" screen uses it too (QA-5); the offline-retention sheet says "up to" (F-21)). Earlier 2026-12-09 (F-13: the link preview line says the phone opens the page and a preview shows in the size;
 ///              R-08: the reset logs out with the token on hand when no fresh one comes in 3 s). Earlier 2026-12-08 (Privacy: "Block third-party keyboards" — iOS only, off by default;
 ///              App Store keyboards refused inside the app, keyboard_extensions.dart).
 ///              Earlier 2026-12-06 (SC-61: the reset holds a token in memory, closes the TokenManager, wipes
@@ -52,7 +53,8 @@ import '../../../core/network/api_endpoints.dart';
 import '../../../core/group_v2/gv2_trusted_keys.dart' show gv2GroupsAvailable;
 import '../../../app/app_reset.dart';
 import '../../../utils/version.dart';
-import '../../ai/service/supported_languages.dart';
+import '../../translation/service/supported_languages.dart';
+import '../../legal/legal_links.dart';
 import '../providers/gv2_retention_provider.dart';
 import '../settings_provider.dart';
 
@@ -304,6 +306,24 @@ class SettingsScreen extends ConsumerWidget {
                   orElse: () => '...',
                 ),
             onTap: () {},
+          ),
+          _buildNavTile(
+            icon: Icons.gavel_rounded,
+            title: 'Terms of Use',
+            subtitle: 'The rules for using SnowChat on this server',
+            onTap: () => openTermsOfUse(context),
+          ),
+          _buildNavTile(
+            icon: Icons.privacy_tip_outlined,
+            title: 'Privacy Policy',
+            subtitle: 'What the server keeps, and for how long',
+            onTap: () => openPrivacyPolicy(context),
+          ),
+          _buildNavTile(
+            icon: Icons.mail_outline_rounded,
+            title: 'Contact',
+            subtitle: 'Reach the operator of this server',
+            onTap: () => showSupportContact(context),
           ),
 
           const SizedBox(height: SnowSizes.xl),

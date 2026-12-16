@@ -7,7 +7,9 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-12-09
-/// @lastUpdated 2026-12-11 (pure Dart again — the release gate (tool/require_release_profile.dart) runs with no packages: the id of a profile from before R-02 is derived in OrgKeyPins.ofProfile, not here; compatibility: a profile without ORG_ID derives it from its first ORG_KEYS key, as before R-02, while it
+/// @lastUpdated 2026-12-16 (the dev profile's TERMS_VERSION follows the terms text, 2026-12-16). Earlier 2026-12-15 (TERMS_URL, TERMS_VERSION, PRIVACY_URL, SUPPORT_EMAIL — the operator's terms, privacy notice and
+///              contact the app shows and asks agreement to; required in a release profile — design
+///              2026-12-15-app-review-1028 §4.3-4.4). Earlier 2026-12-11 (pure Dart again — the release gate (tool/require_release_profile.dart) runs with no packages: the id of a profile from before R-02 is derived in OrgKeyPins.ofProfile, not here; compatibility: a profile without ORG_ID derives it from its first ORG_KEYS key, as before R-02, while it
 ///              revokes nothing. Earlier same day: R-02 — design 2026-12-10-r02-r03-org-key-state-proofs: ORG_ID pins the organisation id, so a
 ///              build may drop the first key; ORG_REVOKED_KEYS — keys this build never trusts, whatever a statement or
 ///              a stored state says). Earlier 2026-12-09 (ORG_UNPROVEN_POLICY — warn | block, organisation builds,
@@ -61,6 +63,10 @@ abstract final class ServerProfileKeys {
   static const String releasePageAndroid = 'RELEASE_PAGE_URL_ANDROID';
   static const String releasePageIos = 'RELEASE_PAGE_URL_IOS';
   static const String apkCertSha256 = 'APK_CERT_SHA256';
+  static const String termsUrl = 'TERMS_URL';
+  static const String termsVersion = 'TERMS_VERSION';
+  static const String privacyUrl = 'PRIVACY_URL';
+  static const String supportEmail = 'SUPPORT_EMAIL';
 
   static const List<String> all = [
     name,
@@ -79,6 +85,10 @@ abstract final class ServerProfileKeys {
     releasePageAndroid,
     releasePageIos,
     apkCertSha256,
+    termsUrl,
+    termsVersion,
+    privacyUrl,
+    supportEmail,
   ];
 }
 
@@ -122,6 +132,14 @@ class ServerProfile {
   final String releasePageIos;
   final String apkCertSha256;
 
+  /// The server operator's Terms of Use page and its version (the app asks for agreement to this version, and again
+  /// when it changes), the privacy notice page, and the address users reach the operator at (design
+  /// 2026-12-15-app-review-1028 §4.3-4.4). Empty in a profile that does not set them; a release needs all four.
+  final String termsUrl;
+  final String termsVersion;
+  final String privacyUrl;
+  final String supportEmail;
+
   const ServerProfile._({
     required this.name,
     required this.serverUrl,
@@ -139,6 +157,10 @@ class ServerProfile {
     required this.releasePageAndroid,
     required this.releasePageIos,
     required this.apkCertSha256,
+    required this.termsUrl,
+    required this.termsVersion,
+    required this.privacyUrl,
+    required this.supportEmail,
   });
 
   /// A server on this machine (development).
@@ -211,6 +233,10 @@ class ServerProfile {
       releasePageAndroid: text(ServerProfileKeys.releasePageAndroid),
       releasePageIos: text(ServerProfileKeys.releasePageIos),
       apkCertSha256: text(ServerProfileKeys.apkCertSha256),
+      termsUrl: text(ServerProfileKeys.termsUrl),
+      termsVersion: text(ServerProfileKeys.termsVersion),
+      privacyUrl: text(ServerProfileKeys.privacyUrl),
+      supportEmail: text(ServerProfileKeys.supportEmail),
     );
   }
 
@@ -256,6 +282,10 @@ class ServerProfile {
         (orgReserveKeys.isNotEmpty || orgRevokedKeys.isNotEmpty || orgRecoveryKey != null || orgId != null)) {
       problems.add('ORG_ID, reserve, revoked or recovery organisation keys without ORG_KEYS');
     }
+    if (!_httpsPage(termsUrl)) problems.add('TERMS_URL must be an https page (the Terms of Use)');
+    if (termsVersion.isEmpty) problems.add('TERMS_VERSION must name the version of the Terms of Use');
+    if (!_httpsPage(privacyUrl)) problems.add('PRIVACY_URL must be an https page (the privacy notice)');
+    if (!isEmailAddress(supportEmail)) problems.add('SUPPORT_EMAIL must be an email address');
     switch (platform) {
       case 'android':
         if (!_httpsPage(releasePageAndroid)) problems.add('RELEASE_PAGE_URL_ANDROID must be an https page');
@@ -269,6 +299,10 @@ class ServerProfile {
     }
     return problems;
   }
+
+  /// A plain address: a local part of letters, digits and . _ % + -, one @, a host of dot-separated labels.
+  static bool isEmailAddress(String value) =>
+      RegExp(r'^[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$').hasMatch(value);
 
   static bool _httpsPage(String value) {
     final uri = Uri.tryParse(value);
@@ -310,6 +344,10 @@ const Map<String, String> devProfileDefines = {
   ServerProfileKeys.releasePageAndroid: '',
   ServerProfileKeys.releasePageIos: '',
   ServerProfileKeys.apkCertSha256: '',
+  ServerProfileKeys.termsUrl: 'https://snowchat.calidalab.ai/terms/',
+  ServerProfileKeys.termsVersion: '2026-12-16',
+  ServerProfileKeys.privacyUrl: 'https://snowchat.calidalab.ai/privacy/',
+  ServerProfileKeys.supportEmail: 'kennt@calidalab.ai',
 };
 
 /// The defines this build was made with (a define is read only in a const expression, so one per key).
@@ -330,6 +368,10 @@ const Map<String, String> _builtDefines = {
   ServerProfileKeys.releasePageAndroid: String.fromEnvironment(ServerProfileKeys.releasePageAndroid),
   ServerProfileKeys.releasePageIos: String.fromEnvironment(ServerProfileKeys.releasePageIos),
   ServerProfileKeys.apkCertSha256: String.fromEnvironment(ServerProfileKeys.apkCertSha256),
+  ServerProfileKeys.termsUrl: String.fromEnvironment(ServerProfileKeys.termsUrl),
+  ServerProfileKeys.termsVersion: String.fromEnvironment(ServerProfileKeys.termsVersion),
+  ServerProfileKeys.privacyUrl: String.fromEnvironment(ServerProfileKeys.privacyUrl),
+  ServerProfileKeys.supportEmail: String.fromEnvironment(ServerProfileKeys.supportEmail),
 };
 
 /// The profile of this build: the dev profile's built-in values fill what a dev build was not given; any other

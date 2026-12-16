@@ -9,7 +9,9 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-11-20
-/// @lastUpdated 2026-12-11 (QA-18: the group name and its pencil are one tap target with a screen-reader label; QA-31: an invitee whose account no longer exists reads so, in red, with Take back).
+/// @lastUpdated 2026-12-15 (a member's sheet offers Report for another member's account — the report screen with that
+///              member's messages in this group, design 2026-12-15-app-review-1028 §4.1; the sheet opens for any other
+///              member with an account, not only when an admin action applies). Earlier 2026-12-11 (QA-18: the group name and its pencil are one tap target with a screen-reader label; QA-31: an invitee whose account no longer exists reads so, in red, with Take back).
 ///              Earlier 2026-12-11 (a join request shows the requester's organisation status, and inviting one the organisation
 ///              has not confirmed asks first — R-03, F-02). Earlier 2026-12-09 (member rows show the organisation status on an organisation build — §6.4). Earlier 2026-12-09 (public listing of a community, design 2026-12-08 §3.10: an admin lists it (what is made public, approval or invite at once) or withdraws it, sees whether it is listed, waiting, withdrawing or taken down; the listing's links are marked in the link list; nothing shows when the server lists nothing). Earlier 2026-12-09 (start over, design 2026-12-08 §6.6: "Start over" for whoever may — Gv2GroupView.canStartOver; the note of a moved group). Earlier 2026-12-09 (turning one link off asks first — it cannot be undone, I-5). Earlier 2026-12-09 (a join request row: the avatar carries the requester's name, the name is looked up once and keeps the width — Invite and Decline on a row under it; on a 320 dp screen the name wrapped and the avatar showed letters of the snowId). Earlier 2026-12-08 (an admin of a community makes, shares (QR, copy, share) and turns off request links and answers join requests — design §3.5; a community — a roster — is shown here too: its avatar, description and category, edited together (CommunityDetailsDialog) and its picture changed by an admin; "everyone sees who else is in it"; leaving or deleting it goes back to the Communities tab, a gone one is removed from this device; any group shows the avatar its title names). Earlier 2026-12-08 (a rename refused for want of a valid title offers, after a warning, to start the title over — resetTitle; the name limit of title format v2). Earlier 2026-12-08 (text fields ask the keyboard not to learn what is typed — enableIMEPersonalizedLearning: false, W-16). Earlier 2026-11-21 (a leave or end that was made takes the chat from the list also when the screen closed meanwhile; P5.6: a member or invite whose ciphertext names no account can be removed / taken back; Add Members counts every place taken; the leave dialog is shared with the chat screen — askGv2Leave; P5.6: shown from the stored rows while groups are not running — says so, offers no change; a failed read is not "not on this device"). Earlier 2026-11-20 (the server keys this app trusts: a paused note, and a group created under other keys)
 ///
@@ -60,6 +62,8 @@ import '../providers/gv2_group_provider.dart';
 import '../widgets/gv2_leave_dialog.dart';
 import '../../org/org_confirm.dart';
 import '../../org/org_status.dart';
+import '../../report/account_report.dart' show ReportContext;
+import '../../report/report_account_screen.dart';
 import '../../../core/config/server_profile.dart';
 import '../../../core/contacts/account_presence.dart';
 
@@ -244,7 +248,9 @@ class _Gv2GroupInfoScreenState extends ConsumerState<Gv2GroupInfoScreen> {
     final setRole = snowId != null && group.canSetRole(member);
     final makeOwner = snowId != null && group.canMakeOwner(member);
     final remove = group.canRemove(member);
-    if (!setRole && !makeOwner && !remove) return;
+    // Any member may report another member's account (design 2026-12-15-app-review-1028 §4.1).
+    final report = snowId != null && !member.isMe;
+    if (!setRole && !makeOwner && !remove && !report) return;
 
     Widget option(IconData icon, String label, VoidCallback onTap,
         {bool danger = false}) {
@@ -329,6 +335,20 @@ class _Gv2GroupInfoScreenState extends ConsumerState<Gv2GroupInfoScreen> {
                     );
                   }
                 },
+                danger: true,
+              ),
+            if (report)
+              option(
+                Icons.flag_outlined,
+                'Report',
+                // The group chat's id is the group id: only this member's messages are offered.
+                () => unawaited(openReportAccount(
+                  context,
+                  snowId: snowId,
+                  name: member.name,
+                  reportContext: ReportContext.group,
+                  conversationId: widget.groupId,
+                )),
                 danger: true,
               ),
             const SizedBox(height: SnowSizes.sm),

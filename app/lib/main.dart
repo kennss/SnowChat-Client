@@ -3,7 +3,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-03-29
-/// @lastUpdated 2026-12-11 (QA-19: MainIsolateProbe.start() — debug and profile builds report what holds the main
+/// @lastUpdated 2026-12-15 (removeRetiredAiFiles() at start — the in-app AI's downloaded model and downloader records leave a device upgraded from a build that had it). Earlier 2026-12-11 (QA-19: MainIsolateProbe.start() — debug and profile builds report what holds the main
 ///              isolate). Earlier 2026-12-09 (F-15: a call_cancel push ends a window only through VoipPushHandler.handleCancel — id and nonce).
 ///              Earlier 2026-12-01 (SC-08 / D4: debugPrint is silent in release builds at both entry points; the FCM
 ///              background isolate's diagnostic _bgLog and its listener are gone, and a push's data is never logged;
@@ -53,6 +53,7 @@ import 'core/network/api_endpoints.dart';
 import 'core/network/client_build.dart' show assertReleaseDownloadInfo;
 import 'core/network/token_manager.dart';
 import 'core/diagnostics/main_isolate_probe.dart';
+import 'core/storage/retired_ai_files.dart';
 
 /// Workaround for Dart VM DNS resolver failing on some Android devices
 /// (OS-level DNS works, but Dart's InternetAddress.lookup() returns empty).
@@ -216,6 +217,10 @@ void main() async {
     DeviceOrientation.portraitUp,
     DeviceOrientation.portraitDown,
   ]);
+
+  // The in-app AI is gone (2026-12-15): a device upgraded from a build that
+  // had it still holds the downloaded model (2.6-2.9 GB). Not awaited.
+  unawaited(removeRetiredAiFiles());
 
   // Deeplinks: once per process, outside any build. Links go to the
   // navigation queue, which opens them only once the app is set up and

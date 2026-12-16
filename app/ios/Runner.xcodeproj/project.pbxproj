@@ -7,14 +7,12 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
-		09BD12B12F9095D80052354A /* LlamaSwift in Frameworks */ = {isa = PBXBuildFile; productRef = 09BD12B02F9095D80052354A /* LlamaSwift */; };
-		09BD12B32F90973F0052354A /* LlamaBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = 09BD12B22F90973F0052354A /* LlamaBridge.swift */; };
 		09BD12B52F9197400052354A /* TranslationBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = 09BD12B42F9197400052354A /* TranslationBridge.swift */; };
-		09BD12B72F91A0000052354A /* IOSForegroundDownloader.swift in Sources */ = {isa = PBXBuildFile; fileRef = 09BD12B62F91A0000052354A /* IOSForegroundDownloader.swift */; };
 		09BD12B92F92E2900052354A /* VoipPushBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = 09BD12B82F92E2900052354A /* VoipPushBridge.swift */; };
 		09BD12C12FA51A000052354A /* CallAcceptCoordinator.swift in Sources */ = {isa = PBXBuildFile; fileRef = 09BD12C02FA51A000052354A /* CallAcceptCoordinator.swift */; };
 		09BD12C72FA51A000052354A /* VoipNativeBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = 09BD12C62FA51A000052354A /* VoipNativeBridge.swift */; };
 		09EBE1D42F8E4BC900B09185 /* GoogleService-Info.plist in Resources */ = {isa = PBXBuildFile; fileRef = 09EBE1D32F8E4BC900B09185 /* GoogleService-Info.plist */; };
+		F4AEDF4370E5FC96BC6FDAB3 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = 3E977B9A6DFD7925EEC89F96 /* PrivacyInfo.xcprivacy */; };
 		1498D2341E8E89220040F4C2 /* GeneratedPluginRegistrant.m in Sources */ = {isa = PBXBuildFile; fileRef = 1498D2331E8E89220040F4C2 /* GeneratedPluginRegistrant.m */; };
 		331C808B294A63AB00263BE5 /* RunnerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 331C807B294A618700263BE5 /* RunnerTests.swift */; };
 		3B3967161E833CAA004F5970 /* AppFrameworkInfo.plist in Resources */ = {isa = PBXBuildFile; fileRef = 3B3967151E833CAA004F5970 /* AppFrameworkInfo.plist */; };
@@ -51,14 +49,13 @@
 /* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
-		09BD12B22F90973F0052354A /* LlamaBridge.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LlamaBridge.swift; sourceTree = "<group>"; };
 		09BD12B42F9197400052354A /* TranslationBridge.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TranslationBridge.swift; sourceTree = "<group>"; };
-		09BD12B62F91A0000052354A /* IOSForegroundDownloader.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = IOSForegroundDownloader.swift; sourceTree = "<group>"; };
 		09BD12B82F92E2900052354A /* VoipPushBridge.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VoipPushBridge.swift; sourceTree = "<group>"; };
 		09BD12C02FA51A000052354A /* CallAcceptCoordinator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CallAcceptCoordinator.swift; sourceTree = "<group>"; };
 		09BD12C62FA51A000052354A /* VoipNativeBridge.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VoipNativeBridge.swift; sourceTree = "<group>"; };
 		09C8F6092FA1447600BFC634 /* Runner.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = Runner.entitlements; sourceTree = "<group>"; };
 		09C8F60A2FA1447600BFC635 /* RunnerRelease.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = RunnerRelease.entitlements; sourceTree = "<group>"; };
+		3E977B9A6DFD7925EEC89F96 /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; lastKnownFileType = text.xml; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
 		09EBE1D32F8E4BC900B09185 /* GoogleService-Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = "GoogleService-Info.plist"; sourceTree = "<group>"; };
 		1498D2321E8E86230040F4C2 /* GeneratedPluginRegistrant.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = GeneratedPluginRegistrant.h; sourceTree = "<group>"; };
 		1498D2331E8E89220040F4C2 /* GeneratedPluginRegistrant.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = GeneratedPluginRegistrant.m; sourceTree = "<group>"; };
@@ -91,7 +88,6 @@
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
-				09BD12B12F9095D80052354A /* LlamaSwift in Frameworks */,
 				6C045E3595C8EDBF4FA7B9BF /* Pods_Runner.framework in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -173,6 +169,7 @@
 		97C146F01CF9000F007C117D /* Runner */ = {
 			isa = PBXGroup;
 			children = (
+				3E977B9A6DFD7925EEC89F96 /* PrivacyInfo.xcprivacy */,
 				09C8F6092FA1447600BFC634 /* Runner.entitlements */,
 				09C8F60A2FA1447600BFC635 /* RunnerRelease.entitlements */,
 				97C146FA1CF9000F007C117D /* Main.storyboard */,
@@ -183,9 +180,7 @@
 				1498D2331E8E89220040F4C2 /* GeneratedPluginRegistrant.m */,
 				74858FAE1ED2DC5600515810 /* AppDelegate.swift */,
 				7884E8672EC3CC0400C636F2 /* SceneDelegate.swift */,
-				09BD12B22F90973F0052354A /* LlamaBridge.swift */,
 				09BD12B42F9197400052354A /* TranslationBridge.swift */,
-				09BD12B62F91A0000052354A /* IOSForegroundDownloader.swift */,
 				09BD12B82F92E2900052354A /* VoipPushBridge.swift */,
 				09BD12C02FA51A000052354A /* CallAcceptCoordinator.swift */,
 				09BD12C62FA51A000052354A /* VoipNativeBridge.swift */,
@@ -268,9 +263,6 @@
 				Base,
 			);
 			mainGroup = 97C146E51CF9000F007C117D;
-			packageReferences = (
-				09BD12AF2F908D190052354A /* XCRemoteSwiftPackageReference "llama.swift" */,
-			);
 			productRefGroup = 97C146EF1CF9000F007C117D /* Products */;
 			projectDirPath = "";
 			projectRoot = "";
@@ -296,6 +288,7 @@
 				97C147011CF9000F007C117D /* LaunchScreen.storyboard in Resources */,
 				3B3967161E833CAA004F5970 /* AppFrameworkInfo.plist in Resources */,
 				09EBE1D42F8E4BC900B09185 /* GoogleService-Info.plist in Resources */,
+				F4AEDF4370E5FC96BC6FDAB3 /* PrivacyInfo.xcprivacy in Resources */,
 				97C146FE1CF9000F007C117D /* Assets.xcassets in Resources */,
 				97C146FC1CF9000F007C117D /* Main.storyboard in Resources */,
 			);
@@ -430,9 +423,7 @@
 			files = (
 				74858FAF1ED2DC5600515810 /* AppDelegate.swift in Sources */,
 				1498D2341E8E89220040F4C2 /* GeneratedPluginRegistrant.m in Sources */,
-				09BD12B32F90973F0052354A /* LlamaBridge.swift in Sources */,
 				09BD12B52F9197400052354A /* TranslationBridge.swift in Sources */,
-				09BD12B72F91A0000052354A /* IOSForegroundDownloader.swift in Sources */,
 				09BD12B92F92E2900052354A /* VoipPushBridge.swift in Sources */,
 				09BD12C12FA51A000052354A /* CallAcceptCoordinator.swift in Sources */,
 				09BD12C72FA51A000052354A /* VoipNativeBridge.swift in Sources */,
@@ -802,25 +793,6 @@
 			defaultConfigurationName = Release;
 		};
 /* End XCConfigurationList section */
-
-/* Begin XCRemoteSwiftPackageReference section */
-		09BD12AF2F908D190052354A /* XCRemoteSwiftPackageReference "llama.swift" */ = {
-			isa = XCRemoteSwiftPackageReference;
-			repositoryURL = "https://github.com/mattt/llama.swift.git";
-			requirement = {
-				branch = main;
-				kind = branch;
-			};
-		};
-/* End XCRemoteSwiftPackageReference section */
-
-/* Begin XCSwiftPackageProductDependency section */
-		09BD12B02F9095D80052354A /* LlamaSwift */ = {
-			isa = XCSwiftPackageProductDependency;
-			package = 09BD12AF2F908D190052354A /* XCRemoteSwiftPackageReference "llama.swift" */;
-			productName = LlamaSwift;
-		};
-/* End XCSwiftPackageProductDependency section */
 	};
 	rootObject = 97C146E61CF9000F007C117D /* Project object */;
 }

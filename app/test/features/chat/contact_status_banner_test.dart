@@ -10,7 +10,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-11-22
-/// @lastUpdated 2026-12-14 (DR-7: the organisation's confirmation before Add and Accept)
+/// @lastUpdated 2026-12-15 (Report on the "Not in your friends" bar runs the chat's report flow). Earlier 2026-12-14 (DR-7: the organisation's confirmation before Add and Accept)
 ///
 /// @functions
 ///  - main(): the cases above
@@ -103,6 +103,7 @@ void main() {
   group('ContactStatusBanner', () {
     late FakeContactNotifier contacts;
     late int blockTaps;
+    late int reportTaps;
 
     Future<void> show(
       WidgetTester tester, {
@@ -113,6 +114,7 @@ void main() {
     }) async {
       contacts = FakeContactNotifier(const []);
       blockTaps = 0;
+      reportTaps = 0;
       await tester.pumpWidget(ProviderScope(
         overrides: [
           contactProvider.overrideWith((ref) => contacts),
@@ -127,6 +129,7 @@ void main() {
               peerSnowId: _peer,
               peerName: 'alice',
               onBlock: () => blockTaps++,
+              onReport: () => reportTaps++,
             ),
           ),
         ),
@@ -145,6 +148,20 @@ void main() {
       await tester.tap(find.text('Block'));
       await tester.pump();
       expect(blockTaps, 1);
+      await tester.tap(find.text('Report'));
+      await tester.pump();
+      expect(reportTaps, 1);
+    });
+
+    testWidgets('not in the list on a 320 dp phone: Add, Block and Report fit', (tester) async {
+      tester.view.physicalSize = const Size(320, 640);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      await show(tester);
+      expect(tester.takeException(), isNull);
+      for (final label in ['Add', 'Block', 'Report']) {
+        expect(find.text(label), findsOneWidget, reason: label);
+      }
     });
 
     testWidgets('DR-7: an organisation build asks before Add for an account it has not confirmed',

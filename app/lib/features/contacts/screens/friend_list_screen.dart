@@ -9,7 +9,8 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-04-09
-/// @lastUpdated 2026-12-11 (QA-21: the More sheet shows "Their name: …" under a name this user gave; QA-12: Cancel on the first-call policy calls nobody; accepting a request from an account the organisation has not confirmed asks first — R-03,
+/// @lastUpdated 2026-12-15 (Report in the More sheet — the report screen with the 1:1 chat's messages, design
+///              2026-12-15-app-review-1028 §4.1). Earlier 2026-12-11 (QA-21: the More sheet shows "Their name: …" under a name this user gave; QA-12: Cancel on the first-call policy calls nobody; accepting a request from an account the organisation has not confirmed asks first — R-03,
 ///              F-17). Earlier 2026-12-09 (a call that cannot start says so in words — callStartFailureText). Earlier 2026-12-09 (a received request shows the requester's organisation status — §6.4). Earlier 2026-12-08 (moved from features/channels — communities left the server; friends live in contacts). Earlier 2026-12-07 (a row shows the trust shield after the name — green verified, grey not verified, red
 ///              a refused key; a tap opens the safety number — design 2026-12-07-peer-trust-shield).
 ///              Earlier 2026-12-07 (the friend sheet offers "Edit name" — the name this user gives the account; a row
@@ -65,6 +66,8 @@ import '../../security/peer_trust.dart';
 import '../../settings/settings_provider.dart';
 import '../../org/org_confirm.dart';
 import '../../org/org_status.dart';
+import '../../report/account_report.dart' show ReportContext;
+import '../../report/report_account_screen.dart';
 
 /// The name a row of the list shows: its name, else the short snowId.
 String friendListName(Contact c) =>
@@ -601,6 +604,23 @@ class _FriendListScreenState extends ConsumerState<FriendListScreen> {
               onTap: () {
                 Navigator.pop(sheetContext);
                 unawaited(_confirmRemove(c));
+              },
+            ),
+            ListTile(
+              key: ValueKey('report:${c.snowChatId}'),
+              leading: const Icon(Icons.flag_outlined, color: SnowColors.error),
+              title: const Text('Report',
+                  style: TextStyle(color: SnowColors.error)),
+              onTap: () {
+                Navigator.pop(sheetContext);
+                // The 1:1 chat's id is the peer's snowId: its messages can go with the report.
+                unawaited(openReportAccount(
+                  context,
+                  snowId: c.snowChatId,
+                  name: friendListName(c),
+                  reportContext: ReportContext.direct,
+                  conversationId: c.snowChatId,
+                ));
               },
             ),
             const SizedBox(height: 8),

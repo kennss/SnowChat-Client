@@ -88,7 +88,6 @@ dependencies {
     // 전환(Phase 6.x) 으로 Java binding 완전 폐기. SignalStore.kt / SignalBridge.kt
     // 도 함께 삭제. JAR 에 번들된 모든 플랫폼 native lib (.dylib .dll 등) 이
     // APK 에 딸려가던 ~30 MB dead weight 제거.
-    implementation("com.google.ai.edge.litertlm:litertlm-android:0.10.0")
     // On-device translation (TranslationBridge.kt). Native Gradle deps instead of
     // the google_mlkit_* Flutter plugins so iOS does not link ML Kit (2026-11-11).
     // Same versions the plugins pinned.

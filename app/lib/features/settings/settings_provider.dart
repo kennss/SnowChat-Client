@@ -3,7 +3,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-03-29
-/// @lastUpdated 2026-12-14 (DR-3: callRequirePinNow — the "Require PIN for calls" answer as known now, true while the
+/// @lastUpdated 2026-12-15 (supported_languages moved to features/translation). Earlier 2026-12-14 (DR-3: callRequirePinNow — the "Require PIN for calls" answer as known now, true while the
 ///              stored value is not known; the app lock uses it to keep the in-app incoming screen off the lock).
 ///              Earlier 2026-12-08 (a notification nobody chose a level for shows the name only — with or without an app passcode, W-18). Earlier 2026-12-01 (SC-44 §3.1: read receipts, typing indicators and link previews are persisted and read with
 ///              *ForUse() — off while unreadable; the "Push Notifications" switch is gone (D2: the OS setting)).
@@ -46,7 +46,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../app/providers.dart';
 import '../../core/notifications/notification_content.dart';
 import '../../core/storage/secure_storage.dart';
-import '../ai/service/supported_languages.dart';
+import '../translation/service/supported_languages.dart';
 
 class SettingsState {
   final bool biometricLockEnabled;
@@ -54,7 +54,7 @@ class SettingsState {
   final bool typingIndicators;
   final bool linkPreviews;
   final int? disappearingMessagesTtl; // seconds, null = off
-  final String preferredLanguage; // AI auto-translate target language
+  final String preferredLanguage; // auto-translate target language
   final bool callAlwaysRelay; // Phase F: VoIP IP anonymization (force TURN relay)
   /// Phase I (§25): whether to require PIN on call accept.
   /// default false — Signal/WhatsApp-style UX (CallKit Accept → straight to call).

@@ -5,7 +5,8 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-12-09
-/// @lastUpdated 2026-12-11 (a profile from before R-02 carries no id of its own — OrgKeyPins.ofProfile derives it; the release gate runs with no packages; compatibility: without ORG_ID the id is derived from the first key while nothing is revoked. Earlier
+/// @lastUpdated 2026-12-15 (TERMS_URL, TERMS_VERSION, PRIVACY_URL and SUPPORT_EMAIL are release keys: each missing one
+///              is a problem; a contact that is not an address is one). Earlier 2026-12-11 (a profile from before R-02 carries no id of its own — OrgKeyPins.ofProfile derives it; the release gate runs with no packages; compatibility: without ORG_ID the id is derived from the first key while nothing is revoked. Earlier
 ///              same day: R-02: ORG_ID pins the organisation id — an organisation profile without it does not parse, and
 ///              it never follows the first key; ORG_REVOKED_KEYS — never active, reserve or recovery; a public profile
 ///              with either is a release problem). Earlier 2026-12-09 (ORG_UNPROVEN_POLICY). Earlier 2026-12-09
@@ -128,6 +129,10 @@ void main() {
       (ServerProfileKeys.sealedServerKeys, 'Sealed Sender'),
       (ServerProfileKeys.releasePageAndroid, 'RELEASE_PAGE_URL_ANDROID'),
       (ServerProfileKeys.apkCertSha256, 'APK_CERT_SHA256'),
+      (ServerProfileKeys.termsUrl, 'TERMS_URL'),
+      (ServerProfileKeys.termsVersion, 'TERMS_VERSION'),
+      (ServerProfileKeys.privacyUrl, 'PRIVACY_URL'),
+      (ServerProfileKeys.supportEmail, 'SUPPORT_EMAIL'),
     ]) {
       final problems = ServerProfile.fromDefines({...prod, key: ''}).releaseProblems('android');
       expect(problems.any((p) => p.contains(words)), isTrue, reason: key);
@@ -138,6 +143,21 @@ void main() {
       isNotEmpty,
     );
     expect(ServerProfile.fromDefines(_file('dev')).releaseProblems('ios'), isNotEmpty);
+    for (final bad in ['kennt', 'kennt@calidalab', 'a b@c.d', 'http://x@y.z/']) {
+      expect(
+        ServerProfile.fromDefines({...prod, ServerProfileKeys.supportEmail: bad})
+            .releaseProblems('ios')
+            .any((p) => p.contains('SUPPORT_EMAIL')),
+        isTrue,
+        reason: bad,
+      );
+    }
+    expect(
+      ServerProfile.fromDefines({...prod, ServerProfileKeys.termsUrl: 'http://snowchat.calidalab.ai/terms/'})
+          .releaseProblems('ios')
+          .any((p) => p.contains('TERMS_URL')),
+      isTrue,
+    );
   });
 
   test('organisation keys need their recovery key; reserve keys need active keys', () {

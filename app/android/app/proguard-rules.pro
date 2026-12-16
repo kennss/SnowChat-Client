@@ -16,10 +16,6 @@
     public static int v(...);
 }
 
-# LiteRT-LM SDK (Phase 10: on-device AI)
--keep class com.google.ai.edge.litertlm.** { *; }
--keep class com.snowchat.snowchat.LiteRtLmBridge { *; }
-
 # OkHttp (used by various dependencies — suppress R8 missing class warnings)
 -dontwarn org.bouncycastle.jsse.**
 -dontwarn org.conscrypt.**

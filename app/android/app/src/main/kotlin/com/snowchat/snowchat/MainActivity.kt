@@ -29,7 +29,7 @@
  * @author      Kennt Kim
  * @company     Calida Lab
  * @created     2026-03-29
- * @lastUpdated 2026-12-14 (onCreate removes this app's tasks that hold no activity — a Recents card
+ * @lastUpdated 2026-12-15 (in-app AI removed — the LiteRT-LM bridge and the snowchat/device_capability channel are gone). Earlier 2026-12-14 (onCreate removes this app's tasks that hold no activity — a Recents card
  *              whose activity was gone restored its task with a second MainActivity, a second engine:
  *              two sockets under one device id replaced each other and calls failed both ways; the
  *              manifest's autoRemoveFromRecents keeps new ones from staying). Earlier 2026-12-09 (a re-created Activity — savedInstanceState present — drops the link of its
@@ -67,9 +67,9 @@
  *    English locale so every Resources.getConfiguration call from this
  *    Activity (and its child services that derive their context from
  *    here) resolves to English regardless of the device language setting.
- *  - MainActivity.configureFlutterEngine(): registers the six
- *    SnowChat-owned MethodChannels — LiteRtLm, mlkit_translation,
- *    voip_decline_recovery, keyguard, device_capability, secure_clipboard.
+ *  - MainActivity.configureFlutterEngine(): registers the four
+ *    SnowChat-owned MethodChannels — mlkit_translation,
+ *    voip_decline_recovery, keyguard, secure_clipboard.
  *  - MainActivity.removeEmptyTasks(): removes this app's Recents tasks that hold no activity.
  *  - MainActivity.onWindowFocusChanged(hasFocus): a clipboard expiry reached without focus is
  *    checked when focus comes back (SecureClipboard).
@@ -110,7 +110,6 @@ import java.util.Locale
 
 class MainActivity : FlutterFragmentActivity() {
 
-    private var liteRtLmBridge: LiteRtLmBridge? = null
     private var translationBridge: TranslationBridge? = null
 
     // SC-37: the snowchat/keyguard channel, kept to send keyguardOverlay.
@@ -293,9 +292,6 @@ class MainActivity : FlutterFragmentActivity() {
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
 
-        // Phase 10: LiteRT-LM on-device AI bridge.
-        liteRtLmBridge = LiteRtLmBridge(applicationContext, flutterEngine)
-
         // On-device translation (ML Kit) — Android side of the per-platform
         // translation channel; iOS uses Apple Translation natively.
         translationBridge?.detach()
@@ -384,43 +380,6 @@ class MainActivity : FlutterFragmentActivity() {
         )
         secureClipboardChannel = clipboardChannel
         clipboardChannel.setMethodCallHandler { call, result -> clipboard.handle(call, result) }
-
-        // [SnowChat 2026-05-06] Device capability channel — RAM gate for
-        // the SnowChat AI tile. Dart's DeviceCapability.totalRamMB()
-        // applies the 7000 MB cutoff and decides whether to show the
-        // AI-unavailable dialog or route to the model download / chat.
-        //
-        // We return ActivityManager.MemoryInfo.totalMem as a Long
-        // (bytes). Dart converts to MB. Same channel name and contract
-        // as iOS — keeps platform parity.
-        //
-        // Why totalMem and not Runtime.maxMemory or available heap:
-        // we want the physical hardware capacity to gate "can this
-        // device run a 2.58 GB model at all" — not the per-app heap,
-        // which is a separate constraint LiteRT-LM handles internally.
-        MethodChannel(
-            flutterEngine.dartExecutor.binaryMessenger,
-            "snowchat/device_capability",
-        ).setMethodCallHandler { call, result ->
-            when (call.method) {
-                "getTotalRamBytes" -> {
-                    val am = applicationContext
-                        .getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
-                    if (am == null) {
-                        result.success(0L)
-                        return@setMethodCallHandler
-                    }
-                    val info = ActivityManager.MemoryInfo()
-                    am.getMemoryInfo(info)
-                    Log.d(
-                        "SnowChatDiag",
-                        "[deviceCap:native] totalMem=${info.totalMem} lowRam=${am.isLowRamDevice}",
-                    )
-                    result.success(info.totalMem)
-                }
-                else -> result.notImplemented()
-            }
-        }
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {

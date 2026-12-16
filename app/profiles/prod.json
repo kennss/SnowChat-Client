@@ -14,5 +14,9 @@
   "ORG_UNPROVEN_POLICY": "",
   "RELEASE_PAGE_URL_ANDROID": "https://github.com/kennss/SnowChat-Client/releases",
   "RELEASE_PAGE_URL_IOS": "https://snowchat.calidalab.ai/",
-  "APK_CERT_SHA256": "a36971e79bb2eab907e45542cde1a9dd5a91e0b89e38bb8dcb0fd8b2acc93174"
+  "APK_CERT_SHA256": "a36971e79bb2eab907e45542cde1a9dd5a91e0b89e38bb8dcb0fd8b2acc93174",
+  "TERMS_URL": "https://snowchat.calidalab.ai/terms/",
+  "TERMS_VERSION": "2026-12-16",
+  "PRIVACY_URL": "https://snowchat.calidalab.ai/privacy/",
+  "SUPPORT_EMAIL": "kennt@calidalab.ai"
 }

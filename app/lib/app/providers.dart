@@ -3,7 +3,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-03-29
-/// @lastUpdated 2026-12-15 (W-20 D1: AuthService replaces the Signal identity through the session manager when the server
+/// @lastUpdated 2026-12-15 (in-app AI removed — aiMessageDaoProvider gone). Earlier 2026-12-15 (W-20 D1: AuthService replaces the Signal identity through the session manager when the server
 ///              says another account holds its key). Earlier 2026-12-14 (DR-4: app start removes an identity a restore wrote and never logged in with
 ///              (RestorePending) and starts at onboarding — no login with it). Earlier 2026-12-13 (I-1: the call notifier hears the socket (re)connect and whether it is connected — a system call
 ///              window that rings unread gets its invite read before the answer). Earlier 2026-12-11 (QA-25: a send refused with USER_NOT_FOUND is checked with the identity directory at once (accountPresenceProvider, fresh) — an account it does not know either is unavailable without two more refusals; QA-31: accountPresenceProvider / accountPresenceOfProvider — the identity directory says
@@ -173,7 +173,6 @@ import '../core/storage/database.dart';
 import '../core/storage/daos/message_dao.dart';
 import '../core/storage/daos/conversation_dao.dart';
 import '../core/storage/daos/attachment_dao.dart';
-import '../core/storage/daos/ai_message_dao.dart';
 import '../core/storage/daos/identity_verification_dao.dart';
 import '../core/storage/daos/contact_dao.dart';
 import '../core/storage/secure_storage.dart';
@@ -889,11 +888,6 @@ final identityChangeHandlerProvider = Provider<IdentityChangeHandler>((ref) {
   handler.attachStore(ref.read(verifiedIdentityStoreProvider));
   ref.onDispose(handler.dispose);
   return handler;
-});
-
-// --- AI Message DAO ---
-final aiMessageDaoProvider = Provider<AiMessageDao>((ref) {
-  return ref.read(snowDatabaseProvider).aiMessageDao;
 });
 
 // --- Expiring Message Manager (Signal pattern) ---

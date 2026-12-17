@@ -14,7 +14,10 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-04-19
-/// @lastUpdated 2026-12-14 (DR-8: CallKitAction.ended — the plugin's ENDED is no longer folded into decline; a ringing
+/// @lastUpdated 2026-12-17 (showIncoming: the plugin's calling notification is off — the call's foreground service
+///              and its notification are the app's (OngoingCallService, phoneCall + microphone); the plugin's was
+///              phoneCall only and Android silenced the microphone once the user left the app. Design
+///              Documentation/TO-DO/2026-12-17-android-call-mic-background-design.md). Earlier 2026-12-14 (DR-8: CallKitAction.ended — the plugin's ENDED is no longer folded into decline; a ringing
 ///              window ended by the background isolate's cancel push was answered as the user's decline). Earlier 2026-12-09 (kUnconfirmedCallMark — §6.4). Earlier 2026-12-06 (the only subscriber of FlutterCallkitIncoming.onEvent — the plugin keeps one native sink,
 ///              and VoipPushService's own listener took it after this one, so no CallKit event (accept, window
 ///              shown, ...) reached Dart on iOS in 1010/1011; the VoIP token now reaches VoipPushService through
@@ -267,7 +270,13 @@ class CallKitManager {
         subtitle: '',
       ),
       callingNotification: const NotificationParams(
-        showNotification: true,
+        // Off (2026-12-17): the call's foreground service and its "Ongoing call"
+        // notification are the app's own (OngoingCallService, phoneCall +
+        // microphone — core/call/call_foreground.dart). The plugin's service was
+        // phoneCall only, so Android silenced the microphone once the user left
+        // the app; with this off the plugin only clears its incoming
+        // notification on accept.
+        showNotification: false,
         isShowCallback: false,
         subtitle: 'Ongoing call',
       ),

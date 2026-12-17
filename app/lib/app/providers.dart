@@ -3,7 +3,10 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-03-29
-/// @lastUpdated 2026-12-15 (in-app AI removed — aiMessageDaoProvider gone). Earlier 2026-12-15 (W-20 D1: AuthService replaces the Signal identity through the session manager when the server
+/// @lastUpdated 2026-12-17 (callServiceProvider passes the call's foreground service (Android, phoneCall +
+///              microphone — core/call/call_foreground.dart) to CallService: design
+///              Documentation/TO-DO/2026-12-17-android-call-mic-background-design.md). Earlier 2026-12-17 (callServiceProvider passes the socket's connection state and changes, and the reconnect
+///              cue, to CallService — design Documentation/TO-DO/2026-12-17-call-reconnect-design.md). Earlier 2026-12-15 (in-app AI removed — aiMessageDaoProvider gone). Earlier 2026-12-15 (W-20 D1: AuthService replaces the Signal identity through the session manager when the server
 ///              says another account holds its key). Earlier 2026-12-14 (DR-4: app start removes an identity a restore wrote and never logged in with
 ///              (RestorePending) and starts at onboarding — no login with it). Earlier 2026-12-13 (I-1: the call notifier hears the socket (re)connect and whether it is connected — a system call
 ///              window that rings unread gets its invite read before the answer). Earlier 2026-12-11 (QA-25: a send refused with USER_NOT_FOUND is checked with the identity directory at once (accountPresenceProvider, fresh) — an account it does not know either is unavailable without two more refusals; QA-31: accountPresenceProvider / accountPresenceOfProvider — the identity directory says
@@ -118,6 +121,8 @@ import '../core/contacts/contact_notice.dart';
 import '../core/contacts/contact_store.dart';
 import '../core/contacts/contact_sync_runner.dart';
 import '../core/contacts/name_cert_service.dart';
+import '../core/call/call_cue.dart';
+import '../core/call/call_foreground.dart';
 import '../core/call/call_service.dart';
 import '../core/call/call_signaling.dart';
 import '../core/call/callkit_manager.dart';
@@ -1805,6 +1810,16 @@ final callServiceProvider = Provider<CallService?>((ref) {
     peerName: ref.read(nameCertServiceProvider).cachedName,
     // SC-43 §2.5-6: automatic busy / ended replies only to a vouched account.
     isVouched: signaling.sessionManager.signal.isVouched,
+    // Call reconnect (design 2026-12-17 §6.4-6.5): an ICE restart only with
+    // a signaling connection, the next one as soon as it is back; the cue
+    // while a call reconnects.
+    signalingConnected: () => ref.read(socketManagerProvider).isConnected,
+    signalingConnectionChanges: ref.read(socketManagerProvider).onConnectionChange,
+    playReconnectCue: playCallReconnectCue,
+    // Android: the call's foreground service (phoneCall + microphone) — the
+    // microphone stays live when the user leaves the app during a call.
+    startCallForeground: startCallForeground,
+    stopCallForeground: stopCallForeground,
   );
   // SC-43 §2.5-1: the bound peer of the call in progress counts as known for
   // the call path's automatic decrypt-failure recovery.

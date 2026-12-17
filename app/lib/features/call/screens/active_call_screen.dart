@@ -3,7 +3,9 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-04-17
-/// @lastUpdated 2026-12-11 (QA-12: "Connecting…" instead of 00:00 until the call is up; an ended call says why — callEndedText). Earlier 2026-05-11 (Removed per-screen ScreenProtector wiring — now
+/// @lastUpdated 2026-12-17 (a call that lost its path shows "Reconnecting…" where the time goes —
+///              CallState.reconnecting, design Documentation/TO-DO/2026-12-17-call-reconnect-design.md §6.5).
+///              Earlier 2026-12-11 (QA-12: "Connecting…" instead of 00:00 until the call is up; an ended call says why — callEndedText). Earlier 2026-05-11 (Removed per-screen ScreenProtector wiring — now
 ///              applied app-wide one-shot in main.dart. As side benefit the
 ///              prior iOS dispose race (Off() pinning main thread on audio
 ///              session teardown → 30s freeze after end button) goes away
@@ -21,7 +23,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../app/providers.dart';
-import '../providers/call_provider.dart' show callEndedText;
+import '../providers/call_provider.dart' show callEndedText, kReconnectingCallMark;
 
 
 class ActiveCallScreen extends ConsumerStatefulWidget {
@@ -80,11 +82,15 @@ class _ActiveCallScreenState extends ConsumerState<ActiveCallScreen> {
     // QA-12: before the call is up (connecting) there is no time to show —
     // "00:00" read as a call already under way; once it ended, why (§3.5) —
     // never a duration.
+    // A call that lost its path says so where the time goes (design
+    // 2026-12-17 §6.5) — before, the screen looked the same while no sound came.
     final elapsed = state.status == CallStatus.ended
         ? callEndedText(state.endedReason, displayName)
-        : state.callStartedAt == null
-            ? 'Connecting…'
-            : _formatDuration(_elapsed);
+        : state.reconnecting
+            ? kReconnectingCallMark
+            : state.callStartedAt == null
+                ? 'Connecting…'
+                : _formatDuration(_elapsed);
     final sas = state.sas;
 
     return Scaffold(

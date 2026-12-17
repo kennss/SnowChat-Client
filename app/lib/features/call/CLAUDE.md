@@ -138,7 +138,7 @@ Future<void> _cleanup() async {
 
 **필수 요소**:
 - 🔒 E2EE 보안 표시 (우상단)
-- 통화 시간 (실시간 갱신)
+- 통화 시간 (실시간 갱신) — 연결된 통화가 경로를 잃은 동안(`CallState.reconnecting`)은 그 자리에 "Reconnecting…"(`kReconnectingCallMark`). 상태(`CallStatus`)는 바뀌지 않는다
 - 안전 번호 4자리 (SAS)
 - 음소거 / 스피커 / 종료 버튼
 - 상대방 이름 + 아바타
@@ -330,4 +330,9 @@ VoIP UI 관련 PR 시 다음을 모두 확인:
 | 2026-12-11 | QA-12 — 첫 통화 정책 대화상자에 "Cancel" / "Call"(`showIfNeeded`가 `Future<bool>`, Cancel이면 발신하지 않고 표시를 남기지 않는다). 거는 쪽은 상대가 응답할 때까지 `outgoing`("Calling…")에 머문다 — 전에는 자기 offer를 보내자마자 `connecting`으로 넘어가 상대가 울리는 동안 통화 화면 "00:00"이 보였다(§2.2와 어긋남). `connecting`은 `_handleRemoteAnswer`에서. `ActiveCallScreen`은 `callStartedAt` 전에는 "Connecting…", `ended`에는 §3.5 문구(`callEndedText`, 두 화면 공용 — ended는 통화 화면이 그리므로 발신 화면의 문구가 보인 적이 없었다). |
 | 2026-12-13 | I-1 — 시스템 창이 초대를 읽지 않은 채 울리면, 소켓이 붙어 있을 때 `CallNotifier`가 받기 전에 초대를 가져와 읽는다(`_maybePrefetch`/`_take`). 그러면 울리는 동안 창에 이름이 붙는다. 가져오기는 창마다 한 번이고, 받기·거절이 같은 결과를 기다린다. 시스템 창의 받기는 모두 `_acceptWhenUnlocked`(`CallAcceptGate`, SC-37)를 지난다. take로 묶인 통화에는 V3 앱 안 수신 화면이 뜨지 않는다. 정책: `core/call/CLAUDE.md` §2.6.1. |
 | 2026-12-14 | 보안 변경분 검토 DR-1·DR-3·DR-8 — 미룬 받기를 창에 묶음(`_DeferredAccept`, `deferredAcceptLimit`), 앱 안 수신 화면은 PIN 필요 + 잠금이면 잠금 위에 그리지 않음(`app_lock_gate.dart`, `acceptInAppCall`), `CallKitAction.ended`(울리던 창의 ENDED는 거절 아님). 정책: `core/call/CLAUDE.md` 2026-12-14. |
+| 2026-12-17 | 통화 중 끊김 표시:
+- `CallState.reconnecting`(`CallService.reconnectingEvents`), `ActiveCallScreen`은 시간 자리에 "Reconnecting…".
+- iOS CallKit 줄은 `CallNotifier.systemCallLabel(reconnecting:)` — `"Reconnecting… · 4781 · 이름"`.
+- 알림음은 `CallService`가 네이티브로 재생한다(`core/call/call_cue.dart`, 화면은 소유하지 않음).
+- 정책: `core/call/CLAUDE.md` §9.5. 설계 `Documentation/TO-DO/2026-12-17-call-reconnect-design.md`. |
 | 2026-11-23 | 설정 "Show caller name on calls"(Privacy, 기본 켜짐, `call_show_caller_name`) — 시스템 통화 화면(CallKit/Telecom/알림)에 이 기기가 아는 이름을 붙일지. `CallNotifier`가 결정한다: 모든 창은 익명으로 뜨고, 초대 복호 뒤 켜져 있으면 그 통화의 창(PushKit nonce, FCM/소켓 callId)마다 `CallKitManager.updateCallerName` 한 번(`_nameSystemCallWindow`); 꺼지면 아무것도 보내지 않는다. 설정은 `SettingsNotifier.callShowCallerNameForCall`로 통화마다 읽는다(저장값을 기다림, 못 읽으면 꺼짐). iOS 발신 창 이름도 같은 결정(`CallService.startCall(systemCallName:)`). 앱 안 화면은 늘 이름을 보인다. 정책: `core/call/CLAUDE.md` §2.6.1. |

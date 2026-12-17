@@ -5,7 +5,8 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-12-11
-/// @lastUpdated 2026-12-11
+/// @lastUpdated 2026-12-17 (CallState.reconnecting follows CallService.reconnectingEvents, the clock
+///              keeps running through it; systemCallLabel(reconnecting:)). Earlier 2026-12-11
 ///
 /// @functions
 ///  - _Service: a CallService whose events the test sends
@@ -21,6 +22,7 @@ import 'package:snowchat/features/call/providers/call_provider.dart';
 
 class _Service extends Fake implements CallService {
   final controller = StreamController<CallServiceEvent>.broadcast(sync: true);
+  final reconnecting = StreamController<bool>.broadcast(sync: true);
 
   @override
   Stream<CallServiceEvent> get events => controller.stream;
@@ -28,6 +30,8 @@ class _Service extends Fake implements CallService {
   Stream<CallSasEvent> get sasEvents => const Stream.empty();
   @override
   Stream<UnboundCallEnd> get unboundEnds => const Stream.empty();
+  @override
+  Stream<bool> get reconnectingEvents => reconnecting.stream;
 }
 
 const _peer = 'snow0123456789abcdef0123456789abcdef';
@@ -54,5 +58,36 @@ void main() {
       expect(notifier.state.status, CallStatus.active);
       expect(notifier.state.callStartedAt, started);
     });
+  });
+
+  test('reconnecting: set while connecting or active, cleared when the path is back; the clock goes on', () {
+    fakeAsync((async) {
+      final service = _Service();
+      final notifier = CallNotifier(callService: service);
+      service.reconnecting.add(true);
+      expect(notifier.state.reconnecting, isFalse, reason: 'no call');
+      service.controller
+        ..add(const CallServiceEvent(status: CallServiceStatus.outgoing, callId: _callId, remoteSnowchatId: _peer))
+        ..add(const CallServiceEvent(status: CallServiceStatus.connecting, callId: _callId, remoteSnowchatId: _peer))
+        ..add(const CallServiceEvent(status: CallServiceStatus.active, callId: _callId, remoteSnowchatId: _peer));
+      final started = notifier.state.callStartedAt;
+      service.reconnecting.add(true);
+      expect(notifier.state.reconnecting, isTrue);
+      expect(notifier.state.status, CallStatus.active);
+      service.reconnecting.add(false);
+      service.controller.add(const CallServiceEvent(status: CallServiceStatus.active, callId: _callId, remoteSnowchatId: _peer));
+      expect(notifier.state.reconnecting, isFalse);
+      expect(notifier.state.callStartedAt, started);
+      notifier.dispose();
+    });
+  });
+
+  test('systemCallLabel: Reconnecting… in front of the safety number', () {
+    expect(CallNotifier.systemCallLabel(name: 'Alice', sas: '4781', reconnecting: true),
+        'Reconnecting… · 4781 · Alice');
+    expect(CallNotifier.systemCallLabel(sas: '4781', reconnecting: true),
+        'SnowChat Call · Reconnecting… · 4781');
+    expect(CallNotifier.systemCallLabel(name: 'Alice', sas: '4781'), '4781 · Alice');
+    expect(CallNotifier.systemCallLabel(sas: '4781'), 'SnowChat Call · 4781');
   });
 }

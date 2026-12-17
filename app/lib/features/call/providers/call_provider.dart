@@ -5,7 +5,10 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-04-17
-/// @lastUpdated 2026-12-15 (a call window coming up connects the socket at once (SocketManager.connectNow) — a push
+/// @lastUpdated 2026-12-17 (CallState.reconnecting from CallService.reconnectingEvents — a connected call that lost
+///              its path; the iOS CallKit line says kReconnectingCallMark in front of the safety number,
+///              systemCallLabel(reconnecting:). Design Documentation/TO-DO/2026-12-17-call-reconnect-design.md §6.5).
+///              Earlier 2026-12-15 (a call window coming up connects the socket at once (SocketManager.connectNow) — a push
 ///              that woke the app found its socket dead and a reconnect 5 s away; a declined window's call_end is not
 ///              awaited, the window closes at once). Earlier 2026-12-14 (DR-1, security delta review 2026-12-13: an accept that waits for the passcode (SC-37) is
 ///              bound to its window and no longer outlives it — one at a time (a newer one replaces it), cancelled when the
@@ -170,7 +173,9 @@
 ///    for the passcode, bound to its window, cancelled with it, answered only while the plugin still holds it accepted
 ///  - CallAcceptGate / AppLockCallAcceptGate: whether an accept waits for the passcode, and the wait
 ///  - CallNotifier._labelSystemCallWindow(windowId): the system call UI line — name (setting on), safety number in front (iOS)
-///  - CallNotifier.systemCallLabel(name, sas): that line, "4781 · Alice" / "SnowChat Call · 4781"
+///  - CallNotifier.systemCallLabel(name, sas, unconfirmed, reconnecting): that line, "4781 · Alice" /
+///    "SnowChat Call · 4781", "Reconnecting… · 4781 · Alice" while the call reconnects
+///  - CallNotifier._onReconnecting(on) / _relabelSystemCallWindows(): a call lost its path or got it back
 ///  - CallNotifier.deviceCallerName(displayName, snowId): the name in-app call screens show
 ///  - CallNotifier._syncCallOverKeyguard(): tell MainActivity whether a call is under way (D15)
 ///  - CallNotifier._onUnboundEnd(end): narrowed Fix B — close that call id's windows (SC-36)
@@ -310,6 +315,11 @@ enum CallStatus {
 /// scheduler and accumulating ActiveCallScreen widget rebuilds every
 /// second. Elapsed time is now computed from [callStartedAt] by a local
 /// Timer + setState inside ActiveCallScreen.
+/// What a call that lost its path shows (design 2026-12-17 §6.5): the call
+/// screen in place of the time, the iOS CallKit line in front of the safety
+/// number.
+const String kReconnectingCallMark = 'Reconnecting…';
+
 class CallState {
   const CallState({
     this.status = CallStatus.idle,
@@ -323,6 +333,7 @@ class CallState {
     this.sas,
     this.endedReason,
     this.inAppIncoming = false,
+    this.reconnecting = false,
   });
 
   const CallState.idle() : this();
@@ -353,6 +364,12 @@ class CallState {
   /// takes over. Never set together with a CallKit window (no dual UI, v211).
   final bool inAppIncoming;
 
+  /// The call was connected and lost its path (CallService.reconnectingEvents,
+  /// design 2026-12-17 §6.5): the call screen shows [kReconnectingCallMark]
+  /// where the time goes, the iOS CallKit line puts it in front. The status
+  /// stays what it was.
+  final bool reconnecting;
+
   CallState copyWith({
     CallStatus? status,
     String? callId,
@@ -365,6 +382,7 @@ class CallState {
     String? sas,
     String? endedReason,
     bool? inAppIncoming,
+    bool? reconnecting,
   }) {
     return CallState(
       status: status ?? this.status,
@@ -378,6 +396,7 @@ class CallState {
       sas: sas ?? this.sas,
       endedReason: endedReason ?? this.endedReason,
       inAppIncoming: inAppIncoming ?? this.inAppIncoming,
+      reconnecting: reconnecting ?? this.reconnecting,
     );
   }
 }
@@ -557,6 +576,7 @@ class CallNotifier extends StateNotifier<CallState> with WidgetsBindingObserver 
     });
     _serviceSub = _callService.events.listen(_onServiceEvent);
     _sasSub = _callService.sasEvents.listen(_onSasEvent);
+    _reconnectingSub = _callService.reconnectingEvents.listen(_onReconnecting);
     _unboundEndSub = _callService.unboundEnds.listen(_onUnboundEnd);
     // Phase E-1: bind system call UI events (CallKit / ConnectionService).
     final ckm = _callKitManager;
@@ -964,6 +984,7 @@ class CallNotifier extends StateNotifier<CallState> with WidgetsBindingObserver 
   final Ref? _ref;
   late final StreamSubscription<CallServiceEvent> _serviceSub;
   late final StreamSubscription<CallSasEvent> _sasSub;
+  late final StreamSubscription<bool> _reconnectingSub;
   StreamSubscription<CallKitEvent>? _callKitSub;
   StreamSubscription<void>? _audioActivatedSub;
   StreamSubscription<String>? _incomingShownSub;
@@ -1063,14 +1084,28 @@ class CallNotifier extends StateNotifier<CallState> with WidgetsBindingObserver 
   /// Alice", "SnowChat Call · ⚠ Unconfirmed", "SnowChat Call · 4781 · ⚠
   /// Unconfirmed"). Like the safety number it names nobody, so it does not
   /// depend on the name setting.
-  static String systemCallLabel({String? name, String? sas, bool unconfirmed = false}) {
+  ///
+  /// [reconnecting] (design 2026-12-17 §6.5): the call lost its path —
+  /// [kReconnectingCallMark] goes in front of the safety number
+  /// ("Reconnecting… · 4781 · Alice", "SnowChat Call · Reconnecting… · 4781").
+  static String systemCallLabel({
+    String? name,
+    String? sas,
+    bool unconfirmed = false,
+    bool reconnecting = false,
+  }) {
     final hasName = name != null && name.isNotEmpty;
     final hasSas = sas != null && sas.isNotEmpty;
     if (hasName) {
       final named = unconfirmed ? '$kUnconfirmedCallMark · $name' : name;
-      return hasSas ? '$sas · $named' : named;
+      return [if (reconnecting) kReconnectingCallMark, if (hasSas) sas, named].join(' · ');
     }
-    return [kAnonymousCallName, if (hasSas) sas, if (unconfirmed) kUnconfirmedCallMark].join(' · ');
+    return [
+      kAnonymousCallName,
+      if (reconnecting) kReconnectingCallMark,
+      if (hasSas) sas,
+      if (unconfirmed) kUnconfirmedCallMark,
+    ].join(' · ');
   }
 
   /// Label the system call UI [windowId] of the current call — iOS CallKit
@@ -1103,6 +1138,7 @@ class CallNotifier extends StateNotifier<CallState> with WidgetsBindingObserver 
       name: showName ? deviceCallerName(state.remoteDisplayName, state.remoteSnowchatId) : null,
       sas: _isIOS ? state.sas : null,
       unconfirmed: unconfirmed,
+      reconnecting: _isIOS && state.reconnecting,
     );
     if ((_systemWindowLabels[windowId] ?? kAnonymousCallName) == label) return;
     _systemWindowLabels[windowId] = label;
@@ -1375,9 +1411,25 @@ class CallNotifier extends StateNotifier<CallState> with WidgetsBindingObserver 
   void _onSasEvent(CallSasEvent event) {
     state = state.copyWith(sas: event.sas);
     // Owner decision A (2026-12-06): the safety number on the iOS CallKit
-    // screen too — a locked iPhone shows only that screen. Every window of
-    // this call: the ones labelled already, the call id (the outgoing window),
-    // the PushKit nonce aliased to it.
+    // screen too — a locked iPhone shows only that screen.
+    _relabelSystemCallWindows();
+  }
+
+  /// CallService.reconnectingEvents (design 2026-12-17 §6.5): a connecting or
+  /// active call lost its path, or got it back. The call screen reads the
+  /// state; a locked iPhone sees it on the CallKit line.
+  void _onReconnecting(bool reconnecting) {
+    if (state.reconnecting == reconnecting) return;
+    final status = state.status;
+    if (reconnecting && status != CallStatus.connecting && status != CallStatus.active) return;
+    state = state.copyWith(reconnecting: reconnecting);
+    _relabelSystemCallWindows();
+  }
+
+  /// iOS: label every CallKit window of this call again — the ones labelled
+  /// already, the call id (the outgoing window), the PushKit nonce aliased to
+  /// it.
+  void _relabelSystemCallWindows() {
     if (!_isIOS) return;
     final callId = state.callId;
     if (callId == null) return;
@@ -2406,6 +2458,7 @@ class CallNotifier extends StateNotifier<CallState> with WidgetsBindingObserver 
   void dispose() {
     _serviceSub.cancel();
     _sasSub.cancel();
+    _reconnectingSub.cancel();
     _callKitSub?.cancel();
     _audioActivatedSub?.cancel();
     _incomingShownSub?.cancel();

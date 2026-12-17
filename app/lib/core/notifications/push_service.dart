@@ -3,7 +3,9 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-03-30
-/// @lastUpdated 2026-12-01 (comments translated to English). Earlier 2026-12-01 (SC-41: no ai_task_completed branch — the AI task relay is gone). Earlier 2026-12-01 (clearNotificationShade(): also run when the app lock opens — the
+/// @lastUpdated 2026-12-17 (clearNotificationShade() cancels the message notifications only —
+///              NotificationService.cancelMessageNotifications; the package-wide cancelAll took a ringing call's
+///              notification and the call could not be answered). Earlier 2026-12-01 (comments translated to English). Earlier 2026-12-01 (SC-41: no ai_task_completed branch — the AI task relay is gone). Earlier 2026-12-01 (clearNotificationShade(): also run when the app lock opens — the
 ///              notifications posted while the lock covered the app are cleared then, SC-37).
 ///              Earlier 2026-11-30 (PUT /devices/push-token carries no appVersion — the server stores no build number). Earlier 2026-11-22 (the notification prompt is askStartupPrompts — the one place it is asked, followed by the microphone). Earlier 2026-11-22 (unregisterPushToken() removed: nothing called it, and it sent a null token
 ///              the server refuses — the server clears the tokens of a device whose session ended). Earlier 2026-11-22 (friend graph off the server: no `friend_request` push type any more — a
@@ -223,8 +225,8 @@ class PushService with WidgetsBindingObserver {
   /// immediately — the app-built notifications use `conversationId.hashCode`
   /// as their id (NotificationService.showMessageNotification), so a precise
   /// per-conversation cancel clears the one the user just opened without
-  /// touching the others. The broad foreground cancelAll (didChangeApp-
-  /// LifecycleState) covers FCM-displayed notifications whose ids we don't own.
+  /// touching the others. The foreground clear (didChangeAppLifecycleState)
+  /// covers FCM-displayed message notifications whose ids we don't own.
   void setActiveConversation(String? conversationId) {
     _activeConversationId = conversationId;
     if (conversationId != null && conversationId.isNotEmpty) {
@@ -236,11 +238,11 @@ class PushService with WidgetsBindingObserver {
   ///
   /// Samsung One UI's launcher badge follows the active-notification count, so
   /// read messages whose notifications are never dismissed keep the badge
-  /// pinned at N. cancelAll() clears the whole shade — including FCM-displayed
-  /// notifications (posted by the Firebase SDK under our package) whose ids we
-  /// cannot target individually. Calls are unaffected: VoIP uses
-  /// flutter_callkit_incoming (Telecom self-managed) + data-only push, never
-  /// flutter_local_notifications, so no ringing/active call is dismissed here.
+  /// pinned at N. The message notifications go — including FCM-displayed ones
+  /// (posted by the Firebase SDK under our package), found by their channel.
+  /// Never the whole package's: the ringing call's notification
+  /// (flutter_callkit_incoming) is one of them, and a package-wide cancel on
+  /// resume left a call ringing with nothing to answer it (2026-12-17).
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) clearNotificationShade();
@@ -250,7 +252,7 @@ class PushService with WidgetsBindingObserver {
   /// opens (SC-37 — while the lock covered the app, messages were notified
   /// by the OS instead of the in-app banner).
   void clearNotificationShade() {
-    _notificationService.cancelAll();
+    unawaited(_notificationService.cancelMessageNotifications());
     // Re-assert active-conversation clear in case a notification raced in
     // just before resume (FG receipt path still builds one).
     final active = _activeConversationId;

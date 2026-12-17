@@ -80,6 +80,15 @@ android {
                 "proguard-rules.pro"
             )
         }
+        // Profile builds (AOT, logs on) are signed like release when the release key is
+        // present, so they install over a device's release build with install -r and keep its
+        // data. With the debug key the update is refused (and flutter run would uninstall the
+        // app first, deleting the account).
+        getByName("profile") {
+            if (hasReleaseKeystore) {
+                signingConfig = signingConfigs.getByName("release")
+            }
+        }
     }
 }
 

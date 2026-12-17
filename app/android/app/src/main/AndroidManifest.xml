@@ -23,9 +23,15 @@
     <uses-permission android:name="android.permission.RECORD_AUDIO"/>
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS"/>
     <uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30"/>
-    <!-- Handles the stricter Android 14+ AppOps RECORD_AUDIO — actually launched with foregroundServiceType=microphone in Phase E -->
+    <!-- OngoingCallService (2026-12-17): a call's foreground service of types phoneCall +
+         microphone. Android lets a backgrounded app keep the microphone only through a
+         microphone-type foreground service; without one audioserver silenced the call's capture
+         ("App op 27 missing") a few seconds after the user left the app. phoneCall (needs
+         MANAGE_OWN_CALLS) is the type used when Android refuses the microphone type. Design
+         Documentation/TO-DO/2026-12-17-android-call-mic-background-design.md. -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE"/>
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_PHONE_CALL"/>
     <!-- Android 9+ telecom ConnectionService (Self-Managed, includesCallsInRecents=false does not apply) -->
     <uses-permission android:name="android.permission.MANAGE_OWN_CALLS"/>
     <uses-permission android:name="android.permission.WAKE_LOCK"/>
@@ -125,6 +131,13 @@
                 <data android:scheme="snowchat" android:host="join"/>
             </intent-filter>
         </activity>
+
+        <!-- The call's foreground service (see the permissions above). Started only by
+             MainActivity's snowchat/call_service channel; not exported. -->
+        <service
+            android:name=".OngoingCallService"
+            android:exported="false"
+            android:foregroundServiceType="phoneCall|microphone" />
 
         <!-- Don't delete the meta-data below.
              This is used by the Flutter tool to generate GeneratedPluginRegistrant.java -->

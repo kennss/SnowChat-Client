@@ -19,7 +19,8 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-04-21
-/// @lastUpdated 2026-12-09 (R-07 / F-15: the window keeps its push nonce in the plugin's extra; handleCancel ends a
+/// @lastUpdated 2026-12-17 (the plugin's calling notification is off, as in CallKitManager.showIncoming — the call's
+///              foreground service is the app's OngoingCallService, phoneCall + microphone). Earlier 2026-12-09 (R-07 / F-15: the window keeps its push nonce in the plugin's extra; handleCancel ends a
 ///              window only when the cancel push names that window's id AND its nonce). Earlier 2026-12-01 (button and notification text in English, the same as CallKitManager.showIncoming). Earlier 2026-11-30 (the nonce is a UUID only — the 43-char base64url form is gone on both sides). Earlier 2026-11-23 (IOSParams.includesCallsInRecents: false (§7.1); the anonymous
 ///              name is CallKitManager's kAnonymousCallName). Earlier 2026-05-05 (Z-fix: prefer data['callId'] over data['nonce']
 ///              for CallKitParams.id. Unifies Telecom Connection id with the
@@ -144,7 +145,13 @@ class VoipPushHandler {
         subtitle: '',
       ),
       callingNotification: const NotificationParams(
-        showNotification: true,
+        // Off (2026-12-17): the call's foreground service and its "Ongoing call"
+        // notification are the app's own (OngoingCallService, phoneCall +
+        // microphone — core/call/call_foreground.dart). The plugin's service was
+        // phoneCall only, so Android silenced the microphone once the user left
+        // the app; with this off the plugin only clears its incoming
+        // notification on accept.
+        showNotification: false,
         isShowCallback: false,
         subtitle: 'Ongoing call',
       ),

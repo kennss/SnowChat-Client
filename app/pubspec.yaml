@@ -1,7 +1,7 @@
 name: snowchat
 description: E2EE Messenger
 publish_to: 'none'
-version: 1.0.0+1028
+version: 1.0.0+1029
 
 environment:
   sdk: ^3.11.0
@@ -48,6 +48,7 @@ dependencies:
   # different account from the same phrase (key_derivation_golden_test.dart).
   bip39: ^1.0.6
   ed25519_hd_key: 2.3.0
+  # Resolved from Calida Lab's fork — see dependency_overrides below.
   pinenacl: ^0.6.0
 
   # Hash (Safety Number SHA-512 iteration; transitive via flutter SDK already)
@@ -165,6 +166,20 @@ flutter_launcher_icons:
   image_path: "../Snowchat.ico/png/snowchat-1024.png"
   min_sdk_android: 23
   background_color_ios: "#000000"
+
+# pinenacl 0.6.0 + the _modL fix (Ed25519 signing gave a wrong S for large
+# secret scalars: an Int32List overflow). An override, not a dependency, so
+# ed25519_hd_key (which also depends on pinenacl ^0.6.0) gets the same copy.
+# Calida Lab's fork pinned to a full commit SHA (the release gate
+# scripts/require_pinned_deps.sh allows only this override, pinned and matched
+# in the lock file); upstream (ilap/pinenacl-dart) has had no commits since
+# 2024-08.
+# Documentation/TO-DO/2026-12-16-pinenacl-verification-results.md
+dependency_overrides:
+  pinenacl:
+    git:
+      url: https://github.com/kennss/pinenacl-dart.git
+      ref: 7bc4e8864ceedd1171961c2f240d1e4c57b6a592 # tag v0.6.0+calidalab.2
 
 flutter:
   uses-material-design: true

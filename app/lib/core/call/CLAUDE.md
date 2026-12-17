@@ -388,8 +388,9 @@ await _callSignaling.sendSealedSignaling(
 - `rtc_offer` — SDP offer
 - `rtc_answer` — SDP answer
 - `retry_receipt` — 복호 실패한 봉투의 재전송 요청(아는 상대에게만, §3.3.1)
+- `ice_candidate` — 통화 중 새로 모인 경로(2026-12-17, §9.5). 양쪽이 offer·answer에 `iceTrickle: 1`을 실었을 때만 보낸다. 묶인 상대의, 지금 통화의 것만 받는다.
 
-(trickle ICE가 꺼져 있어 `ice_candidate`는 보내지도 받지도 않는다. `call_busy`·`call_ringing`은 없다 — "통화 중"은 `call_end` reason `busy`.)
+(처음 SDP와 재시작 SDP의 경로는 지금처럼 SDP에 담는다. `ice_candidate`는 그 라운드가 끝난 뒤 모인 경로만 나른다. `call_busy`·`call_ringing`은 없다 — "통화 중"은 `call_end` reason `busy`.)
 
 ### 3.3.1 신호는 통화 상대에게 묶인다 (SC-36·SC-51·SC-43, 2026-12-01)
 
@@ -702,33 +703,46 @@ Future<void> handleIncomingCall(CallInvitePayload payload) async {
 - 권한 창은 `record` 패키지(`AudioRecorder.hasPermission`)로 띄운다 — 음성 메시지와 같은 권한. **통화 코드(core/call, features/call)는 `record`를 import하지 않는다**(§2.3): 헬퍼는 core/permissions에 있고 통화 코드는 `microphoneGranted()`만 부른다. 녹음은 하지 않는다.
 - `permission_handler`는 쓰지 않는다: iOS에서 권한마다 Podfile 매크로(`PERMISSION_MICROPHONE=1`)로 켜야 하고, 없으면 묻지도 않고 거부를 돌려준다.
 
-### 9.5 ICE Restart (네트워크 전환) — 2026-11-30 개정
+### 9.5 통화 중 끊김과 복구 — 2026-12-17 개정
 
-- **거는 쪽(처음 offer를 만든 쪽, `_isOfferer`)만 재시작 offer를 보낸다.** 받는 쪽은 끊겨도 offer를 보내지 않고 `iceRecoveryAnswererDeadline`(75초) 동안 거는 쪽의 재시작을 기다린다 — 양쪽이 동시에 offer를 보내면 서로 have-local-offer에서 상대 offer를 받아 둘 다 실패한다(libwebrtc는 암묵적 rollback 없음).
-- 끊김 = ICE Failed, 또는 Disconnected 10초. 한 번 끊긴 동안 회복은 하나만(`_iceRecovering`).
-- **재시작 SDP(거는 쪽 offer, 받는 쪽 answer)는 매번 새 TURN 자격 증명으로**: `_turnManager.invalidate()` → `getIceServers()`(3초 제한) → `_pc.setConfiguration(_peerConnectionConfig(servers, relay: _pcRelay))`. 받기 실패면 지금 설정 그대로.
-- **trickle이 꺼져 있으니 재시작 SDP도 한 라운드를 기다린 뒤 보낸다**: `setLocalDescription` 직전 `_armIceGather()`, 보내기 전 `_waitForIceGatherAndGetLocalSdp()`. 캐시된 gathering 상태를 보지 않는다(재시작 직후엔 이전 라운드의 Complete가 남아 있다). 라운드가 끝나는 때는 §9.6.
-- 시도: 최대 3번, 보낸 뒤 10·12·15초 기다림. 다 쓰면(또는 받는 쪽 마감) `call_end` reason `failed`를 상대에게 보내고 끝.
+설계: `Documentation/TO-DO/2026-12-17-call-reconnect-design.md`. 시험: `test/core/call/call_ice_restart_test.dart`, `test/core/network/socket_manager_network_change_test.dart`.
 
-```dart
-// ✓ 거는 쪽만, 새 자격 증명 + 모은 SDP + fpSig
-await _refreshIceServers(callId);
-final offer = await _pc!.createOffer({'iceRestart': true});
-_armIceGather();
-await _pc!.setLocalDescription(offer);
-final finalSdp = await _waitForIceGatherAndGetLocalSdp(fallback: offer.sdp);
-await _signaling.sendSealedSignaling(
-  recipientSnowchatId: remote,
-  eventType: 'rtc_offer',
-  innerPayload: {'callId': callId, 'sdp': finalSdp, 'restart': true, ..._fingerprintSignatureField(finalSdp)!},
-);
-```
-
-설계: `Documentation/TO-DO/2026-11-30-turn-refresh-ice-restart-design.md`. 시험: `test/core/call/call_ice_restart_test.dart`.
+- **경로 계속 모으기**(`continualGatheringPolicy: gather_continually`): 통화 중 망이 바뀌거나 돌아오면 libwebrtc가 바로 새 경로를 모은다. Signal(RingRTC)·Telegram(tgcalls)도 같다.
+- **통화 중 경로 보내기**(`ice_candidate`):
+  - 라운드가 끝난 뒤 모인 경로를 묶어 보낸다(200 ms, 최대 20개). 보내는 쪽에서 보관하는 것은 최대 40개다.
+  - 조건: 상대가 SDP에 `iceTrickle: 1`을 실었고, 이 라운드의 SDP가 보내기 줄에 들어갔고(`_trickleHeld`), 경로의 ICE 자격이 지금 local SDP와 같다.
+  - 나가지 못한 묶음은 보관했다가 소켓이 다시 연결되면 보낸다.
+  - 받는 쪽은 묶인 상대·지금 callId·remote description 있음·지금 remote 자격과 같은 것만 `addCandidate`한다. 형식 오류(`candidate:`로 시작, 512자, 한 줄, mid·index)가 하나라도 있으면 신호 전체를 버린다.
+  - 옛 빌드는 표시를 보내지 않으므로 받지도 않는다. 옛 빌드가 이 신호를 받아도 switch에 없어 지나친다.
+- **거는 쪽(처음 offer를 만든 쪽, `_isOfferer`)만 재시작 offer를 보낸다.** 양쪽이 동시에 offer를 보내면 서로 have-local-offer에서 상대 offer를 받아 둘 다 실패한다(libwebrtc는 암묵적 rollback이 없다).
+- **재시작 = `restartIce()` 뒤 제약 없는 `createOffer()`**:
+  - flutter_webrtc는 제약에서 `mandatory`·`optional`만 읽는다. 그래서 `{'iceRestart': true}`는 한 번도 전달된 적이 없다. TURN 갱신(`setConfiguration`)이 성공했을 때만 우연히 재시작됐다.
+  - ICE 자격(ufrag)이 그대로인 재시작 offer는 보내지 않는다.
+  - 재시작 SDP(거는 쪽 offer, 받는 쪽 answer)는 매번 새 TURN 자격 증명(`invalidate` → `getIceServers` 3초 → `setConfiguration`)으로 만들고, 한 라운드를 모은 뒤(§9.6) 서명(`fpSig`)해 보낸다.
+- **시도는 신호 연결이 있을 때만**(`CallService.signalingConnected`):
+  - 한 번에 하나씩 한다.
+  - 소켓이 다시 연결되면 곧바로 시도한다. 단, 서버까지 간 재시작 offer가 answer를 기다리는 중이면 바꾸지 않는다.
+  - 나가지 못한 시도는 세지 않는다.
+  - 시도 사이 대기는 10·12·15초, 그 뒤는 15초 반복이다.
+- **답이 오지 않은 재시작 offer는 닫지 않는다**(설계 §6.4a, 2026-12-17 실기에서 발견). 서버는 끊긴 소켓을 최대 55초 동안 살아 있다고 보고 중계하므로, 그사이 보낸 재시작 offer는 사라질 수 있다.
+  - 거는 쪽은 answer를 적용할 때까지 그 offer를 **바꾸지 않고 다시 보낸다**(같은 자격, 서명만 새로).
+  - ICE가 옛 자격으로 다시 붙어도 계속 보낸다(이때는 75초 시한 없음). 재시작 시도가 진행 중일 때 붙으면, 그 시도가 끝날 때 offer를 걸었는지 보고 정한다. 닫으면 이쪽만 새 자격을 쥐고 있어서, 다음 망 변화 뒤 한쪽만 들린다.
+  - answer는 have-local-offer일 때만, 재시작이면 지금 remote 자격과 다를 때만 적용한다.
+  - 받는 쪽은 같은 재시작 offer에 같은 answer를 다시 보낸다.
+- **끝 = 시간**: 끊김(Disconnected·Failed)부터 `iceRecoveryDeadline` 75초, 양쪽 공용(O-1). 지나면 `call_end` reason `failed`를 보내고 끝낸다.
+- **받는 쪽**: 같은 통화의 `rtc_offer`가 큐에 더 있으면 지금 재시작 offer는 건너뛴다.
+- **신호 소켓(R0)**: 망이 바뀌면 `SocketManager`가 연결된 소켓을 확인한다.
+  - 연결 때 있던 기기 주소가 사라졌으면 바로 다시 연결한다.
+  - 아니면 빈 `gv2_ack`로 확인하고, 3초 안에 답이 없으면 다시 연결한다.
+  - 망 종류만 보면 Wi-Fi→Wi-Fi를 놓친다.
+- **끊긴 동안 알리기**:
+  - 한 번 연결된 통화가 Disconnected·Failed가 되면 즉시 `reconnectingEvents` true, 다시 연결되거나 끝나면 false.
+  - 화면은 "Reconnecting…"이다. iOS CallKit 줄은 `"Reconnecting… · 4781 · 이름"`이다.
+  - 알림음은 1초 뒤 한 번, 그 뒤 5초마다 울린다. 네이티브로 재생하며(`call_cue.dart` — iOS `AVAudioPlayer`, Android `ToneGenerator` 음성 통화 스트림), 오디오 세션·모드·포커스·스피커폰은 건드리지 않는다. audioplayers는 세션을 바꾸므로 쓰지 않는다.
 
 ### 9.6 후보 모으기 라운드가 끝나는 때 (2026-12-14)
 
-trickle이 꺼져 있어 SDP(처음 offer, 모든 answer, 재시작 offer)는 그 라운드에서 모은 후보를 담아 한 번에 보낸다. 라운드는 셋 중 먼저 오는 것에서 끝난다.
+SDP(처음 offer, 모든 answer, 재시작 offer)는 그 라운드에서 모은 후보를 담아 한 번에 보낸다. 라운드 뒤에 모인 후보는 §9.5의 `ice_candidate`로 간다. 2026-12-17부터는 경로를 계속 모으므로 Complete가 오지 않는다. 라운드는 아래 셋 중 먼저 오는 것에서 끝난다.
 
 1. **Complete** — libwebrtc가 모든 서버의 응답(또는 포기)을 받았을 때.
 2. **Settle** — relay 후보가 하나라도 들어온 뒤, 새 후보 없이 `CallService.iceGatherSettle`(500 ms)이 지났을 때(`_restartIceSettle`: 후보마다 타이머를 다시 건다). relay 후보가 없으면 settle하지 않는다 — 대칭 NAT에서 연결을 지키는 것은 relay이기 때문.
@@ -737,6 +751,22 @@ trickle이 꺼져 있어 SDP(처음 offer, 모든 answer, 재시작 offer)는 �
 **이유 (2026-12-14 측정)**: Complete는 모든 포트가 끝나야 온다. TURN 서버가 UDP로 답하지 않으면 그 할당은 libwebrtc의 STUN 재전송(약 40초) 동안 열려 있고, Android는 loopback·IPv6 네트워크에도 포트를 만들어 그쪽 UDP 할당도 매달린다. 에뮬레이터에서 쓸 만한 후보(host·srflx·TCP/TLS relay)는 0.4초 안에 다 들어왔는데 Complete는 30초 넘게 오지 않았고, 그래서 모든 offer·answer가 5초를 꽉 채워 기다렸다(갤럭시 실기도 발신 → 연결음 5.2~6.4초). Settle 뒤엔 거는 쪽 0.6초, 받는 쪽 0.8초에 보낸다.
 
 **잃는 것**: settle 뒤에 늦게 오는 후보는 SDP에 없다(정상 서버의 relay는 0.14초 안에 온다). 진단: debug/profile 빌드는 후보마다 `ICE candidate +Nms type/protocol`, 라운드 끝에 `ICE gather settled|timeout`과 getStats의 로컬 후보(종류·전송·relay 전송·서버 URL)를 찍는다 — 주소는 찍지 않는다.
+
+### 9.7 안드로이드 통화 서비스 — 앱을 벗어나도 마이크 유지 (2026-12-17)
+
+설계: `Documentation/TO-DO/2026-12-17-android-call-mic-background-design.md`. 시험: `test/core/call/call_foreground_test.dart`.
+
+- **원인 (실기)**: 안드로이드는 백그라운드 앱의 마이크를 `microphone` 타입 포그라운드 서비스가 있을 때만 살려 둔다. 그런 서비스가 없어서 통화 중 앱을 벗어나면 약 5초 뒤 audioserver가 녹음을 무음으로 바꿨다(`App op 27 missing, silencing record`). 상대는 무음 패킷만 받았고, ICE는 연결된 채였다.
+  - 플러그인의 서비스는 `phoneCall` 타입뿐이었고, 받는 쪽에만 있었다.
+  - 거는 쪽(안드로이드)에는 서비스가 아예 없었다.
+- **`OngoingCallService`**(앱 코드, `phoneCall|microphone`): 통화의 마이크와 수명이 같다.
+  - `CallService._acquireLocalStream`이 마이크를 연 뒤 `startCallForeground`, `_cleanup`이 `stopCallForeground`(`core/call/call_foreground.dart` → `snowchat/call_service` → MainActivity).
+  - 이 프로세스가 보일 때만 시작한다(while-in-use, API 34+). 보이지 않으면 기다렸다가 `MainActivity.onResume`에서 시작한다.
+  - 마이크 타입이 거부되면 `phoneCall`만으로 시작하고, 앱이 다시 보일 때 마이크 타입을 더한다.
+  - 알림 "SnowChat Call · Ongoing call"에는 이름이 없다.
+- **플러그인의 통화 중 알림은 끈다**: `callingNotification.showNotification: false`(`showIncoming`, `voip_push_handler.dart`). 플러그인은 받기 때 수신 알림만 지운다.
+- **안드로이드 발신에 플러그인 `startCall`을 쓰지 않는다**: 플러그인이 그 통화를 `accepted: true`로 저장 목록에 넣는데, `CallNotifier`의 복구(`_recoverAcceptedCallFromCallKit`)와 `systemCallWindows`가 그 목록을 받은 수신 창으로 읽는다.
+- **남는 한계**: 앱이 한 번도 보이지 않은 채 받은 통화(블루투스·워치에서 Telecom이 넘기는 받기 등)는 앱을 열 때까지 마이크가 무음이다. 지금 받기 경로는 모두 activity를 지난다.
 
 ---
 
@@ -943,4 +973,22 @@ Phase E (PushKit/CallKit/ConnectionService)
 | 2026-12-14 | 보안 변경분 검토(2026-12-13) — DR-1: "Require PIN for calls"로 미룬 받기는 그 창에 묶인다(한 번에 하나, 창이 닫히거나 거절·ENDED·65초면 취소, 잠금 해제 때 플러그인이 그 창을 "받음"으로 가질 때만, 묶인 통화는 거는 쪽까지 확인). DR-3: PIN 필요 + 잠금이면 앱 안 수신 화면은 잠금 위에 그려지지 않고, 그 받기(`acceptInAppCall`)는 잠금 중 버린다. DR-8: 플러그인 ENDED는 `CallKitAction.ended` — 울리던 창의 ENDED(백그라운드 취소 푸시)는 거절이 아니다(call_end 없음), 사용자가 받은 창의 ENDED만 사용자 종료. 문서 `Documentation/TO-DO/2026-12-13-security-delta-review.md`. |
 | 2026-12-14 | §9.6 신설 — 후보 모으기 라운드는 Complete·settle(relay 후보가 있고 500 ms 새 후보 없음)·5초 중 먼저 오는 것에서 끝난다. 응답 없는 TURN UDP 할당이 모든 SDP를 5초 붙잡던 것(측정: 쓸 만한 후보 0.4초, Complete 30초 넘게 안 옴). 라운드 진단 로그(주소 없음) 추가. 시험 `call_ice_gather_settle_test.dart` |
 | 2026-12-15 | §3.3.2 신설 — 연결이 없을 때의 신호. 잠긴 아이폰이 PushKit으로 깨어나 받으면 `call_answer`·`rtc_answer`가 5초 재연결 공백에 `NOT_CONNECTED`로 버려져 거는 쪽이 30초 울리던 것(2026-12-15 실기 3회, `log collect`로 확정). 망 끊김은 바로 재연결, 핸드셰이크 단일화, 수신 창에서 미리 연결, 봉인 전 연결 대기, 수신자별 순서, 같은 봉투 한 번 재전송(invite·end 제외), 통화 취소·20초 창, 받기 한 번·먼저 connecting, 첫 응답 실패는 `failed`, 큐·거절 비대기. 앱만 바뀜(서버·전송 형식 그대로). |
+| 2026-12-17 | **통화 중 끊김과 복구**(§9.5 재작성, §3.3에 `ice_candidate`) — 12-16 실사용 통화가 소리 없이 "통화 중"으로 남은 것.
+- 원인(실기 로그로 확인):
+  - 복구가 16초 뒤에야 시작하고 그동안 표시가 없었다.
+  - 망을 보지 않는 재시도였다.
+  - `iceRestart` 제약이 전달되지 않아 오프라인 재시작이 옛 자격을 냈다.
+  - 망이 바뀐 쪽의 새 경로를 보낼 길이 없었다.
+  - 망이 바뀌어도 소켓이 죽은 연결에 남았다.
+- 바꾼 것:
+  - 경로 계속 모으기와 통화 중 경로 보내기(양쪽 새 빌드만).
+  - `restartIce()`, 자격이 그대로인 offer는 보내지 않음.
+  - 신호 연결이 있을 때만 시도하고, 연결이 돌아오면 바로 시도.
+  - 양쪽 75초 끝.
+  - "Reconnecting…" 화면·CallKit 줄·알림음.
+  - 소켓 확인(주소 비교 + 빈 `gv2_ack`).
+- 전송 형식: 새 신호 종류와 선택 필드만. 옛 빌드는 무시한다(오너에게 보고, 수용).
+- 설계 `Documentation/TO-DO/2026-12-17-call-reconnect-design.md`. |
+| 2026-12-17 | **답이 오지 않은 재시작 offer**(§9.5, 설계 §6.4a) — 실기 시험: 받는 쪽 Wi-Fi가 꺼진 동안 보낸 재시작 offer가 서버의 죽은 소켓 중계로 사라졌다. ICE가 옛 자격으로 다시 붙은 뒤 거는 쪽 Wi-Fi를 끄자 한쪽만 들렸고, 받는 쪽이 75초에 끝냈다. 이제 거는 쪽은 그 offer를 answer가 올 때까지 바꾸지 않고 다시 보낸다(연결된 동안도). answer 적용 조건과 받는 쪽의 같은 answer 재전송도 추가했다. 전송 형식은 그대로다. |
+| 2026-12-17 | **안드로이드 통화 서비스**(§9.7) — 실기 시험에서 갤럭시가 통화 중 설정 앱으로 나가자 약 5초 뒤 audioserver가 마이크를 무음으로 바꿨다(`App op 27 missing, silencing record`). 상대는 무음 패킷만 받았고 ICE는 연결된 채였다. 플러그인 서비스는 `phoneCall` 타입뿐(받는 쪽만)이었고 거는 쪽엔 서비스가 없었다. 앱의 `OngoingCallService`(`phoneCall\|microphone`)를 마이크를 연 뒤 시작하고 정리 때 멈춘다(보일 때만 시작, 아니면 다음 `onResume`). 플러그인의 통화 중 알림은 끈다. 전송 형식·서버·iOS는 그대로다. |
 | 2026-11-23 | **`includesCallsInRecents` 위반 수정**(§7.1·§7.3·§10) — iOS의 어느 경로도 값을 넘기지 않았고 포크 기본값이 `true`여서 통화가 Phone 앱 최근 기록에 남았다. PushKit dict·모든 `IOSParams`에 `false` 명시, 포크 `Call.swift` 기본값 `false`, 포크 Dart `IOSParams`에 필드 추가. **시스템 통화 화면의 이름 설정**(§2.6.1, 오너 결정, 기본 켜짐) — 모든 창은 익명으로 띄우고, 메인 isolate가 복호한 뒤 켜져 있으면 기기의 이름으로 `updateCallerName`(포크 새 메서드: iOS `CXCallUpdate.localizedCallerName`, Android Telecom 표시 이름·알림·전체 화면, 이름은 메모리에만). 꺼지면 "SnowChat Call"만(Android 메인 isolate 경로 포함). iOS 발신 창도 설정을 따르고 handle은 비운다(snowId 없음). 포크의 Telecom 로그에서 이름 제거. |

@@ -7,7 +7,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-12-14
-/// @lastUpdated 2026-12-15 (the signaling fake takes the wait arguments of a send (cancel, waitUntil, connectWait)). Earlier 2026-12-14
+/// @lastUpdated 2026-12-17 (the fake connection takes restartIce(), called before every restart offer). Earlier 2026-12-15 (the signaling fake takes the wait arguments of a send (cancel, waitUntil, connectWait)). Earlier 2026-12-14
 ///
 /// @functions
 ///  - _Signaling: records the sealed signaling CallService sends
@@ -107,6 +107,9 @@ class _Pc extends Fake implements RTCPeerConnection {
 
   @override
   Future<void> setConfiguration(Map<String, dynamic> configuration) async {}
+
+  @override
+  Future<void> restartIce() async {}
 
   @override
   Future<RTCSessionDescription> createOffer([Map<String, dynamic>? constraints]) async =>

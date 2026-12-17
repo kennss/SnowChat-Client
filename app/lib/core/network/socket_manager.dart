@@ -3,7 +3,12 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-03-29
-/// @lastUpdated 2026-12-15 (call signals on a dropped socket: a disconnect the network caused — transport close,
+/// @lastUpdated 2026-12-17 (a network change while the socket looks connected — Wi-Fi → mobile, or one Wi-Fi to
+///              another, the same kind — checks that socket: an address the device had at the connect is gone →
+///              reconnect at once; else an empty gv2_ack probe, no answer in 3 s → reconnect. Such a socket rode the
+///              network that went away and call signals on it were lost until the server's ping, up to 55 s. The
+///              connectivity stream and the address listing can be injected for tests.
+///              Design Documentation/TO-DO/2026-12-17-call-reconnect-design.md §6.1). Earlier 2026-12-15 (call signals on a dropped socket: a disconnect the network caused — transport close,
 ///              transport error, ping timeout — reconnects at once (0-500 ms) the first time, a server disconnect
 ///              after 5 s as before, a disconnect this app made not at all; the backoff resets only after a
 ///              connection held 30 s. A handshake in flight is never restarted (connectNow, the retry timer,
@@ -72,6 +77,10 @@
 ///  - SocketManager.dispose(): resource cleanup
 ///  - SocketManager.connectNow(why): connect now unless connected or connecting
 ///  - SocketManager.reconnectNow(why): drop the current socket (it looked connected but did not answer) and connect
+///  - SocketManager._onConnectivity(results) / _checkSocketAfterNetworkChange(): online with no connection →
+///    connect; a network change while connected → reconnectNow when an address of the connection is gone, else
+///    when the probe gets no answer
+///  - SocketManager.probe(timeout): whether the socket still reaches the server (an empty gv2_ack)
 ///  - SocketManager.waitConnected(timeout, cancel): wait for a connection a send can use; false at once when none
 ///    can come (update required, account suspended, no token, disposed)
 ///  - SocketManager.attachForTest(socket): set up the event listeners on a
@@ -79,6 +88,7 @@
 
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io' show NetworkInterface;
 import 'dart:math' show Random;
 
 import 'package:connectivity_plus/connectivity_plus.dart';
@@ -189,10 +199,24 @@ class SocketManager with WidgetsBindingObserver {
   Stream<void> get onPrekeysLow => _prekeysLowController.stream;
 
   StreamSubscription<List<ConnectivityResult>>? _connectivitySub;
+  StreamSubscription<bool>? _ownConnectionSub;
+
+  /// See the constructor ([localAddresses]).
+  final Future<Set<String>> Function() _localAddresses;
 
   /// [random]: the jitter of the first immediate reconnect (tests pass a seeded one).
-  SocketManager({this.tokenProvider, this.ensureFreshToken, Random? random})
-      : _random = random ?? Random() {
+  /// [connectivityChanges]: the OS network changes; [localAddresses]: the
+  /// device's own addresses (tests pass their own; defaults connectivity_plus
+  /// and NetworkInterface.list).
+  SocketManager({
+    this.tokenProvider,
+    this.ensureFreshToken,
+    Random? random,
+    Stream<List<ConnectivityResult>>? connectivityChanges,
+    Future<Set<String>> Function()? localAddresses,
+  })  : _random = random ?? Random(),
+        _localAddresses = localAddresses ?? _listLocalAddresses {
+    _ownConnectionSub = _connectionController.stream.listen(_onOwnConnectionChange);
     // App lifecycle observer — recover dead socket when returning background → foreground.
     // If the OS killed the socket in background, Socket.IO may not detect it immediately →
     // trigger explicit reconnect on resume (falls back to onConnectError → JWT refresh path if needed).
@@ -201,19 +225,123 @@ class SocketManager with WidgetsBindingObserver {
     // Network connectivity observer — reconnect socket immediately on none → wifi/mobile transition.
     // Don't rely on Socket.IO's internal exponential backoff (5~60s); fire on the first OS connectivity
     // event. Recovers within 1s for airplane mode toggle / WiFi switch / signal recovery.
-    _connectivitySub = Connectivity().onConnectivityChanged.listen((results) {
-      if (_disposed) return;
-      if (tokenProvider?.call() == null) return;
-      final online = results.any((r) =>
-          r == ConnectivityResult.wifi ||
-          r == ConnectivityResult.mobile ||
-          r == ConnectivityResult.ethernet ||
-          r == ConnectivityResult.vpn);
-      if (online && !_isConnected && !_jwtRefreshInFlight && !_connectInFlight) {
+    _connectivitySub = (connectivityChanges ?? Connectivity().onConnectivityChanged)
+        .listen(_onConnectivity);
+  }
+
+  /// The device's own addresses (non-loopback, not link-local) when the
+  /// current socket connected — the socket rides one of them. Kept in memory
+  /// only, never logged; null until listed and while not connected.
+  Set<String>? _connectedAddresses;
+  int _addressListing = 0;
+
+  /// A network-change check is running; another change meanwhile runs it once
+  /// more afterwards.
+  bool _networkCheckInFlight = false;
+  bool _networkCheckAgain = false;
+
+  /// How long the liveness probe after a network change waits for the
+  /// server's answer before the socket is taken for dead.
+  static const Duration networkChangeProbeTimeout = Duration(seconds: 3);
+
+  /// An OS network change (design 2026-12-17-call-reconnect-design §6.1).
+  /// Online with no connection: connect. Online while the socket looks
+  /// connected: the socket may ride a network that went away — Wi-Fi to
+  /// mobile, or one Wi-Fi to another (the same kind, so the kind tells
+  /// nothing) — and then it is dead though nothing says so until the server's
+  /// ping (up to 55 s), every call signal on it lost: [_checkSocketAfterNetworkChange].
+  void _onConnectivity(List<ConnectivityResult> results) {
+    if (_disposed) return;
+    if (tokenProvider?.call() == null) return;
+    if (!results.any(_isOnlineKind)) return;
+    if (!_isConnected) {
+      if (!_jwtRefreshInFlight && !_connectInFlight) {
         debugPrint('[SocketManager] Connectivity restored ($results) — reconnecting');
         unawaited(connect());
       }
+      return;
+    }
+    if (_networkCheckInFlight) {
+      _networkCheckAgain = true;
+      return;
+    }
+    unawaited(_checkSocketAfterNetworkChange());
+  }
+
+  static bool _isOnlineKind(ConnectivityResult r) =>
+      r == ConnectivityResult.wifi ||
+      r == ConnectivityResult.mobile ||
+      r == ConnectivityResult.ethernet ||
+      r == ConnectivityResult.vpn;
+
+  /// After a network change, while the socket looks connected: when an
+  /// address the device had at the connect is gone, the socket may be on it —
+  /// reconnect at once. Otherwise (a new Wi-Fi that gave the same address,
+  /// only a network added, a change that touched nothing) ask the server
+  /// ([probe]): no answer in [networkChangeProbeTimeout] → reconnect.
+  Future<void> _checkSocketAfterNetworkChange() async {
+    _networkCheckInFlight = true;
+    try {
+      do {
+        _networkCheckAgain = false;
+        final socket = _socket;
+        final before = _connectedAddresses;
+        Set<String>? now;
+        try {
+          now = await _localAddresses();
+        } catch (e) {
+          debugPrint('[SocketManager] local addresses unreadable (${e.runtimeType})');
+        }
+        if (_disposed || !_isConnected || !identical(_socket, socket)) return;
+        if (before != null && now != null && !now.containsAll(before)) {
+          reconnectNow('network changed — an address of the connection is gone');
+          return;
+        }
+        if (await probe(timeout: networkChangeProbeTimeout)) continue;
+        if (_disposed || !_isConnected || !identical(_socket, socket)) return;
+        reconnectNow('network changed — no answer from the server');
+        return;
+      } while (_networkCheckAgain);
+    } finally {
+      _networkCheckInFlight = false;
+      _networkCheckAgain = false;
+    }
+  }
+
+  /// Note the device's addresses for the socket that just connected (the
+  /// listing is async; a newer connect or a disconnect meanwhile wins).
+  void _onOwnConnectionChange(bool up) {
+    final listing = ++_addressListing;
+    _connectedAddresses = null;
+    if (!up) return;
+    unawaited(() async {
+      try {
+        final addresses = await _localAddresses();
+        if (listing == _addressListing && _isConnected) _connectedAddresses = addresses;
+      } catch (_) {/* unreadable: a later network change goes to the probe */}
+    }());
+  }
+
+  /// The device's own interface addresses — non-loopback, not link-local.
+  static Future<Set<String>> _listLocalAddresses() async {
+    final interfaces = await NetworkInterface.list(includeLinkLocal: false);
+    return {
+      for (final i in interfaces)
+        for (final a in i.addresses) a.address,
+    };
+  }
+
+  /// Whether the current socket still reaches the server: an empty gv2_ack,
+  /// which every server since group protocol v2 answers at once
+  /// (`{acked: 0}`) without touching the queue or writing a log. Any answer
+  /// is a live socket; none within [timeout] (or no socket) is false.
+  Future<bool> probe({Duration timeout = networkChangeProbeTimeout}) {
+    if (!_isReadyToSend()) return Future.value(false);
+    final done = Completer<bool>();
+    _socket!.emitWithAck('gv2_ack', {'ids': const <String>[]}, ack: (_) {
+      if (!done.isCompleted) done.complete(true);
     });
+    return done.future.timeout(timeout, onTimeout: () => false);
   }
 
   @override
@@ -934,6 +1062,7 @@ class SocketManager with WidgetsBindingObserver {
     _disposed = true;
     WidgetsBinding.instance.removeObserver(this);
     _connectivitySub?.cancel();
+    _ownConnectionSub?.cancel();
     _connectivitySub = null;
     disconnect();
     _socket?.dispose();

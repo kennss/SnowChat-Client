@@ -7,7 +7,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-11-20
-/// @lastUpdated 2026-12-01 (the CallService fake has an empty unboundEnds — SC-36). Earlier 2026-12-01 (SC-37: the reset runs inside AppLockGate — opened from its lock screen,
+/// @lastUpdated 2026-12-17 (the CallService fake gives reconnectingEvents). Earlier 2026-12-01 (the CallService fake has an empty unboundEnds — SC-36). Earlier 2026-12-01 (SC-37: the reset runs inside AppLockGate — opened from its lock screen,
 ///              done = stored + the lock opens, cancel = back to the lock screen; "Passcode options"
 ///              opens inside the lock; no routes, no isLockedProvider). Earlier 2026-11-22 (the new
 ///              passcode goes through PasscodeStore (kind + passcode; six digits by default); wording
@@ -81,6 +81,8 @@ class _NoCalls extends Fake implements CallService {
   Stream<CallServiceEvent> get events => const Stream.empty();
   @override
   Stream<CallSasEvent> get sasEvents => const Stream.empty();
+  @override
+  Stream<bool> get reconnectingEvents => const Stream.empty();
   @override
   Stream<UnboundCallEnd> get unboundEnds => const Stream.empty();
 }

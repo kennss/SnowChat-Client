@@ -3,7 +3,10 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-03-30
-/// @lastUpdated 2026-12-11 (QA-16: after putting up its own notification the app takes away the server push's system notification (tag kServerPushTag, Android)). Earlier 2026-12-10 (showJoinRequestNotification(): a community join request an admin decides — the tap opens
+/// @lastUpdated 2026-12-17 (cancelMessageNotifications() replaces cancelAll(): on Android it cancels only the
+///              notifications of the message channels (kMessageNotificationChannels) — the package-wide cancelAll on
+///              resume took the ringing call's notification with it and the call could not be answered).
+///              Earlier 2026-12-11 (QA-16: after putting up its own notification the app takes away the server push's system notification (tag kServerPushTag, Android)). Earlier 2026-12-10 (showJoinRequestNotification(): a community join request an admin decides — the tap opens
 ///              the Communities tab with that community unfolded, communityPayload()). Earlier 2026-11-29 (A-16 / SC-34:
 ///              every notification is worded at the level the user chose —
 ///              name and message, name only, or nothing that names anyone (notification_content.dart);
@@ -27,6 +30,8 @@
 ///  - NotificationService.showFriendNotification(): a friend request received / accepted (tap → Friends tab)
 ///  - NotificationService.showJoinRequestNotification(): a join request waiting for this admin (tap → Communities)
 ///  - NotificationService.friendsPayload / communityPayload() / onRouteTap: a notification that opens a tab, not a chat
+///  - NotificationService.cancelMessageNotifications() / messageNotificationsIn(): clear the message notifications
+///    only (Android: by channel, kMessageNotificationChannels) — never a call's
 ///  - NotificationService.handleTapPayload(): route a tapped notification's payload (a tap that
 ///    launched the app waits for its callback)
 
@@ -41,6 +46,26 @@ import 'notification_content.dart';
 /// QA-16: the Android tag of the server's new-message push notification
 /// (server PushNotificationService — the two change together).
 const String kServerPushTag = 'snowchat_new_message';
+
+/// The Android notification channels of message notifications — the ones the
+/// app clears when it comes to the front ([NotificationService.cancelMessageNotifications]).
+/// The server's new-message push posts in [kMessagesChannel] (server
+/// PushNotificationService — the two change together); a Firebase notification
+/// without a channel lands in Firebase's fallback channel.
+const String kMessagesChannel = 'snowchat_messages';
+const String kGroupMessagesChannel = 'snowchat_group_messages';
+const String kGroupInvitesChannel = 'snowchat_group_invites';
+const String kJoinRequestsChannel = 'snowchat_join_requests';
+const String kFriendsChannel = 'snowchat_friends';
+const String kFirebaseFallbackChannel = 'fcm_fallback_notification_channel';
+const Set<String> kMessageNotificationChannels = {
+  kMessagesChannel,
+  kGroupMessagesChannel,
+  kGroupInvitesChannel,
+  kJoinRequestsChannel,
+  kFriendsChannel,
+  kFirebaseFallbackChannel,
+};
 
 /// Callback type for handling notification taps.
 /// Receives the conversationId to navigate to.
@@ -179,7 +204,7 @@ class NotificationService {
     }
 
     const androidDetails = AndroidNotificationDetails(
-      'snowchat_messages',
+      kMessagesChannel,
       'Messages',
       channelDescription: 'New message notifications',
       importance: Importance.high,
@@ -259,7 +284,7 @@ class NotificationService {
     }
 
     const androidDetails = AndroidNotificationDetails(
-      'snowchat_group_messages',
+      kGroupMessagesChannel,
       'Group Messages',
       channelDescription: 'New group message notifications',
       importance: Importance.high,
@@ -317,7 +342,7 @@ class NotificationService {
     }
 
     const androidDetails = AndroidNotificationDetails(
-      'snowchat_group_invites',
+      kGroupInvitesChannel,
       'Group Invitations',
       channelDescription: 'Invitations to join a group',
       importance: Importance.high,
@@ -366,7 +391,7 @@ class NotificationService {
     }
 
     const androidDetails = AndroidNotificationDetails(
-      'snowchat_join_requests',
+      kJoinRequestsChannel,
       'Join Requests',
       channelDescription: 'Requests to join a community you manage',
       importance: Importance.high,
@@ -415,7 +440,7 @@ class NotificationService {
       return;
     }
     const androidDetails = AndroidNotificationDetails(
-      'snowchat_friends',
+      kFriendsChannel,
       'Friends',
       channelDescription: 'Friend requests and acceptances',
       importance: Importance.high,
@@ -478,10 +503,42 @@ class NotificationService {
     scheduleMicrotask(() => handleTapPayload(payload));
   }
 
-  /// Cancel all notifications.
-  Future<void> cancelAll() async {
-    await _plugin.cancelAll();
+  /// Cancel the message notifications (2026-12-17). Never the plugin's
+  /// cancelAll: on Android that is NotificationManager.cancelAll for the whole
+  /// package, and the ringing call's notification (flutter_callkit_incoming,
+  /// channel callkit_incoming_channel_id) is one of the package's — it went
+  /// with the messages, and the Telecom call rang on with nothing to answer
+  /// it (Galaxy, 2026-12-17: a touch on the heads-up pulled the shade, the app
+  /// resumed, the notification was gone 3 ms later). On Android only the
+  /// notifications in [kMessageNotificationChannels] go, whoever posted them
+  /// (the Firebase SDK's under our package too). iOS has no call notification
+  /// — CallKit is not one — so everything delivered goes.
+  Future<void> cancelMessageNotifications() async {
+    if (!Platform.isAndroid) {
+      await _plugin.cancelAll();
+      return;
+    }
+    final List<ActiveNotification> active;
+    try {
+      active = await _plugin.getActiveNotifications();
+    } catch (e) {
+      // Leave them: better a stale message notification than a lost call.
+      debugPrint('[NotificationService] active notifications unreadable (${e.runtimeType})');
+      return;
+    }
+    for (final target in messageNotificationsIn(active)) {
+      await _plugin.cancel(target.id, tag: target.tag);
+    }
   }
+
+  /// Of [active], the message notifications ([kMessageNotificationChannels])
+  /// as (id, tag) to cancel. Anything else — a call, a channel this list does
+  /// not know — stays.
+  @visibleForTesting
+  static List<({int id, String? tag})> messageNotificationsIn(List<ActiveNotification> active) => [
+        for (final a in active)
+          if (a.id != null && kMessageNotificationChannels.contains(a.channelId)) (id: a.id!, tag: a.tag),
+      ];
 
   /// Cancel notifications for a specific conversation.
   Future<void> cancelForConversation(String conversationId) async {

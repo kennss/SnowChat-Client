@@ -16,7 +16,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-12-01
-/// @lastUpdated 2026-12-14 (DR-3: the in-app incoming screen stays off the lock when the passcode is required).
+/// @lastUpdated 2026-12-17 (the CallService fake gives reconnectingEvents). Earlier 2026-12-14 (DR-3: the in-app incoming screen stays off the lock when the passcode is required).
 ///              Earlier 2026-12-13 (the lock screen draws only its background until the passcode kind is read: the prompt is
 ///              looked for after that read, the first frame checks that the app underneath is covered). Earlier 2026-12-09 (a link tapped again opens again — app_links hands each system delivery on once
 ///              per engine; the re-created Activity's old link is dropped in MainActivity). Earlier 2026-12-01 (the CallService fake has an empty unboundEnds — SC-36)
@@ -97,6 +97,8 @@ class _NoCalls extends Fake implements CallService {
   Stream<CallServiceEvent> get events => const Stream.empty();
   @override
   Stream<CallSasEvent> get sasEvents => const Stream.empty();
+  @override
+  Stream<bool> get reconnectingEvents => const Stream.empty();
   @override
   Stream<UnboundCallEnd> get unboundEnds => const Stream.empty();
 }

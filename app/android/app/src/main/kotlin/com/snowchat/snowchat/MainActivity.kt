@@ -29,7 +29,14 @@
  * @author      Kennt Kim
  * @company     Calida Lab
  * @created     2026-03-29
- * @lastUpdated 2026-12-15 (in-app AI removed — the LiteRT-LM bridge and the snowchat/device_capability channel are gone). Earlier 2026-12-14 (onCreate removes this app's tasks that hold no activity — a Recents card
+ * @lastUpdated 2026-12-17 (snowchat/call_service start / stop — OngoingCallService, the call's
+ *              foreground service of types phoneCall + microphone: without it audioserver silenced
+ *              the call's microphone about 5 s after the user left the app; onResume lets it start
+ *              or take the microphone type when the app was not visible at the request. Design
+ *              Documentation/TO-DO/2026-12-17-android-call-mic-background-design.md). Earlier 2026-12-17 (snowchat/call_cue playReconnectCue — a double beep (ToneGenerator
+ *              TONE_PROP_BEEP2 on STREAM_VOICE_CALL) while a call reconnects; no audio focus, mode
+ *              or speakerphone change, so the call's audio stays as it is. Design
+ *              Documentation/TO-DO/2026-12-17-call-reconnect-design.md §6.5). Earlier 2026-12-15 (in-app AI removed — the LiteRT-LM bridge and the snowchat/device_capability channel are gone). Earlier 2026-12-14 (onCreate removes this app's tasks that hold no activity — a Recents card
  *              whose activity was gone restored its task with a second MainActivity, a second engine:
  *              two sockets under one device id replaced each other and calls failed both ways; the
  *              manifest's autoRemoveFromRecents keeps new ones from staying). Earlier 2026-12-09 (a re-created Activity — savedInstanceState present — drops the link of its
@@ -67,9 +74,13 @@
  *    English locale so every Resources.getConfiguration call from this
  *    Activity (and its child services that derive their context from
  *    here) resolves to English regardless of the device language setting.
- *  - MainActivity.configureFlutterEngine(): registers the four
+ *  - MainActivity.configureFlutterEngine(): registers the six
  *    SnowChat-owned MethodChannels — mlkit_translation,
- *    voip_decline_recovery, keyguard, secure_clipboard.
+ *    voip_decline_recovery, keyguard, secure_clipboard, call_cue, call_service.
+ *  - MainActivity.onResume(): OngoingCallService.onAppVisible — a call's service asked for while
+ *    the app was not visible starts (or takes the microphone type) now.
+ *  - MainActivity.playReconnectCue(): the short double beep while a call
+ *    reconnects — ToneGenerator on the voice call stream, nothing else touched.
  *  - MainActivity.removeEmptyTasks(): removes this app's Recents tasks that hold no activity.
  *  - MainActivity.onWindowFocusChanged(hasFocus): a clipboard expiry reached without focus is
  *    checked when focus comes back (SecureClipboard).
@@ -95,8 +106,12 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.res.Configuration
+import android.media.AudioManager
+import android.media.ToneGenerator
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.util.Log
 import android.view.WindowManager
 import androidx.core.content.ContextCompat
@@ -174,6 +189,13 @@ class MainActivity : FlutterFragmentActivity() {
     override fun onStart() {
         super.onStart()
         sendKeyguardOverlay()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        // Android lets a backgrounded app keep the microphone only through a
+        // foreground service of type microphone, created while the app is visible.
+        OngoingCallService.onAppVisible(applicationContext)
     }
 
     override fun onDestroy() {
@@ -305,6 +327,39 @@ class MainActivity : FlutterFragmentActivity() {
         // sendEvent broadcast). Dart calls `consumePending` shortly after
         // boot to retrieve the nonce and run declinePendingVoipCall, which
         // sends call_end via the sealed_call_signaling socket path.
+        // [SnowChat 2026-12-17] The reconnect cue (CallService, while a call
+        // has lost its path). Design 2026-12-17-call-reconnect-design §6.5.
+        MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            "snowchat/call_cue",
+        ).setMethodCallHandler { call, result ->
+            when (call.method) {
+                "playReconnectCue" -> {
+                    playReconnectCue()
+                    result.success(null)
+                }
+                else -> result.notImplemented()
+            }
+        }
+
+        // [SnowChat 2026-12-17] The call's foreground service (OngoingCallService):
+        // CallService starts it once the call has opened the microphone and stops
+        // it when the call is cleaned up. Design
+        // 2026-12-17-android-call-mic-background-design §4.1.
+        MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            "snowchat/call_service",
+        ).setMethodCallHandler { call, result ->
+            when (call.method) {
+                "start" -> result.success(OngoingCallService.request(applicationContext))
+                "stop" -> {
+                    OngoingCallService.release(applicationContext)
+                    result.success(null)
+                }
+                else -> result.notImplemented()
+            }
+        }
+
         MethodChannel(
             flutterEngine.dartExecutor.binaryMessenger,
             "snowchat/voip_decline_recovery",
@@ -380,6 +435,22 @@ class MainActivity : FlutterFragmentActivity() {
         )
         secureClipboardChannel = clipboardChannel
         clipboardChannel.setMethodCallHandler { call, result -> clipboard.handle(call, result) }
+    }
+
+    /**
+     * The reconnect cue: a double beep on the voice call stream, at the
+     * stream's own volume. ToneGenerator takes no audio focus and changes no
+     * audio mode or speakerphone, so the call's audio route stays as it is.
+     * Released once the tone is over.
+     */
+    private fun playReconnectCue() {
+        try {
+            val tone = ToneGenerator(AudioManager.STREAM_VOICE_CALL, 70)
+            tone.startTone(ToneGenerator.TONE_PROP_BEEP2, 400)
+            Handler(Looper.getMainLooper()).postDelayed({ tone.release() }, 800)
+        } catch (e: RuntimeException) {
+            Log.w("SnowChatCallCue", "reconnect cue failed: ${e.javaClass.simpleName}")
+        }
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {

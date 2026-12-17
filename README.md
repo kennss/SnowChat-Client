@@ -179,7 +179,7 @@ flutter build apk --release --split-per-abi --target-platform android-arm64 \
 - ✅ Encrypted groups — group protocol v2 (signed membership log, zkgroup-hidden membership, sealed group sends)
 - ✅ VoIP — WebRTC + CallKit / ConnectionService
 - ✅ Block and report — reports carry only the messages the reporter picks
-- ✅ iOS external TestFlight review passed — build 1028
+- ✅ iOS external TestFlight review passed — build 1028; current build 1029
 - 🟡 Public beta — from build 1001
 - 🟡 Independent external security audit
 

@@ -14,7 +14,11 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-11-22
-/// @lastUpdated 2026-12-14 (DR-3: with "Require PIN for calls" on, the app's own incoming screen (V3, iOS when no
+/// @lastUpdated 2026-12-20 (the call layer above the lock never blocks it: when the call provider cannot be read
+///              (it failed to build), _CallAboveLock draws nothing — before, the ErrorWidget it got took every touch
+///              meant for the keypad and the lock could not be opened; found with no session, where the idle call
+///              notifier threw — fixed in UnavailableCallService).
+///              Earlier 2026-12-14 (DR-3: with "Require PIN for calls" on, the app's own incoming screen (V3, iOS when no
 ///              CallKit window came up) is not drawn above the lock — only the lock shows, and the incoming screen
 ///              comes up once the passcode is entered; its Accept answered without the passcode before).
 ///              Earlier 2026-12-01 (SC-37: the single lock — the cold start too (no /pin-login); the resume
@@ -203,9 +207,20 @@ class _CallAboveLock extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final (status, inAppIncoming) = ref.watch(
-      callProvider.select((s) => (s.status, s.inAppIncoming)),
-    );
+    // The lock must stay usable whatever the call layer does: a call provider
+    // that failed to build draws nothing here (an ErrorWidget would take the
+    // keypad's touches). The watch is registered before it throws, so a later
+    // provider that builds rebuilds this widget.
+    final CallStatus status;
+    final bool inAppIncoming;
+    try {
+      (status, inAppIncoming) = ref.watch(
+        callProvider.select((s) => (s.status, s.inAppIncoming)),
+      );
+    } catch (e) {
+      debugPrint('[AppLockGate] call layer unavailable above the lock: ${e.runtimeType}');
+      return const SizedBox.shrink();
+    }
     // DR-3: "Require PIN for calls" — a call is answered only after the
     // passcode, so the app's own incoming screen (and its Accept) is not
     // drawn above the lock; it shows once the lock opens. Unknown = on.

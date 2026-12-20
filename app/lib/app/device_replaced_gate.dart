@@ -8,7 +8,11 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-12-11
-/// @lastUpdated 2026-12-14 (DR-9, security delta review 2026-12-13: the text says what the server reported, not that the
+/// @lastUpdated 2026-12-20 (code re-review N4: Reset this phone leaves the buttons usable whatever happens — the busy
+///              state ends in a finally, and a reset that cannot start (the root container cannot be found) says so on
+///              this screen instead of leaving a spinner). Earlier the same day (Reset this phone runs the account wipe (account-switch isolation §4.4) on the root
+///              ProviderContainer: a wipe that fails shows WipeIncompleteGate's error screen, which replaces the app —
+///              this screen is disposed — and whose Try again runs the wipe again on that container (code review F1)). Earlier 2026-12-14 (DR-9, security delta review 2026-12-13: the text says what the server reported, not that the
 ///              recovery phrase was used — a server or a front that lies can raise this screen too; this phone's chats
 ///              stay until the user resets it)
 ///
@@ -95,7 +99,18 @@ class _DeviceReplacedScreenState extends ConsumerState<DeviceReplacedScreen> {
       _busy = true;
       _asking = _Asking.none;
     });
-    await resetThisDevice(context, ref);
+    // A wipe that fails shows its own error screen (WipeIncompleteGate) in
+    // place of the app — this screen is disposed, so the wipe and its Try
+    // again run on the root container; a wipe that finishes restarts the app.
+    // Anything that throws before the wipe starts leaves this screen usable.
+    try {
+      await resetThisDevice(ProviderScope.containerOf(context, listen: false));
+    } catch (e) {
+      debugPrint('[DeviceReplaced] reset not started: ${e.runtimeType}');
+      if (mounted) setState(() => _note = 'This phone could not be reset. Try again.');
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
   }
 
   @override

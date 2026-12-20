@@ -9,10 +9,13 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-12-11
-/// @lastUpdated 2026-12-15 (the welcome screen waits for the terms agreement). Earlier 2026-12-11
+/// @lastUpdated 2026-12-20 (both screens now take the account-switch decision first (account-switch isolation §4.3) —
+///              the phone here holds nothing: a probe that finds no account data, an empty secure storage).
+///              Earlier 2026-12-15 (the welcome screen waits for the terms agreement). Earlier 2026-12-11
 ///
 /// @functions
 ///  - _Onboarding: an OnboardingNotifier that records restore attempts (nothing is restored)
+///  - _NoAccountData: an AccountDataProbe that finds nothing (a new phone)
 ///  - main(): the cases
 library;
 
@@ -21,7 +24,10 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:go_router/go_router.dart';
+import 'package:snowchat/app/device_account.dart';
 import 'package:snowchat/core/config/server_profile.dart';
+import 'package:snowchat/core/storage/account_data_probe.dart';
+import 'package:snowchat/core/storage/secure_storage.dart';
 import 'package:snowchat/core/crypto/key_derivation.dart';
 import 'package:snowchat/features/legal/terms_agreement.dart';
 import 'package:snowchat/features/onboarding/onboarding_provider.dart';
@@ -41,6 +47,13 @@ class _Onboarding extends OnboardingNotifier {
     // Leave the screen where it is: the test checks only that it was tried.
     state = state.copyWith(error: 'stop here', errorKind: OnboardingErrorKind.stop);
   }
+}
+
+class _NoAccountData extends AccountDataProbe {
+  _NoAccountData() : super(storage: SecureStorageService(), database: () => throw StateError('not opened'));
+
+  @override
+  Future<bool> hasAccountData() async => false;
 }
 
 void main() {
@@ -63,9 +76,11 @@ void main() {
     late _Onboarding onboarding;
 
     Future<void> pump(WidgetTester tester) async {
+      FlutterSecureStorage.setMockInitialValues({});
       await tester.pumpWidget(ProviderScope(
         overrides: [
           onboardingProvider.overrideWith((ref) => onboarding = _Onboarding(ref)),
+          accountDataProbeProvider.overrideWithValue(_NoAccountData()),
         ],
         child: const MaterialApp(home: RestoreScreen()),
       ));
@@ -143,6 +158,7 @@ void main() {
     final container = ProviderContainer(overrides: [
       onboardingProvider.overrideWith(
           (ref) => onboarding = _Onboarding(ref, error: 'Another device is already using this account.')),
+      accountDataProbeProvider.overrideWithValue(_NoAccountData()),
     ]);
     addTearDown(container.dispose);
     await tester.pumpWidget(UncontrolledProviderScope(

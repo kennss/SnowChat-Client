@@ -7,7 +7,12 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-11-29
-/// @lastUpdated 2026-12-01 (SC-22: picker / camera / recorder leftovers purged per platform; deleteIfTemporary touches only temporary folders). Earlier 2026-11-29
+/// @lastUpdated 2026-12-20 (code re-review R2-3: on iOS only image_picker_*, the document inbox's contents and
+///              snowchat_picked/ are purged from tmp/ — an item of the system's that cannot be deleted is left alone and
+///              fails nothing, one of ours still fails purgeChecked; adoptPickerOutput moves a picked document into
+///              snowchat_picked/ and deleteIfTemporary removes it with its folder). Earlier the same day (purgeChecked
+///              reports what it could not delete — the account wipe; purge still never throws).
+///              Earlier 2026-12-01 (SC-22: picker / camera / recorder leftovers purged per platform; deleteIfTemporary touches only temporary folders). Earlier 2026-11-29
 ///
 /// @functions
 ///  - main(): the cases above
@@ -128,6 +133,25 @@ void main() {
     expect(await ShareTempFiles.purge(), 0);
   });
 
+  test('purgeChecked throws when a copy cannot be deleted; purge does not', () async {
+    final stale = Directory(p.join(shareRoot.path, 'abc'))..createSync(recursive: true);
+    File(p.join(stale.path, 'secret.jpg')).writeAsBytesSync([7]);
+    // A folder whose entries cannot be removed (no write permission).
+    Process.runSync('chmod', ['500', stale.path]);
+    addTearDown(() => Process.runSync('chmod', ['700', stale.path]));
+    expect(await ShareTempFiles.purge(), 0);
+    await expectLater(ShareTempFiles.purgeChecked(), throwsA(isA<FileSystemException>()));
+    Process.runSync('chmod', ['700', stale.path]);
+    expect(await ShareTempFiles.purgeChecked(), 1);
+    expect(left(), isEmpty);
+  });
+
+  test('purgeChecked throws when the temporary folder cannot be found', () async {
+    ShareTempFiles.temporaryDirectory = () async => throw const FileSystemException('no temporary directory');
+    expect(await ShareTempFiles.purge(), 0);
+    await expectLater(ShareTempFiles.purgeChecked(), throwsA(isA<FileSystemException>()));
+  });
+
   group('SC-22: picker, camera and recorder leftovers', () {
     late Directory pickerTmp;
     late bool ios;
@@ -157,15 +181,75 @@ void main() {
       expect(tmp.listSync().map((e) => p.basename(e.path)), [p.basename(keep.path)]);
     });
 
-    test('iOS: everything in tmp/ and voice_*.wav in Caches go', () async {
+    test('iOS: image_picker_*, the document inbox\'s contents, snowchat_picked/ and voice_*.wav go; the rest stays',
+        () async {
       ios = true;
-      put(pickerTmp, 'IMG_0001.HEIC');
-      put(pickerTmp, 'Document.pdf');
+      put(pickerTmp, 'image_picker_6F1C2B8E-1D2A-4C3B-9E8F-0A1B2C3D4E5F-1234-0000ABCD.jpg');
+      put(pickerTmp, 'com.calidalab.snowchat-Inbox/Report.pdf');
+      put(pickerTmp, '${ShareTempFiles.pickedDirectoryName}/0123456789abcdef/Document.pdf');
       put(tmp, 'voice_1764547200000.wav');
-      final keep = put(tmp, 'scaled_kept_on_ios.jpg');
-      await ShareTempFiles.purge();
-      expect(pickerTmp.listSync(), isEmpty);
-      expect(tmp.listSync().map((e) => p.basename(e.path)), [p.basename(keep.path)]);
+      final keepCaches = put(tmp, 'scaled_kept_on_ios.jpg');
+      // The system's own items in tmp/ — not SnowChat's to delete.
+      put(pickerTmp, 'WebKit/NetworkCache/blob');
+      put(pickerTmp, 'com.apple.dyld-cache');
+      await ShareTempFiles.purgeChecked();
+      expect(pickerTmp.listSync().map((e) => p.basename(e.path)).toSet(),
+          {'com.calidalab.snowchat-Inbox', ShareTempFiles.pickedDirectoryName, 'WebKit', 'com.apple.dyld-cache'});
+      expect(Directory(p.join(pickerTmp.path, 'com.calidalab.snowchat-Inbox')).listSync(), isEmpty);
+      expect(Directory(p.join(pickerTmp.path, ShareTempFiles.pickedDirectoryName)).listSync(), isEmpty);
+      expect(File(p.join(pickerTmp.path, 'WebKit/NetworkCache/blob')).existsSync(), isTrue);
+      expect(tmp.listSync().map((e) => p.basename(e.path)), [p.basename(keepCaches.path)]);
+    });
+
+    test('iOS: a system item that cannot be deleted is left alone and fails nothing (R2-3)', () async {
+      ios = true;
+      final system = Directory(p.join(pickerTmp.path, 'com.apple.protected'))..createSync();
+      put(system, 'held');
+      Process.runSync('chmod', ['500', system.path]);
+      addTearDown(() => Process.runSync('chmod', ['700', system.path]));
+      put(pickerTmp, 'image_picker_ABC.jpg');
+      expect(await ShareTempFiles.purgeChecked(), 1, reason: 'only the picker file was ours');
+      expect(File(p.join(system.path, 'held')).existsSync(), isTrue);
+      // Twice: the start-up and the wipe after it do not fail on it either.
+      expect(await ShareTempFiles.purgeChecked(), 0);
+    });
+
+    test('iOS: one of ours that cannot be deleted still fails purgeChecked', () async {
+      ios = true;
+      final folder = Directory(p.join(pickerTmp.path, ShareTempFiles.pickedDirectoryName, 'feedfacefeedface'))
+        ..createSync(recursive: true);
+      put(folder, 'Document.pdf');
+      Process.runSync('chmod', ['500', folder.path]);
+      addTearDown(() => Process.runSync('chmod', ['700', folder.path]));
+      await expectLater(ShareTempFiles.purgeChecked(), throwsA(isA<FileSystemException>()));
+      Process.runSync('chmod', ['700', folder.path]);
+      expect(await ShareTempFiles.purgeChecked(), 1);
+    });
+
+    test('adoptPickerOutput: iOS moves a picked document into snowchat_picked/; deleteIfTemporary takes its folder',
+        () async {
+      ios = true;
+      final picked = put(pickerTmp, 'Quarterly Report.pdf');
+      final adopted = await ShareTempFiles.adoptPickerOutput(picked.path);
+      expect(picked.existsSync(), isFalse);
+      expect(p.basename(adopted), 'Quarterly Report.pdf', reason: 'the name a share target reads is kept');
+      expect(p.dirname(p.dirname(adopted)),
+          p.join(pickerTmp.resolveSymbolicLinksSync(), ShareTempFiles.pickedDirectoryName));
+      expect(File(adopted).readAsBytesSync(), [1]);
+      expect(await ShareTempFiles.adoptPickerOutput(adopted), adopted, reason: 'already adopted');
+      final folder = Directory(p.dirname(adopted));
+      await ShareTempFiles.deleteIfTemporary(adopted);
+      expect(folder.existsSync(), isFalse);
+
+      final outsideDir = Directory.systemTemp.createTempSync('not_tmp');
+      addTearDown(() => outsideDir.deleteSync(recursive: true));
+      final outside = put(outsideDir, 'mine.pdf');
+      expect(await ShareTempFiles.adoptPickerOutput(outside.path), outside.path);
+      expect(outside.existsSync(), isTrue);
+
+      ios = false;
+      final android = put(tmp, 'file_picker/doc.pdf');
+      expect(await ShareTempFiles.adoptPickerOutput(android.path), android.path);
     });
 
     test('deleteIfTemporary deletes only inside the temporary folders', () async {

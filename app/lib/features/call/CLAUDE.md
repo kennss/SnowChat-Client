@@ -163,7 +163,7 @@ Future<void> _cleanup() async {
 └─────────────────────────────────┘
 ```
 
-**iOS / Android 시스템 통화 UI(CallKit/ConnectionService)가 수신 화면을 맡는다** — 둘을 함께 띄우지 않는다(v211 되돌림). 예외(2026-11-21, V3): iOS에서 앱이 켜져 있는데 3초 안에 CallKit 창이 안 뜨면(VoIP 푸시 미도착) `CallState.inAppIncoming`이 켜지고 본 화면이 유일한 수신 UI가 된다. 늦게 뜬 CallKit 창이 넘겨받으면 본 화면은 닫힌다(`_CallRouteHost`).
+**iOS / Android 시스템 통화 UI(CallKit / core-telecom)가 수신 화면을 맡는다** — 둘을 함께 띄우지 않는다(v211 되돌림). 예외(V3, 2026-12-19 개정): CallKit이 보고를 거절한 통화(`CallKitManager.showIncoming`이 `SystemIncomingResult.noSystemUi`, 기록의 `systemUi` false — 푸시가 먼저 보고했든 앱이 먼저 보고했든, 울리는 동안 읽은 통화(take)도, 시스템 UI 없는 기록을 미리 읽은 통화도 마찬가지)만 `CallState.inAppIncoming`이 켜지고 본 화면이 유일한 수신 UI가 된다 — 3초 타이머는 없어졌다. 이 화면은 앞에 있는 동안 앱 벨(`ringback.wav`)과 진동으로 울린다(`InAppRinger`, `core/call/CLAUDE.md` §2.7 예외). 플러그인이 다른 통화를 잡고 있으면(`busy`) busy로 답하고, 이미 끝난 id(`alreadyEnded`)이거나 기록 없이 실패한 보고(`failed` — 앱이 보여도, 시스템 통화 없이는 통화가 아니다, P4 리뷰 2차 N-1)는 울림 시한 규칙으로 끝낸다 — 아무것도 보이지 않는 "incoming"은 남지 않는다(P4 리뷰 M-1). 늦게 뜬 시스템 창이 넘겨받으면 본 화면은 닫힌다(`_CallRouteHost`). 본 화면의 Accept는 벨을 멈춘 뒤 `CallKitManager.answer`로 시스템 통화와 맞추고, 플러그인이 거절하면 통화를 `failed`로 끝낸다(앱 혼자 받지 않는다). Android에서 앱이 보이는 동안 울리는 통화는 플러그인의 수신 화면을 연다(`showIncomingScreen`, D-11).
 
 ### 3.3 OutgoingCallScreen 필수 요소
 
@@ -183,9 +183,8 @@ Future<void> _cleanup() async {
 - `outgoing` 또는 `connecting` 상태에서는 **ringback tone 루프 재생 필수** (`assets/audio/ringback.wav`)
 - `active` 진입 시 즉시 중단 (WebRTC `voiceChat` 세션이 오디오 인수)
 - `ended` 시 즉시 중단 (reason=busy면 busy tone으로 전환)
-- 재생 주체: `CallService._startRingback()` / `_stopRingback()` — UI(screen)가 직접 AudioPlayer 소유 금지
-- WebRTC `voiceChat` 세션 충돌 방지: `audio_session` 패키지로 카테고리 통일, ringback은 동일 카테고리에서 재생
-- iOS CallKit outgoing 등록 시 시스템이 자체 ringback을 재생하는 경우 실기기 검증 후 조정
+- 재생 주체: `CallService._startRingback()` / `_stopRingback()` → 플러그인 `CallKitManager.playTone(callId, CallKitTone.ringback)` / `stopTone` (2026-12-19 — `assets/audio/ringback.wav`·audioplayers·`audio_session`은 통화 코드에서 쓰지 않는다). UI(screen)는 소리를 소유하지 않는다
+- iOS는 CallKit이 오디오 세션을 올린 뒤 플러그인이 재생한다(`core/call/CLAUDE.md` §2.7)
 
 ### 3.4 첫 통화 시 정책 다이얼로그 (1회만)
 
@@ -221,7 +220,7 @@ if (acknowledged != 'true') {
 | `permission_denied` | "B-User 님이 마이크 권한을 허용하지 않았습니다" | 무음 |
 | `offline` | "B-User 님이 오프라인입니다" | 무음 |
 
-이 메시지는 **2~3초 후 자동 dismiss**되며, 어떤 데이터도 저장되지 않는다. `busy` 경로는 busy tone(`assets/audio/busy.wav`, 480+620 Hz, 0.5s on/off) 재생이 끝난 뒤 dismiss.
+이 메시지는 **2~3초 후 자동 dismiss**되며, 어떤 데이터도 저장되지 않는다. `busy` 경로(D-25, 2026-12-19): 플러그인이 아직 살아 있는 통화 기록에서 busy tone을 내고(`CallKitManager.playTone(busy)`), 그 기록은 `CallService.busyToneDuration`(3초) 뒤에 끝난다(`CallServiceEvent.systemEndDelay`).
 
 ---
 
@@ -301,8 +300,8 @@ VoIP UI 관련 PR 시 다음을 모두 확인:
 - [ ] 헤더 주석 존재 (CLAUDE.md 규칙)
 - [ ] Ringback tone: `outgoing`/`connecting` 재생, `active` 진입 시 즉시 중단 (Phase J, §26)
 - [ ] Busy tone: `ended` + `reason=='busy'` 2~3초 재생 후 dismiss
-- [ ] AudioPlayer 인스턴스는 `CallService`가 소유 (screen 계층 직접 소유 금지)
-- [ ] `_cleanup()`에 AudioPlayer wipe + null assert
+- [ ] 통화 소리는 플러그인(`playTone`/`stopTone`) — screen·provider에 AudioPlayer·`audio_session` 없음 (2026-12-19)
+- [ ] `_cleanup()`이 연결음을 멈추고 `_ringbackCallId` null assert
 
 ---
 
@@ -335,4 +334,8 @@ VoIP UI 관련 PR 시 다음을 모두 확인:
 - iOS CallKit 줄은 `CallNotifier.systemCallLabel(reconnecting:)` — `"Reconnecting… · 4781 · 이름"`.
 - 알림음은 `CallService`가 네이티브로 재생한다(`core/call/call_cue.dart`, 화면은 소유하지 않음).
 - 정책: `core/call/CLAUDE.md` §9.5. 설계 `Documentation/TO-DO/2026-12-17-call-reconnect-design.md`. |
+| 2026-12-18 | iOS 음소거: `CallNotifier.toggleMute`는 비동기 — CallKit 창이 있으면 `requestMute`만 하고 `isMuted`는 CallKit 이벤트로 바뀐다. 정책: `core/call/CLAUDE.md` §9.8. |
+| 2026-12-19 | P4 통합 리뷰 2차 반영: 앱 안 수신 화면은 V3(`noSystemUi`)만 — `failed`는 울림 시한 규칙, Accept를 플러그인이 거절하면 `failed`로 끝냄(N-1); 울리는 기록의 플러그인 끝은 통화를 한 번 끝냄(N-2); 시스템 UI 없는 기록도 미리 읽기(N-3); V3 화면의 벨·진동(`InAppRinger`, N-4). 정책: `core/call/CLAUDE.md` 2026-12-19 "2차". |
+| 2026-12-19 | P4 통합 리뷰 반영: V3는 시스템 UI 없는 기록(어느 경로가 먼저 보고했든) 또는 앱이 보일 때의 `failed` — take로 읽은 통화도(§3.2), `showIncoming`의 busy·alreadyEnded·failed 처리(M-1), 창 id = callId(F-1), DR-8은 기록의 `answered`(F-2), D-22 한 규칙(F-3), 강제 음소거(F-4), PIN 대기 만료는 통화를 끝냄(L-2). 정책: `core/call/CLAUDE.md` 2026-12-19. |
+| 2026-12-19 | P4 — `flutter_native_callkit`: V3는 CallKit이 거절한 보고만(§3.2, 타이머 없음), 앱 안 Accept는 `answer` 먼저, 연결음·busy tone은 플러그인(§3.3·§3.5, D-25), 음소거·스피커는 양 플랫폼 기록 경유(seq, D-20), 시스템 기록의 끝은 처리 뒤 확인·D-22 리셋은 call_end, `setCallOverKeyguard` 호출 삭제(Android 콜드 거절 뒤 `moveTaskToBack`). 정책: `core/call/CLAUDE.md` 2026-12-19. |
 | 2026-11-23 | 설정 "Show caller name on calls"(Privacy, 기본 켜짐, `call_show_caller_name`) — 시스템 통화 화면(CallKit/Telecom/알림)에 이 기기가 아는 이름을 붙일지. `CallNotifier`가 결정한다: 모든 창은 익명으로 뜨고, 초대 복호 뒤 켜져 있으면 그 통화의 창(PushKit nonce, FCM/소켓 callId)마다 `CallKitManager.updateCallerName` 한 번(`_nameSystemCallWindow`); 꺼지면 아무것도 보내지 않는다. 설정은 `SettingsNotifier.callShowCallerNameForCall`로 통화마다 읽는다(저장값을 기다림, 못 읽으면 꺼짐). iOS 발신 창 이름도 같은 결정(`CallService.startCall(systemCallName:)`). 앱 안 화면은 늘 이름을 보인다. 정책: `core/call/CLAUDE.md` §2.6.1. |

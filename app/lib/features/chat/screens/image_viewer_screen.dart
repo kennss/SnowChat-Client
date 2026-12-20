@@ -3,7 +3,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-03-30
-/// @lastUpdated 2026-11-29 (SC-22: the share copy is a ShareTempFiles copy — own folder, attachment
+/// @lastUpdated 2026-12-20 (the close and share buttons have a dark disc behind them and the file name a dark band, so they show on a white image too). Earlier 2026-11-29 (SC-22: the share copy is a ShareTempFiles copy — own folder, attachment
 ///              protection class, deleted when the share returns). Earlier 2026-05-11 (Tier 1 disappearing-message protection: Share/Save
 ///              button hidden when message.expiresAt != null. Disappearing
 ///              promise would be a lie if recipient could Share → Save Image
@@ -51,6 +51,11 @@ class ImageViewerScreen extends StatefulWidget {
 
 class _ImageViewerScreenState extends State<ImageViewerScreen>
     with SingleTickerProviderStateMixin {
+  /// The buttons drawn over the image: white icon on a dark disc, legible on
+  /// any image (a white one included).
+  static final ButtonStyle _overImageButton =
+      IconButton.styleFrom(backgroundColor: Colors.black54);
+
   final TransformationController _transformController =
       TransformationController();
   late AnimationController _dragAnimController;
@@ -194,6 +199,10 @@ class _ImageViewerScreenState extends State<ImageViewerScreen>
                           color: Colors.white,
                           size: 28,
                         ),
+                        tooltip: 'Close',
+                        // A dark disc behind the white icon: the image is full-bleed and
+                        // may be white right where the button is.
+                        style: _overImageButton,
                         onPressed: () => Navigator.of(context).pop(),
                       ),
                       Row(
@@ -215,6 +224,7 @@ class _ImageViewerScreenState extends State<ImageViewerScreen>
                                 color: Colors.white,
                                 size: 24,
                               ),
+                              style: _overImageButton,
                               tooltip: 'Share / Save',
                               onPressed: _shareImage,
                             ),
@@ -238,6 +248,7 @@ class _ImageViewerScreenState extends State<ImageViewerScreen>
                 duration: const Duration(milliseconds: 150),
                 child: Container(
                   padding: const EdgeInsets.all(16),
+                  color: Colors.black54,
                   child: Text(
                     widget.message?.metadata?['fileName'] as String? ??
                         widget.fileName ?? '',

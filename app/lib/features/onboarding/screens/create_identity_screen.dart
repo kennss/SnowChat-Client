@@ -3,7 +3,9 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-03-29
-/// @lastUpdated 2026-12-11 (QA-26: the error offers what fits it — "Try again" runs sign-up again with the same
+/// @lastUpdated 2026-12-19 (device test P4, review round 7: a sign-up whose identity is another account than the
+///              provider container's restarts the container — this screen does nothing more (OnboardingState.restarting);
+///              the restarted container opens it again and the sign-up goes on there). Earlier 2026-12-11 (QA-26: the error offers what fits it — "Try again" runs sign-up again with the same
 ///              identity, "Change Nickname" only for a taken nickname, "Back" when trying again changes
 ///              nothing; the wait says that making the keys can take a minute). Earlier 2026-08-03 (F1: wrap the success/error body in LayoutBuilder + ConstrainedBox(minHeight=viewport) + IntrinsicHeight + SingleChildScrollView so the trailing Spacer() still pins the buttons on tall screens but the content scrolls on a short screen / large font instead of clipping "Skip for now" — no visual change on normal devices). Earlier 2026-04-26 (header English translation)
 ///
@@ -48,6 +50,9 @@ class _CreateIdentityScreenState extends ConsumerState<CreateIdentityScreen> {
         .createIdentity(displayName: displayName);
 
     final state = ref.read(onboardingProvider);
+    // Review round 7: the container restarts for this identity — the sign-up
+    // goes on in the new one.
+    if (state.restarting) return;
     if (mounted) {
       if (state.error != null) {
         // Show error on this screen — user taps back to change nickname

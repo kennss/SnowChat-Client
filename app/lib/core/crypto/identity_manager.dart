@@ -3,7 +3,9 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-03-29
-/// @lastUpdated 2026-12-15 (deleteSignalIdentity(): the whole Signal identity — X25519 pair, Ed25519 signing key, registration
+/// @lastUpdated 2026-12-20 (snowIdForRecoveryPhrase(): the SnowChat ID a phrase restores, derived only — the Welcome
+///              decision of the account-switch isolation design §4.3 compares it before anything is written; the
+///              derived private key is wiped). Earlier 2026-12-15 (deleteSignalIdentity(): the whole Signal identity — X25519 pair, Ed25519 signing key, registration
 ///              id, binding — from storage and memory; deleteIdentity() uses it and drops the account's binding epochs,
 ///              so an account made again on this install gets a new Ed25519 key — W-21).
 ///              Earlier 2026-12-09 (signRegistrationV2(): the registration proof on an organisation's server — stage 3-2).
@@ -16,7 +18,8 @@
 ///  - IdentityManager.hasIdentity(): Check whether an identity exists on this device
 ///  - IdentityManager.createIdentity(): Create a new identity, return mnemonic (refuses when one exists)
 ///  - IdentityExistsException: what createIdentity() throws on a device that has an identity
-///  - IdentityManager.restoreIdentity(): Restore identity from mnemonic
+///  - IdentityManager.snowIdForRecoveryPhrase(): The SnowChat ID a phrase restores — derived only, nothing stored
+///  - IdentityManager.restoreIdentity(): Restore identity from mnemonic (derives again and writes)
 ///  - IdentityManager.getSnowChatId(): Get the current SnowChat ID
 ///  - IdentityManager.getMnemonic(): Get the stored mnemonic
 ///  - IdentityManager.matchesRecoveryPhrase(): Whether a phrase derives this account's key
@@ -153,6 +156,24 @@ class IdentityManager {
     await _secureStorage.write(_snowIdKey, keyPair.snowChatId);
 
     return mnemonic;
+  }
+
+  /// The SnowChat ID [words] restore — derived, nothing stored, and the derived
+  /// private key wiped before returning (account-switch isolation §4.3: the
+  /// Welcome decision compares it with this device's account before anything
+  /// is written; [restoreIdentity] derives the keys again when it writes, so no
+  /// key material waits in memory while the user decides). Throws
+  /// [ArgumentError] for a phrase that is not valid BIP39.
+  Future<String> snowIdForRecoveryPhrase(List<String> words) async {
+    if (!KeyDerivation.isValidMnemonic(words)) {
+      throw ArgumentError('Invalid mnemonic: must be 12 or 24 valid BIP39 words');
+    }
+    final derived = await KeyDerivation.deriveKeyPair(words);
+    try {
+      return derived.snowChatId;
+    } finally {
+      derived.privateKey.fillRange(0, derived.privateKey.length, 0);
+    }
   }
 
   /// Restore identity from mnemonic.

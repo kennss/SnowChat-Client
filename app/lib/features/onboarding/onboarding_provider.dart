@@ -3,7 +3,20 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-03-29
-/// @lastUpdated 2026-12-14 (DR-4, security delta review 2026-12-13: a restore marks the identity it writes as not
+/// @lastUpdated 2026-12-20 (the unfinished sign-up mark (SignupPending, the QA-26 key) is written before the sign-up
+///              creates its identity, so the Welcome decision can tell this sign-up's identity from a restored or
+///              finished account's). Earlier 2026-12-20 (account-switch isolation §4.1 / §4.7: an identity hosted here is recorded as the owner of
+///              this phone's data (DeviceDataOwner, awaited) and as present for the app lock; the decision about
+///              another account's data is taken at Welcome before any of this runs — account_switch.dart).
+///              Earlier 2026-12-19 (device test P4, review round 7 — one provider container hosts one account for its whole
+///              life: as soon as a restore or sign-up has written an identity of another account than the
+///              container's (hostedAccountProvider), the container's calls are closed with nothing sent and it
+///              restarts BEFORE anything of the new account runs in it (_hostIdentity → restartForAccountChange);
+///              the new account's registration check, login, token, prekeys and call notifier run only in the new
+///              container, where the onboarding continues (resumeRestore; a sign-up's screen runs createIdentity
+///              again on the identity on the device). A fresh install's first sign-up / restore and the same account
+///              do not restart. The late close-and-restart at completion (_completeAfterAccountChange) is gone.
+///              Review 6, R6-1 (b): the first account-change restart). Earlier 2026-12-14 (DR-4, security delta review 2026-12-13: a restore marks the identity it writes as not
 ///              logged in yet (RestorePending) until its first login succeeds. A login that fails for any reason —
 ///              not only "already logged in" — takes the identity off this device again (it went on to Set Up
 ///              Profile as a new account before); a 403 in registerAndAuthenticate does too; createIdentity()
@@ -46,6 +59,10 @@
 ///  - restoreIdentity(): restore identity from mnemonic, authenticate, upload prekeys
 ///  - proceedToVerify(): advance to verification step
 ///  - completeVerification(): finish verification and complete onboarding
+///  - resumeRestore(): review 7 — the restore continues in the container restarted for its identity
+///  - _restoreLogin(snowId, words, undo): the restore's registration check, login, name and prekeys
+///  - _hostIdentity(snowId, resume): review 7 — host the identity here (recorded as the data's owner, §4.1), or
+///    restart the container for it first
 ///  - _uploadPreKeysWithRetry(): upload prekeys (3 attempts on network errors; no time limit on making the keys)
 ///  - OnboardingErrorKind: what the user can do about an error (try again, change the nickname, nothing here)
 ///  - _restoreLoginFailure(e) / _restoreLoginFailureKind(e): DR-4 — the words and the kind of a restore whose login failed
@@ -58,6 +75,9 @@ import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:path_provider/path_provider.dart';
+import '../../app/device_account.dart' show deviceAccountProvider;
+import '../../app/app_reset.dart' show OnboardingResume, OnboardingResumeKind, restartForAccountChange;
+import '../../app/restart_widget.dart';
 import '../../app/providers.dart';
 import '../../core/security/app_lock.dart';
 import '../../core/network/api_endpoints.dart';
@@ -65,7 +85,9 @@ import '../../core/security/passcode.dart';
 import '../../core/diagnostics/log_ref.dart';
 import '../../core/org/org_enrollment.dart';
 import '../../core/crypto/restore_pending.dart';
+import '../../core/storage/device_data_owner.dart';
 import '../../core/network/account_suspension.dart';
+import 'signup_pending.dart';
 
 // --- Onboarding state ---
 
@@ -113,6 +135,12 @@ class OnboardingState {
   /// True if restore created a new user on server (needs nickname setup).
   final bool isNewUserFromRestore;
 
+  /// Review round 7: the identity written is another account than this
+  /// provider container's — the container's calls close and it restarts; the
+  /// screens that started the step do nothing more (the onboarding goes on in
+  /// the new container).
+  final bool restarting;
+
   const OnboardingState({
     this.step = OnboardingStep.welcome,
     this.mnemonic,
@@ -122,6 +150,7 @@ class OnboardingState {
     this.error,
     this.errorKind,
     this.isNewUserFromRestore = false,
+    this.restarting = false,
   });
 
   OnboardingState copyWith({
@@ -133,6 +162,7 @@ class OnboardingState {
     String? error,
     OnboardingErrorKind? errorKind,
     bool? isNewUserFromRestore,
+    bool? restarting,
   }) {
     return OnboardingState(
       step: step ?? this.step,
@@ -145,16 +175,41 @@ class OnboardingState {
       errorKind: error == null ? null : (errorKind ?? OnboardingErrorKind.retry),
       isNewUserFromRestore:
           isNewUserFromRestore ?? this.isNewUserFromRestore,
+      restarting: restarting ?? this.restarting,
     );
   }
+}
+
+/// Review round 7: where the identity a sign-up or restore wrote is served.
+enum _Hosting {
+  /// By this provider container (it hosted none yet, or this one).
+  here,
+
+  /// By a new container: this one restarted for it.
+  restarted,
+
+  /// Nowhere: the restart did not run.
+  failed,
 }
 
 class OnboardingNotifier extends StateNotifier<OnboardingState> {
   final Ref _ref;
 
-  OnboardingNotifier(this._ref, {Duration uploadRetryStep = const Duration(seconds: 2)})
-      : _uploadRetryStep = uploadRetryStep,
-        super(const OnboardingState());
+  /// [restartApp]: restarts the root provider container (review round 7 —
+  /// another account's identity is served by a new container);
+  /// RestartWidget.restartRoot unless a test gives its own. A sign-up handed
+  /// over by such a restart (onboardingResumeProvider) starts with its
+  /// nickname.
+  OnboardingNotifier(
+    this._ref, {
+    Duration uploadRetryStep = const Duration(seconds: 2),
+    bool Function()? restartApp,
+  })  : _uploadRetryStep = uploadRetryStep,
+        _restartApp = restartApp ?? RestartWidget.restartRoot,
+        super(OnboardingState(displayName: _ref.read(onboardingResumeProvider)?.displayName));
+
+  /// Restarts the root provider container (see the constructor).
+  final bool Function() _restartApp;
 
   /// The wait before upload attempt n + 1 is n times this.
   final Duration _uploadRetryStep;
@@ -251,12 +306,14 @@ class OnboardingNotifier extends StateNotifier<OnboardingState> {
         debugPrint('[Onboarding] unfinished restore on this device — its identity is removed');
         await identityManager.deleteIdentity();
         await RestorePending.clear(storage);
+        _ref.read(deviceAccountProvider.notifier).setIdentityPresent(false);
       }
 
       // Step 1: Generate identity (BIP39 mnemonic + Ed25519 keypair) — only
-      // when this device holds none. An identity already here (an earlier
-      // attempt that stopped at a taken nickname, or an account whose login
-      // was refused) is used as it is: its seed is never overwritten
+      // when this device holds none. An identity already here is an earlier
+      // attempt of this sign-up (stopped at a taken nickname or a network
+      // failure — the Welcome decision lets nothing else through, SignupPending)
+      // and is used as it is: its seed is never overwritten
       // (IdentityManager.createIdentity refuses).
       final hadIdentity = await identityManager.hasIdentity();
       final List<String> mnemonic;
@@ -273,14 +330,39 @@ class OnboardingNotifier extends StateNotifier<OnboardingState> {
         }
         mnemonic = stored;
       } else {
+        // Marked before the identity exists: a sign-up stopped from here on
+        // is taken up again by the next Create, never treated as a finished
+        // account (a mark with no identity means nothing).
+        await _rememberNewAccount();
         mnemonic = await identityManager.createIdentity();
       }
       final snowId = await identityManager.getSnowChatId();
+      if (snowId == null) {
+        state = state.copyWith(
+          isLoading: false,
+          error: 'This device\'s account could not be read. Try again.',
+          errorKind: OnboardingErrorKind.retry,
+        );
+        return;
+      }
 
       debugPrint('[Onboarding] Identity ready (existing=$hadIdentity)');
 
-      // Step 2: Register with the server (use provided displayName or state)
+      // Review round 7: another account than this container's — the container
+      // restarts before anything of it runs here (its registration, login and
+      // keys run in the new one, where this screen opens again).
       final name = displayName ?? state.displayName;
+      switch (await _hostIdentity(snowId, OnboardingResume.signUp(snowId, displayName: name))) {
+        case _Hosting.here:
+          break;
+        case _Hosting.restarted:
+        case _Hosting.failed:
+          return;
+      }
+      // A sign-up handed over by a restart goes on here: nothing left to hand over.
+      _ref.read(onboardingResumeProvider.notifier).state = null;
+
+      // Step 2: Register with the server (use provided displayName or state)
       var newAccount = true;
       try {
         await authService.register(displayName: name);
@@ -389,6 +471,16 @@ class OnboardingNotifier extends StateNotifier<OnboardingState> {
   }
 
   /// Restore identity from mnemonic words, then authenticate with server.
+  ///
+  /// Device test P4, review round 7 — one provider container hosts one
+  /// account for its whole life: the identity is written (marked
+  /// RestorePending, as before), and when it is another account than the one
+  /// this container hosts, the container's calls are closed and it restarts
+  /// before anything of the restored account runs here — its registration
+  /// check, login, token, keys and call notifier run only in the new
+  /// container, where the restore screen continues ([resumeRestore]). The
+  /// same account, or a container that hosts none yet (a fresh install), goes
+  /// on here.
   Future<void> restoreIdentity(List<String> words) async {
     state = state.copyWith(isLoading: true, error: null);
 
@@ -399,6 +491,7 @@ class OnboardingNotifier extends StateNotifier<OnboardingState> {
       if (restoredHere) {
         try {
           await _ref.read(identityManagerProvider).deleteIdentity();
+          _ref.read(deviceAccountProvider.notifier).setIdentityPresent(false);
         } catch (e) {
           debugPrint('[Onboarding] restored identity not removed: ${e.runtimeType}');
           // DR-4: the mark stays — the next sign-up or start removes it.
@@ -412,21 +505,12 @@ class OnboardingNotifier extends StateNotifier<OnboardingState> {
       }
     }
 
-    final _swTotal = Stopwatch()..start();
-    final _swStep = Stopwatch()..start();
-    void _mark(String label) {
-      debugPrint('[Perf] $label: ${_swStep.elapsedMilliseconds}ms');
-      _swStep.reset();
-    }
-
+    final swTotal = Stopwatch()..start();
     try {
       // Clear any leftover session data before restore onboarding
       await _deleteStaleSessionStore();
-      _mark('deleteStaleSessionStore');
 
       final identityManager = _ref.read(identityManagerProvider);
-      final authService = _ref.read(authServiceProvider);
-      _mark('read providers');
 
       // Step 1: Restore keypair from mnemonic. DR-4: marked first — until
       // its first login succeeds the identity is not this device's account.
@@ -436,92 +520,23 @@ class OnboardingNotifier extends StateNotifier<OnboardingState> {
       // The identity on this device is the restored account's now: a mark
       // of an earlier sign-up attempt (QA-26) is not about it.
       await _forgetNewAccount();
-      _mark('identityManager.restoreIdentity (BIP39 + 4 writes)');
 
       debugPrint('[Onboarding] Identity restored: ${logRef(snowId)}');
 
-      // Step 2: Check if already registered, if not → new user (needs nickname)
-      var isNewUser = false;
-      final isRegistered = await authService.isRegistered();
-      _mark('authService.isRegistered (network)');
-      if (!isRegistered) {
-        // Server doesn't know this user → must go through setup-profile
-        isNewUser = true;
-        debugPrint('[Onboarding] User not registered on server — needs setup');
-      }
-
-      // Step 3: Authenticate (only if server knows this user)
-      if (!isNewUser) {
-        try {
-          final snap = await authService.authenticate();
-          _mark('authService.authenticate (network)');
-          await _ref.read(tokenManagerProvider).setFromLogin(snap);
-          await RestorePending.clear(_ref.read(secureStorageProvider));
-          debugPrint('[Onboarding] Authentication successful');
-
-          // Step 3b: Check if existing user has displayName set.
-          // Perf: Store the name in state so setup-profile doesn't have to
-          // re-fetch (/users/$snowId was taking ~1.3s on iOS post-restore
-          // due to concurrent network contention).
-          if (!isNewUser) {
-            try {
-              final apiClient = _ref.read(apiClientProvider);
-              final res = await apiClient.post(
-                ApiEndpoints.resolveUser,
-                data: {'snowchatId': snowId},
-              );
-              _mark('POST /users/resolve (network)');
-              final name = (res.data as Map?)?['displayName'] as String?;
-              if (name == null || name.isEmpty) {
-                isNewUser = true;
-              } else {
-                // Save for setup-profile to avoid duplicate fetch
-                state = state.copyWith(displayName: name);
-              }
-            } catch (_) {}
-          }
-
-          // Step 4: Upload E2EE pre-key bundle — FIRE AND FORGET.
-          //
-          // Perf (Phase 10.x): This used to block restoreIdentity for ~8.6s
-          // (100 × X25519 generation + 7 secure_storage writes + network).
-          // The user saw a frozen screen for ~13s before reaching PIN entry.
-          //
-          // Deferred to background: user reaches the PIN screen within ~4s,
-          // prekey upload runs concurrently while they type. Prekeys are only
-          // consumed by incoming X3DH handshakes, which can't happen before
-          // the user returns to foreground after PIN setup (~10+ seconds).
-          //
-          // Failure recovery: socket reconnect triggers checkPreKeyCount()
-          // which calls uploadPreKeys() if server reports missing keys.
-          unawaited(_uploadPreKeysWithRetry().catchError((e) {
-            debugPrint('[Onboarding] Background prekey upload failed '
-                '(will retry on next socket reconnect): $e');
-          }));
-          _mark('uploadPreKeys SCHEDULED (background)');
-        } catch (e) {
-          debugPrint('[Onboarding] Authentication failed: ${e.runtimeType}');
-          // DR-4: the server knows this account and the login failed — it is
-          // not a new account. The restored identity goes; nothing here
-          // continues without a login.
-          await undoRestore();
-          state = state.copyWith(
-            isLoading: false,
-            error: _restoreLoginFailure(e),
-            errorKind: _restoreLoginFailureKind(e),
-          );
+      // Review round 7: another account than this container's — the container
+      // restarts before anything of it runs here (nothing more in this one).
+      switch (await _hostIdentity(snowId, OnboardingResume.restore(snowId))) {
+        case _Hosting.here:
+          break;
+        case _Hosting.restarted:
           return;
-        }
+        case _Hosting.failed:
+          await undoRestore();
+          return;
       }
 
-      debugPrint('[Perf] ═══ restoreIdentity TOTAL: ${_swTotal.elapsedMilliseconds}ms ═══');
-
-      state = state.copyWith(
-        snowChatId: snowId,
-        mnemonic: words,
-        isLoading: false,
-        isNewUserFromRestore: isNewUser,
-      );
+      await _restoreLogin(snowId, words, undoRestore);
+      debugPrint('[Perf] ═══ restoreIdentity TOTAL: ${swTotal.elapsedMilliseconds}ms ═══');
     } catch (e) {
       await undoRestore();
       state = state.copyWith(
@@ -530,6 +545,181 @@ class OnboardingNotifier extends StateNotifier<OnboardingState> {
         errorKind: OnboardingErrorKind.retry,
       );
     }
+  }
+
+  /// Review round 7: the restore continues in the container restarted for
+  /// its identity (start-up took the hand-over — onboardingResumeProvider):
+  /// the identity is on the device (still marked RestorePending) and this
+  /// container hosts it; its registration check, login, name and prekeys run
+  /// here, as [restoreIdentity] runs them for the same account. Consumes the
+  /// hand-over. A failure removes the restored identity, as a restore does.
+  Future<void> resumeRestore() async {
+    final resume = _ref.read(onboardingResumeProvider);
+    if (resume == null || resume.kind != OnboardingResumeKind.restore) return;
+    _ref.read(onboardingResumeProvider.notifier).state = null;
+    state = state.copyWith(isLoading: true, error: null);
+    try {
+      final identityManager = _ref.read(identityManagerProvider);
+      final snowId = await identityManager.getSnowChatId();
+      if (snowId == null || snowId != resume.snowId || _ref.read(hostedAccountProvider).id != snowId) {
+        // Not the identity the restore wrote (nothing to continue).
+        await _undoUnfinishedRestore();
+        state = state.copyWith(
+          isLoading: false,
+          error: 'The restore did not finish. Enter your recovery phrase again.',
+          errorKind: OnboardingErrorKind.retry,
+        );
+        return;
+      }
+      // Anything the previous container left of a session store goes before
+      // this account's keys are made.
+      await _deleteStaleSessionStore();
+      final words = await identityManager.getMnemonic();
+      await _restoreLogin(snowId, words, _undoUnfinishedRestore);
+    } catch (e) {
+      await _undoUnfinishedRestore();
+      state = state.copyWith(
+        isLoading: false,
+        error: 'Failed to restore identity: $e',
+        errorKind: OnboardingErrorKind.retry,
+      );
+    }
+  }
+
+  /// The restore's steps once its identity is written and this container
+  /// hosts it ([restoreIdentity], [resumeRestore]): whether the server knows
+  /// the account, its login, its name, and its prekeys (in the background).
+  /// [undoRestore] takes the identity off again when the login fails (DR-4).
+  Future<void> _restoreLogin(
+    String snowId,
+    List<String>? words,
+    Future<void> Function() undoRestore,
+  ) async {
+    final authService = _ref.read(authServiceProvider);
+    final swStep = Stopwatch()..start();
+    void mark(String label) {
+      debugPrint('[Perf] $label: ${swStep.elapsedMilliseconds}ms');
+      swStep.reset();
+    }
+
+    // Step 2: Check if already registered, if not → new user (needs nickname)
+    var isNewUser = false;
+    final isRegistered = await authService.isRegistered();
+    mark('authService.isRegistered (network)');
+    if (!isRegistered) {
+      // Server doesn't know this user → must go through setup-profile
+      isNewUser = true;
+      debugPrint('[Onboarding] User not registered on server — needs setup');
+    }
+
+    // Step 3: Authenticate (only if server knows this user)
+    if (!isNewUser) {
+      try {
+        final snap = await authService.authenticate();
+        mark('authService.authenticate (network)');
+        await _ref.read(tokenManagerProvider).setFromLogin(snap);
+        await RestorePending.clear(_ref.read(secureStorageProvider));
+        debugPrint('[Onboarding] Authentication successful');
+
+        // Step 3b: Check if existing user has displayName set.
+        // Perf: Store the name in state so setup-profile doesn't have to
+        // re-fetch (/users/$snowId was taking ~1.3s on iOS post-restore
+        // due to concurrent network contention).
+        if (!isNewUser) {
+          try {
+            final apiClient = _ref.read(apiClientProvider);
+            final res = await apiClient.post(
+              ApiEndpoints.resolveUser,
+              data: {'snowchatId': snowId},
+            );
+            mark('POST /users/resolve (network)');
+            final name = (res.data as Map?)?['displayName'] as String?;
+            if (name == null || name.isEmpty) {
+              isNewUser = true;
+            } else {
+              // Save for setup-profile to avoid duplicate fetch
+              state = state.copyWith(displayName: name);
+            }
+          } catch (_) {}
+        }
+
+        // Step 4: Upload E2EE pre-key bundle — FIRE AND FORGET.
+        //
+        // Perf (Phase 10.x): This used to block restoreIdentity for ~8.6s
+        // (100 × X25519 generation + 7 secure_storage writes + network).
+        // The user saw a frozen screen for ~13s before reaching PIN entry.
+        //
+        // Deferred to background: user reaches the PIN screen within ~4s,
+        // prekey upload runs concurrently while they type. Prekeys are only
+        // consumed by incoming X3DH handshakes, which can't happen before
+        // the user returns to foreground after PIN setup (~10+ seconds).
+        //
+        // Failure recovery: socket reconnect triggers checkPreKeyCount()
+        // which calls uploadPreKeys() if server reports missing keys.
+        unawaited(_uploadPreKeysWithRetry().catchError((e) {
+          debugPrint('[Onboarding] Background prekey upload failed '
+              '(will retry on next socket reconnect): $e');
+        }));
+        mark('uploadPreKeys SCHEDULED (background)');
+      } catch (e) {
+        debugPrint('[Onboarding] Authentication failed: ${e.runtimeType}');
+        // DR-4: the server knows this account and the login failed — it is
+        // not a new account. The restored identity goes; nothing here
+        // continues without a login.
+        await undoRestore();
+        state = state.copyWith(
+          isLoading: false,
+          error: _restoreLoginFailure(e),
+          errorKind: _restoreLoginFailureKind(e),
+        );
+        return;
+      }
+    }
+
+
+    state = state.copyWith(
+      snowChatId: snowId,
+      mnemonic: words,
+      isLoading: false,
+      isNewUserFromRestore: isNewUser,
+    );
+  }
+
+  /// Review round 7 — the invariant: one provider container hosts one account
+  /// for its whole life. [snowId] is the identity a sign-up or restore just
+  /// wrote: hosted here when this container hosts none yet or hosts it
+  /// already ([_Hosting.here]); another account restarts the container with
+  /// [resume] handed over, after its calls are closed with nothing sent
+  /// ([_Hosting.restarted] — the caller stops: nothing of [snowId] runs in
+  /// this container). [_Hosting.failed]: no root to restart (never in the
+  /// app) — the onboarding stops with an error.
+  Future<_Hosting> _hostIdentity(String snowId, OnboardingResume resume) async {
+    if (_ref.read(hostedAccountProvider).host(snowId)) {
+      // Account-switch isolation §4.1: the hosted identity owns this phone's
+      // data — written, and awaited, before anything of it runs (§11.2 N12).
+      // The Welcome decision (account_switch.dart) erased another account's
+      // data before this identity was written.
+      await DeviceDataOwner.write(_ref.read(secureStorageProvider), snowId);
+      _ref.read(deviceAccountProvider.notifier).setIdentityPresent(true);
+      return _Hosting.here;
+    }
+    debugPrint('[Onboarding] another account than this container\'s — its calls closed, the app restarts before it signs in');
+    state = state.copyWith(isLoading: true, restarting: true);
+    final restarted = await restartForAccountChange(
+      _ref.read(callKitManagerProvider),
+      resume: resume,
+      restart: _restartApp,
+    );
+    if (restarted) return _Hosting.restarted;
+    if (mounted) {
+      state = state.copyWith(
+        isLoading: false,
+        restarting: false,
+        error: 'SnowChat could not switch accounts. Close it and open it again.',
+        errorKind: OnboardingErrorKind.stop,
+      );
+    }
+    return _Hosting.failed;
   }
 
   /// DR-4: the words for a restore whose login failed.
@@ -571,6 +761,7 @@ class OnboardingNotifier extends StateNotifier<OnboardingState> {
       if (!await RestorePending.isMarked(storage)) return;
       await _ref.read(identityManagerProvider).deleteIdentity();
       await RestorePending.clear(storage);
+      _ref.read(deviceAccountProvider.notifier).setIdentityPresent(false);
     } catch (e) {
       debugPrint('[Onboarding] unfinished restore not removed: ${e.runtimeType}');
     }
@@ -702,6 +893,19 @@ class OnboardingNotifier extends StateNotifier<OnboardingState> {
   }
 
   void _completeOnboarding(String snowId) {
+    // Review round 7: the identity was hosted by this container when it was
+    // written (another account restarted the container then) — nothing to
+    // close or restart here any more. Should it not be this container's
+    // account, nothing of it is finished here (fails closed).
+    if (!_ref.read(hostedAccountProvider).host(snowId)) {
+      debugPrint('[Onboarding] not this container\'s account — onboarding not finished here');
+      return;
+    }
+    _finishOnboarding(snowId);
+  }
+
+  void _finishOnboarding(String snowId) {
+    _ref.read(onboardingResumeProvider.notifier).state = null;
     _ref.read(currentSnowIdProvider.notifier).state = snowId;
     _ref.read(isOnboardedProvider.notifier).state = true;
     state = state.copyWith(step: OnboardingStep.complete);
@@ -743,21 +947,19 @@ class OnboardingNotifier extends StateNotifier<OnboardingState> {
     throw PreKeyUploadFailed(reason);
   }
 
-  /// QA-26: this device registered a new account that has not written its
-  /// contact backup yet. Kept in secure storage so a retry — even after the
-  /// app was closed — treats the account as new when the server answers
-  /// "already exists". App reset and account deletion clear all of secure
-  /// storage.
-  static const String signupNewAccountKey = 'signup_new_account_pending';
+  /// QA-26: a sign-up on this device that has not finished (its contact
+  /// backup not written yet) — SignupPending. Kept in secure storage so a
+  /// retry — even after the app was closed — treats the account as new when
+  /// the server answers "already exists", and so the Welcome decision lets
+  /// Create take up only this sign-up's identity. App reset and account
+  /// deletion clear all of secure storage.
+  static const String signupNewAccountKey = SignupPending.key;
 
-  Future<void> _rememberNewAccount() =>
-      _ref.read(secureStorageProvider).write(signupNewAccountKey, '1');
+  Future<void> _rememberNewAccount() => SignupPending.mark(_ref.read(secureStorageProvider));
 
-  Future<bool> _isRememberedNewAccount() =>
-      _ref.read(secureStorageProvider).containsKey(signupNewAccountKey);
+  Future<bool> _isRememberedNewAccount() => SignupPending.isMarked(_ref.read(secureStorageProvider));
 
-  Future<void> _forgetNewAccount() =>
-      _ref.read(secureStorageProvider).delete(signupNewAccountKey);
+  Future<void> _forgetNewAccount() => SignupPending.clear(_ref.read(secureStorageProvider));
 
   void clearError() {
     state = state.copyWith(error: null);

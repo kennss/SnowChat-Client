@@ -1,22 +1,26 @@
 /// @file        call_in_app_incoming_test.dart
-/// @description V3 of the VoIP ring-end design (TO-DO/2026-11-21-voip-ring-end-design.md): on
-///              iOS in the foreground, a ringing call with no CallKit window gets the in-app
-///              incoming screen (CallState.inAppIncoming) after CallNotifier.inAppIncomingGrace;
-///              a CallKit window shown for it prevents that; a late window takes over a call
-///              still ringing in-app; a late window for a call already handled in-app is closed
-///              and its events never touch the call; nothing of this happens on Android.
+/// @description V3 of the VoIP ring-end design (TO-DO/2026-11-21-voip-ring-end-design.md), decided since
+///              2026-12-19 by the system report's result (design 2026-12-18-native-callkit-design.md §6.1):
+///              the ringing call is reported on both platforms; on iOS a CallKit refusal
+///              (SystemIncomingResult.noSystemUi) makes the in-app incoming screen the call's UI at once; a
+///              shown report never does; a late window takes over a call still ringing in-app; a late window
+///              for a call already handled in-app is closed and its events never touch the call. The in-app
+///              Accept answers the system call too. Android: D-11 — the incoming screen of a ringing call
+///              opens while the app is visible, and when the app comes back.
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-11-21
-/// @lastUpdated 2026-12-15 (the signaling fake takes the wait arguments of a send (cancel, waitUntil, connectWait)). Earlier 2026-12-01 (SC-36: a window counts for the ringing call only when the plugin's
+/// @lastUpdated 2026-12-19 (P4 review: the window id is the call id; a busy / alreadyEnded report ends the call with
+///              no in-app screen, M-1). Earlier 2026-12-19 (flutter_native_callkit: V3 by the report's result, no grace timer; the fake is
+///              FakeCallKitManager; D-11 and the in-app answer cases). Earlier 2026-12-18 (the CallKit fake has no mute events: CallKitManager.muteEvents, systemMuted). Earlier 2026-12-15 (the signaling fake takes the wait arguments of a send (cancel, waitUntil, connectWait)). Earlier 2026-12-01 (SC-36: a window counts for the ringing call only when the plugin's
 ///              window list gives it that call id — the fake lists its windows; the nonce is a
 ///              UUID). Earlier 2026-11-29 (W-14: the fake signaling answers SendResult.accepted). Earlier 2026-11-23 (_CallKit records showIncoming / updateCallerName: the Android branch
 ///              of CallNotifier now runs under debugDefaultTargetPlatformOverride)
 ///
 /// @functions
 ///  - _Signaling: records sealed signaling; no events of its own
-///  - _CallKit: a CallKitManager whose shown windows and events the test drives
 ///  - main(): the cases
+library;
 
 import 'dart:async';
 
@@ -29,6 +33,8 @@ import 'package:snowchat/core/call/call_signaling.dart';
 import 'package:snowchat/core/call/callkit_manager.dart';
 import 'package:snowchat/core/call/turn_credential_manager.dart';
 import 'package:snowchat/features/call/providers/call_provider.dart';
+
+import 'fake_call_kit.dart';
 
 class _Signaling extends Fake implements CallSignaling {
   final sent = <(String, Map<String, dynamic>)>[];
@@ -53,55 +59,8 @@ class _Signaling extends Fake implements CallSignaling {
 
 class _Turn extends Fake implements TurnCredentialManager {}
 
-class _CallKit extends Fake implements CallKitManager {
-  final _events = StreamController<CallKitEvent>.broadcast();
-  final _shown = StreamController<String>.broadcast();
-  final ended = <String>[];
-  DateTime? shownAt;
-  final windows = <SystemCallWindow>[];
-
-  /// The plugin raised a CallKit window with [id] now, for the call [callId].
-  void show(String id, {String callId = _callId}) {
-    shownAt = DateTime.now();
-    windows.add(SystemCallWindow(windowId: id, callId: callId, accepted: false));
-    _shown.add(id);
-  }
-
-  @override
-  Future<List<SystemCallWindow>> systemCallWindows() async => List.of(windows);
-
-  void emit(CallKitAction action, String id) =>
-      _events.add(CallKitEvent(action: action, callId: id));
-
-  @override
-  Stream<CallKitEvent> get events => _events.stream;
-  @override
-  Stream<void> get audioSessionActivated => const Stream.empty();
-  @override
-  Stream<String> get incomingShown => _shown.stream;
-  @override
-  DateTime? get lastShownIncomingAt => shownAt;
-  @override
-  String? get lastShownIncomingId => null;
-  @override
-  Future<void> replayPendingFromBackground() async {}
-  @override
-  void clearLastShownIncomingId() => shownAt = null;
-  @override
-  Future<void> endCall(String callId) async => ended.add(callId);
-  @override
-  Future<void> showIncoming({required String callId}) async {}
-  @override
-  Future<void> updateCallerName({
-    required String callId,
-    required String callerName,
-  }) async {}
-}
-
 const _caller = 'snow0123456789abcdef0123456789abcdef';
 const _callId = '6f1c2b8e-1d2a-4c3b-9e8f-0a1b2c3d4e5f';
-// A PushKit nonce (the CallKit window id): a UUID.
-const _nonce = '0c9d8e7f-6a5b-4c3d-8e2f-1a0b9c8d7e6f';
 
 void main() {
   final binding = TestWidgetsFlutterBinding.ensureInitialized();
@@ -112,13 +71,12 @@ void main() {
   });
   tearDown(() => debugDefaultTargetPlatformOverride = null);
 
-  (CallNotifier, CallService, _Signaling, _CallKit) ringing(FakeAsync async,
-      {bool callKitFirst = false}) {
+  (CallNotifier, CallService, _Signaling, FakeCallKitManager) ringing(FakeAsync async,
+      {SystemIncomingResult report = SystemIncomingResult.shown}) {
     final signaling = _Signaling();
-    final callKit = _CallKit();
+    final callKit = FakeCallKitManager()..incomingResult = report;
     final service = CallService(signaling: signaling, turnManager: _Turn());
     final notifier = CallNotifier(callService: service, callKitManager: callKit);
-    if (callKitFirst) callKit.show(_nonce);
     service.handleIncomingInvite(
       callId: _callId,
       callerSnowchatId: _caller,
@@ -129,40 +87,48 @@ void main() {
     return (notifier, service, signaling, callKit);
   }
 
-  test('no CallKit window: the in-app screen after the grace period', () {
+  test('the ringing call is reported to the plugin, anonymous', () {
     fakeAsync((async) {
-      final (notifier, _, _, _) = ringing(async);
-      async.elapse(CallNotifier.inAppIncomingGrace - const Duration(milliseconds: 100));
-      expect(notifier.state.inAppIncoming, isFalse);
-      async.elapse(const Duration(milliseconds: 200));
+      final (_, _, _, callKit) = ringing(async);
+      expect(callKit.raised, [_callId]);
+    });
+  });
+
+  test('CallKit refused the report: the in-app screen at once', () {
+    fakeAsync((async) {
+      final (notifier, _, _, _) = ringing(async, report: SystemIncomingResult.noSystemUi);
       expect(notifier.state.inAppIncoming, isTrue);
     });
   });
 
-  test('a CallKit window already shown for the call: no in-app screen', () {
+  test('a shown report: never the in-app screen', () {
     fakeAsync((async) {
-      final (notifier, _, _, _) = ringing(async, callKitFirst: true);
-      async.elapse(CallNotifier.inAppIncomingGrace * 2);
+      final (notifier, _, _, _) = ringing(async);
+      async.elapse(const Duration(seconds: 20));
       expect(notifier.state.inAppIncoming, isFalse);
     });
   });
 
-  test('a CallKit window inside the grace period: no in-app screen', () {
-    fakeAsync((async) {
-      final (notifier, _, _, callKit) = ringing(async);
-      async.elapse(const Duration(seconds: 1));
-      callKit.show(_nonce);
-      async.elapse(CallNotifier.inAppIncomingGrace * 2);
-      expect(notifier.state.inAppIncoming, isFalse);
-    });
+  test('M-1: a report the plugin answers busy or alreadyEnded never gets the in-app screen', () {
+    for (final report in [SystemIncomingResult.busy, SystemIncomingResult.alreadyEnded]) {
+      fakeAsync((async) {
+        final callKit = FakeCallKitManager()..incomingResult = report;
+        final service = CallService(signaling: _Signaling(), turnManager: _Turn());
+        final notifier = CallNotifier(callService: service, callKitManager: callKit);
+        service.handleIncomingInvite(callId: _callId, callerSnowchatId: _caller, remoteWantsRelay: false);
+        async.elapse(const Duration(milliseconds: 500));
+        expect(notifier.state.inAppIncoming, isFalse, reason: '$report');
+        expect(notifier.state.status, CallStatus.ended, reason: '$report: no invisible incoming call');
+        async.elapse(const Duration(seconds: 4));
+      });
+    }
   });
 
   test('a late CallKit window takes over a call still ringing in-app', () {
     fakeAsync((async) {
-      final (notifier, _, _, callKit) = ringing(async);
-      async.elapse(CallNotifier.inAppIncomingGrace + const Duration(seconds: 1));
+      final (notifier, _, _, callKit) = ringing(async, report: SystemIncomingResult.noSystemUi);
       expect(notifier.state.inAppIncoming, isTrue);
-      callKit.show(_nonce);
+      callKit.show(_callId, _callId);
       async.flushMicrotasks();
       expect(notifier.state.inAppIncoming, isFalse);
       expect(notifier.state.status, CallStatus.incoming);
@@ -172,8 +138,7 @@ void main() {
 
   test('a late window for a call handled in-app is closed and ignored', () {
     fakeAsync((async) {
-      final (notifier, _, signaling, callKit) = ringing(async);
-      async.elapse(CallNotifier.inAppIncomingGrace + const Duration(seconds: 1));
+      final (notifier, _, signaling, callKit) = ringing(async, report: SystemIncomingResult.noSystemUi);
       expect(notifier.state.inAppIncoming, isTrue);
       // Declined on the in-app screen.
       unawaited(notifier.declineCall());
@@ -181,40 +146,53 @@ void main() {
       // phase (ended → idle).
       async.elapse(const Duration(milliseconds: 500));
       expect(notifier.state.status, CallStatus.ended);
+      expect(callKit.endings.where((e) => e.$1 == _callId).map((e) => e.$2),
+          contains(CallEndCause.declinedByUser),
+          reason: 'the record ends as the user declined it');
       final sentBefore = signaling.sent.length;
 
       final endedBefore = callKit.ended.length;
-      callKit.show(_nonce);
+      callKit.show(_callId, _callId);
       async.flushMicrotasks();
-      expect(callKit.ended.skip(endedBefore), [_nonce],
+      expect(callKit.ended.skip(endedBefore), [_callId],
           reason: 'the stray window is closed');
       // Closing it fires its own end event: it must not reach the call.
-      callKit.emit(CallKitAction.decline, _nonce);
+      callKit.emit(CallKitAction.decline, _callId);
       async.flushMicrotasks();
       expect(signaling.sent.length, sentBefore);
+      expect(callKit.ackedEnds, contains(_callId), reason: 'a dropped end is acknowledged');
     });
   });
 
-  test('a call that began ringing in the background gets the screen on resume',
-      () {
+  test("the in-app Accept answers the system call", () {
     fakeAsync((async) {
-      binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
-      final (notifier, _, _, _) = ringing(async);
-      async.elapse(CallNotifier.inAppIncomingGrace * 2);
-      expect(notifier.state.inAppIncoming, isFalse, reason: 'not while hidden');
-      binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
-      notifier.didChangeAppLifecycleState(AppLifecycleState.resumed);
-      async.elapse(CallNotifier.inAppIncomingGrace + const Duration(milliseconds: 100));
-      expect(notifier.state.inAppIncoming, isTrue);
+      final (notifier, _, _, callKit) = ringing(async, report: SystemIncomingResult.noSystemUi);
+      unawaited(notifier.acceptInAppCall(localAlwaysRelay: false));
+      async.flushMicrotasks();
+      expect(callKit.answered, [_callId]);
     });
   });
 
-  test('Android never shows the in-app incoming screen', () {
+  test('Android: no in-app screen; D-11 opens the incoming screen while visible', () {
     debugDefaultTargetPlatformOverride = TargetPlatform.android;
     fakeAsync((async) {
-      final (notifier, _, _, _) = ringing(async);
-      async.elapse(CallNotifier.inAppIncomingGrace * 2);
+      final (notifier, _, _, callKit) = ringing(async);
       expect(notifier.state.inAppIncoming, isFalse);
+      expect(callKit.incomingScreens, [_callId]);
+    });
+  });
+
+  test('Android D-11: a call ringing while hidden gets its screen when the app comes back', () {
+    debugDefaultTargetPlatformOverride = TargetPlatform.android;
+    fakeAsync((async) {
+      binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+      final (notifier, _, _, callKit) = ringing(async);
+      expect(callKit.incomingScreens, isEmpty, reason: 'not while hidden');
+      callKit.show(_callId, _callId);
+      binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      notifier.didChangeAppLifecycleState(AppLifecycleState.resumed);
+      async.flushMicrotasks();
+      expect(callKit.incomingScreens, [_callId]);
     });
   });
 }

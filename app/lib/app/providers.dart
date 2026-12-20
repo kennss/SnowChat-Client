@@ -3,7 +3,48 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-03-29
-/// @lastUpdated 2026-12-17 (callServiceProvider passes the call's foreground service (Android, phoneCall +
+/// @lastUpdated 2026-12-20 (the idle call notifier's stand-in is UnavailableCallService (core/call/unavailable_call_service.dart),
+///              every member written out — the old _UnavailableCallService forwarded unknown members to a throwing
+///              noSuchMethod, so reconnectingEvents (added 2026-12-17) threw when _IdleCallNotifier subscribed: no
+///              session = callProvider failed = an ErrorWidget over the lock's keypad, found in the emulator test of
+///              the account switch). Earlier 2026-12-20 (code re-review R2-1 / R2-2: start-up finishes a wipe when its marker stands OR an erase left
+///              device-level values saved in a file (AccountStorageWipe.isUnfinished — a death between that erase's
+///              deleteAll and the marker's write-back leaves only the file), and a finished wipe clears a live wipe's
+///              stored Try again (accountWipeIncomplete), which no longer has anything to do). Earlier the same day
+///              (account-switch isolation, design Documentation/TO-DO/2026-12-19-account-switch-isolation-design.md:
+///              start-up finishes a wipe a dead process left (account_wipe_pending) with storage and files only, before
+///              the passcode or any service is read — AppStartupOutcome.wipeIncomplete when it cannot (§4.4); the no-identity
+///              branch takes a sign-up / enrolment that starts after a wipe (takeOnboardingStart); the hosted identity is
+///              recorded as the data's owner after the DR-4 check (DeviceDataOwner, §4.1); the identity's presence goes to
+///              deviceAccountProvider for the app lock (§4.7); accountStorageWipeProvider; voipPushServiceProvider gives
+///              the service the TokenManager's events — the VoIP token goes up again after every login (§3.5);
+///              deleteDriftDatabaseFile returns the files left). Earlier 2026-12-19 (device test P4, review round 9, R9-1: tokenManagerProvider's onDispose ends the manager for
+///              good — TokenManager.dispose() is terminal like close() for every local effect, so a refresh of the old
+///              account in flight at an account-change restart can no longer write over the new account's session).
+///              Earlier 2026-12-19 (device test P4, review round 8, R8-4: start-up's hand-over branch reads a sign-up's stored
+///              display name into currentDisplayNameProvider — setProfile set it in the container the restart threw
+///              away. Review round 7 — one provider container hosts one account for its whole life:
+///              hostedAccountProvider (HostedAccount) holds that account, fixed at start-up from the identity on the
+///              device (also when the login is refused or the token gone) or by the first sign-up / restore of a fresh
+///              install; callSessionNowProvider gives it (CallSessionNow.hosted) to the call notifiers, and
+///              callSignalingProvider binds every call signal to the account at its start (CallSignaling
+///              actingAccount). Start-up takes the onboarding resume a restart for another account left
+///              (takeOnboardingResume — onboardingResumeProvider): the identity the restore / sign-up wrote is the
+///              container's account and nothing of it logs in here — onboarding continues it. Review round 6:
+///              callSessionNowProvider also reads the account the session
+///              is signed in as — the snowchatId claim of the current access token (TokenSnapshot.accountOf), decoded
+///              once per token; callProvider and _IdleCallNotifier pass it to CallNotifier, which binds a call's end
+///              state to it (R6-1). Review round 5: callSessionNowProvider — readers of the current call
+///              session (signaling, CallService, pending-invite fetch) that live as long as the engine; callProvider
+///              passes them to CallNotifier, whose window take and pending end read the session current at each step,
+///              also past a sign-in state flip that disposes the notifier with its CallService and signaling).
+///              Earlier same day (the system call through flutter_native_callkit — design
+///              Documentation/TO-DO/2026-12-18-native-callkit-design.md §8: voipNativeBridgeProvider is gone (the plugin's
+///              events replace the iOS audio-session bridge — CallService hears CallKitManager.audioSessionActivated
+///              itself), callServiceProvider no longer passes the Android call foreground service (the plugin's call
+///              service holds the microphone) nor wires the bridge, voipPushServiceProvider reads the VoIP token through
+///              CallKitManager.voipToken); P4 review round 2: callProvider passes the V3 in-app incoming screen's
+///              ringer (AppInAppRinger, core/audio/in_app_ringer.dart)). Earlier 2026-12-17 (callServiceProvider passes the call's foreground service (Android, phoneCall +
 ///              microphone — core/call/call_foreground.dart) to CallService: design
 ///              Documentation/TO-DO/2026-12-17-android-call-mic-background-design.md). Earlier 2026-12-17 (callServiceProvider passes the socket's connection state and changes, and the reconnect
 ///              cue, to CallService — design Documentation/TO-DO/2026-12-17-call-reconnect-design.md). Earlier 2026-12-15 (in-app AI removed — aiMessageDaoProvider gone). Earlier 2026-12-15 (W-20 D1: AuthService replaces the Signal identity through the session manager when the server
@@ -75,6 +116,8 @@
 ///  - signalProtocolServiceProvider: SignalProtocolService provider
 ///  - identityManagerProvider: IdentityManager provider
 ///  - currentSnowIdProvider: current user SnowChat ID state provider
+///  - HostedAccount / hostedAccountProvider: the one account this provider container hosts (review 7)
+///  - onboardingResumeProvider: what onboarding continues after a restart for another account (review 7)
 ///  - apiClientProvider: ApiClient provider
 ///  - authServiceProvider: AuthService provider
 ///  - tokenManagerProvider: SSoT for JWT lifecycle (Phase 11, KeepAlive)
@@ -83,7 +126,8 @@
 ///  - socketManagerProvider: SocketManager provider
 ///  - snowDatabaseProvider: SnowDatabase provider (SQLCipher-encrypted, see encrypted_database.dart)
 ///  - ensureFreshInstallSecureStoragePurge(): memoized iOS fresh-install keychain purge (startup + DB opener)
-///  - deleteDriftDatabaseFile(storage): reset / account delete — DB files, then the DB key
+///  - deleteDriftDatabaseFile(storage): reset / account delete — DB files, then the DB key (throws when the key stays)
+///  - accountStorageWipeProvider: the storage half of the account wipe (account-switch isolation §4.4)
 ///  - messageDaoProvider: MessageDao provider (drift DB SSoT)
 ///  - conversationDaoProvider: ConversationDao provider (drift DB SSoT)
 ///  - sessionStoreProvider: SessionStore provider
@@ -100,6 +144,7 @@
 ///  - communityAvatarBytesProvider: a community avatar's image (POST /files/fetch), per file id
 ///  - linkPreviewServiceProvider: LinkPreviewService provider
 
+import '../core/audio/in_app_ringer.dart';
 import '../core/security/app_lock.dart';
 import '../core/security/keyguard_overlay.dart';
 import '../core/security/passcode.dart';
@@ -122,9 +167,9 @@ import '../core/contacts/contact_store.dart';
 import '../core/contacts/contact_sync_runner.dart';
 import '../core/contacts/name_cert_service.dart';
 import '../core/call/call_cue.dart';
-import '../core/call/call_foreground.dart';
 import '../core/call/call_service.dart';
 import '../core/call/call_signaling.dart';
+import '../core/call/unavailable_call_service.dart';
 import '../core/call/callkit_manager.dart';
 import '../core/call/turn_credential_manager.dart';
 import '../core/crypto/sealed_trusted_keys.dart' show sealedTrustedServerKeys;
@@ -149,7 +194,6 @@ import '../core/messaging/global_message_router.dart';
 import '../core/messaging/gv2_message_sink.dart';
 import '../core/messaging/message_queue.dart';
 import '../core/call/voip_push_service.dart';
-import '../core/network/voip_native_bridge.dart';
 import '../core/notifications/notification_service.dart';
 import '../shared/services/badge_service.dart';
 import '../core/notifications/push_service.dart';
@@ -182,10 +226,15 @@ import '../core/storage/daos/identity_verification_dao.dart';
 import '../core/storage/daos/contact_dao.dart';
 import '../core/storage/secure_storage.dart';
 import '../core/storage/encrypted_database.dart';
+import '../core/storage/account_storage_wipe.dart';
+import '../core/storage/device_data_owner.dart';
 import '../core/storage/local_file_protection.dart';
 import '../features/settings/settings_provider.dart';
 import '../core/diagnostics/log_ref.dart';
 import '../core/diagnostics/main_isolate_probe.dart';
+import 'device_account.dart' show deviceAccountProvider;
+import 'app_reset.dart' show OnboardingResume, OnboardingResumeKind, takeOnboardingResume, takeOnboardingStart;
+import 'wipe_incomplete_gate.dart' show accountWipeIncomplete;
 import '../core/contacts/account_presence.dart';
 import '../core/contacts/recipient_refusal.dart';
 
@@ -260,6 +309,11 @@ enum AppStartupOutcome {
   /// resumes; it never goes to /welcome from here (that would offer to
   /// create an account over an existing one).
   waitingForUnlock,
+
+  /// Account-switch isolation §4.4: a wipe a dead process left could not be
+  /// finished. The app shows only the wipe's error screen; its Try again runs
+  /// startup again (the marker stays).
+  wipeIncomplete,
 }
 
 /// Decides the app lock FIRST (SC-37), then checks secure storage for an
@@ -302,6 +356,37 @@ final appStartupProvider = FutureProvider<AppStartupOutcome>((ref) async {
   //   (4) walk into the full chat history + mnemonic.
   // With this, step (2) restarts the user in a true fresh-install state.
   await ensureFreshInstallSecureStoragePurge(secureStorage);
+
+  // Account-switch isolation §4.4: a wipe that started (account_wipe_pending)
+  // and did not finish — the process died, or the wipe failed — is finished
+  // here, with storage and files only, BEFORE any service (TokenManager, the
+  // call plugin facade, the socket) is read: reading one would close it and
+  // this container could not log in (§11.2 H2). No logout here — that needs
+  // the services. And before the passcode is read: the wipe removes it, so
+  // the old account's passcode never locks the next one (§11.2 M1).
+  // An erase that saved the device-level values to a file and died before
+  // the marker was written back counts too (isUnfinished): the finish writes
+  // those values back first.
+  try {
+    final storageWipe = ref.read(accountStorageWipeProvider);
+    if (await storageWipe.isUnfinished()) {
+      debugPrint('[AppStartup] an account wipe did not finish — finishing it');
+      try {
+        await storageWipe.eraseAndVerify();
+        await AccountStorageWipe.clearPending(secureStorage);
+        // A live wipe's Try again (its error screen) has nothing left to do:
+        // the wipe is finished and checked (code re-review R2-2).
+        accountWipeIncomplete.value = null;
+      } catch (e) {
+        debugPrint('[AppStartup] account wipe still incomplete (${e.runtimeType})');
+        return AppStartupOutcome.wipeIncomplete;
+      }
+    }
+  } catch (e) {
+    debugPrint('[AppStartup] wipe marker unreadable (${e.runtimeType}) — '
+        'waiting for the device unlock');
+    return AppStartupOutcome.waitingForUnlock;
+  }
 
   // SC-37: the lock is decided before anything else reads an identity or
   // talks to the server. A read that fails is not "no passcode": the
@@ -365,8 +450,48 @@ final appStartupProvider = FutureProvider<AppStartupOutcome>((ref) async {
         'waiting for the device unlock');
     return AppStartupOutcome.waitingForUnlock;
   }
+  ref.read(deviceAccountProvider.notifier).setIdentityPresent(hasId);
   if (!hasId) {
     debugPrint('[AppStartup] No identity found — fresh install');
+    // §4.4: a sign-up or organisation enrolment that erased another account
+    // starts here (Set Up Profile / enrolment) — nothing of it was written
+    // before the wipe was checked.
+    final start = takeOnboardingStart();
+    if (start != null) {
+      ref.read(onboardingResumeProvider.notifier).state = start;
+      debugPrint('[AppStartup] Restarted after an account wipe — onboarding starts');
+    }
+    return AppStartupOutcome.ready;
+  }
+
+  // Review round 7: this container was started for another account by an
+  // onboarding (a restore or sign-up of another identity in the container
+  // before): the identity it wrote is this container's account, and nothing
+  // of it logs in here — onboarding continues it (its login, keys and
+  // registration run in this container only). The restore's mark stays until
+  // that login succeeds.
+  final resume = snowId == null ? null : takeOnboardingResume(snowId);
+  if (snowId != null && resume != null) {
+    ref.read(hostedAccountProvider).host(snowId);
+    ref.read(onboardingResumeProvider.notifier).state = resume;
+    // Review round 8 (R8-4): a sign-up's nickname was stored by setProfile in
+    // the container before the restart — the one that set the in-memory name
+    // and is gone. Read here, as Step 3 does on a cold start, so this
+    // container shows it (Settings, the profile header, the call invite's
+    // sender name). NameCertService.onOwnName sets it only when the stored
+    // name differs, so it would stay empty until a cold start. A restore's
+    // stored name is the previous account's: its own comes from its steps
+    // (setProfile, or its name certificate).
+    if (resume.kind == OnboardingResumeKind.signUp) {
+      try {
+        ref.read(currentDisplayNameProvider.notifier).state = await secureStorage.getDisplayName();
+      } catch (e) {
+        // Read a moment ago (the identity): left empty, the name
+        // certificate sets it.
+        debugPrint('[AppStartup] display name unreadable (${e.runtimeType})');
+      }
+    }
+    debugPrint('[AppStartup] Restarted for another account — onboarding continues');
     return AppStartupOutcome.ready;
   }
 
@@ -379,6 +504,7 @@ final appStartupProvider = FutureProvider<AppStartupOutcome>((ref) async {
       debugPrint('[AppStartup] Unfinished restore — its identity is removed');
       await identityManager.deleteIdentity();
       await RestorePending.clear(storage);
+      ref.read(deviceAccountProvider.notifier).setIdentityPresent(false);
       return AppStartupOutcome.ready;
     }
   } catch (e) {
@@ -387,7 +513,28 @@ final appStartupProvider = FutureProvider<AppStartupOutcome>((ref) async {
     return AppStartupOutcome.waitingForUnlock;
   }
 
+  // Account-switch isolation §4.1: the identity hosted here owns this phone's
+  // data — recorded now, after the DR-4 check (a marked restore never becomes
+  // the owner of the data it landed on, §11 L6); a phone that came from a
+  // build before 1030 gets it here. Never logged.
+  if (snowId != null) {
+    try {
+      await DeviceDataOwner.write(secureStorage, snowId);
+    } catch (e) {
+      // The identity just read: the next start records it. Without an owner
+      // the Welcome decision compares with the identity (§4.3).
+      debugPrint('[AppStartup] data owner not recorded (${e.runtimeType})');
+    }
+  }
+
   debugPrint('[AppStartup] Identity found: ${logRef(snowId)}');
+
+  // Review round 7: the identity on the device is this container's account
+  // for its whole life — also when the login below is refused or the session
+  // has ended (Welcome): another identity signs in only in a new container.
+  // An identity whose id cannot be read leaves it unknown (the call path then
+  // acts for nothing — fails closed).
+  if (snowId != null) ref.read(hostedAccountProvider).host(snowId);
 
   // Step 1.5 (Phase 11): hydrate TokenManager from storage. Restores a
   // previously-saved snapshot (v2 envelope or legacy slot migration) so the
@@ -550,6 +697,40 @@ final identityManagerProvider = Provider<IdentityManager>((ref) {
 // --- Current user SnowChat ID ---
 final currentSnowIdProvider = StateProvider<String?>((ref) => null);
 
+/// Device test P4, review round 7 — the invariant: one provider container
+/// hosts exactly one account for its whole life. [id] is fixed when the
+/// container first learns one — the identity on the device at start-up (known
+/// also while logged out, or when the server refused the login), or the first
+/// sign-up / restore of a fresh install — and never changes: another identity
+/// is served only by a new container (onboarding restarts it first,
+/// app_reset.dart restartForAccountChange). Every call-path account check
+/// compares with it. Memory only (the user's own snowId), never logged.
+class HostedAccount {
+  String? _id;
+
+  /// The account this container hosts — null while it knows none.
+  String? get id => _id;
+
+  /// This container hosts [snowId] — only when it hosts none yet; a different
+  /// one is refused (false): it needs a new container.
+  bool host(String snowId) {
+    final current = _id;
+    if (current == null) {
+      _id = snowId;
+      return true;
+    }
+    return current == snowId;
+  }
+}
+
+final hostedAccountProvider = Provider<HostedAccount>((ref) => HostedAccount());
+
+/// Review round 7: what onboarding still has to do for the identity a restart
+/// for another account brought in (a restore's login, a sign-up's
+/// registration) — set by start-up from the restart's hand-over
+/// (takeOnboardingResume), read by the router and the onboarding screens.
+final onboardingResumeProvider = StateProvider<OnboardingResume?>((ref) => null);
+
 /// Current user displayName (nickname). Loaded by appStartupProvider from
 /// secureStorage. Also updated via setDisplayName during onboarding.
 /// Use site: sender identifier on VoIP call_invite payload (for receiver UI).
@@ -692,6 +873,10 @@ final tokenManagerProvider = Provider<TokenManager>((ref) {
 
   ref.onDispose(() {
     sub.cancel();
+    // R9-1: terminal — a refresh still in flight (the old account's, at an
+    // account-change restart) stores, clears and re-arms nothing; the next
+    // container owns the shared token slot. No server request here: a logout
+    // sent as the next account signs in would link the two by its timing.
     mgr.dispose();
   });
   return mgr;
@@ -819,8 +1004,17 @@ QueryExecutor _openDb(SecureStorageService storage) {
 /// account's conversations and messages. The SnowDatabase connection must be
 /// close()d BEFORE calling this; afterwards invalidate [snowDatabaseProvider]
 /// so the next access opens a fresh, empty database under a fresh key.
-Future<void> deleteDriftDatabaseFile(SecureStorageService storage) =>
+Future<int> deleteDriftDatabaseFile(SecureStorageService storage) =>
     deleteEncryptedDatabase(storage);
+
+/// The storage half of the account wipe (account-switch isolation §4.4) —
+/// storage and files only, so start-up can run it before any service is read.
+/// Its identity deletion is the container's IdentityManager (it also forgets
+/// the Signal identity in memory).
+final accountStorageWipeProvider = Provider<AccountStorageWipe>((ref) => AccountStorageWipe(
+      storage: ref.read(secureStorageProvider),
+      deleteIdentity: ref.read(identityManagerProvider).deleteIdentity,
+    ));
 
 final snowDatabaseProvider = Provider<SnowDatabase>((ref) {
   final db = SnowDatabase(_openDb(ref.read(secureStorageProvider)));
@@ -1643,24 +1837,16 @@ final voipPushServiceProvider = Provider<VoipPushService>((ref) {
     apiClient: ref.read(apiClientProvider),
     secureStorage: ref.read(secureStorageProvider),
     // The token through CallKitManager — the app's only listener on the
-    // plugin's events (the plugin keeps one native sink).
+    // plugin's events (design §8.1: one facade per engine).
     voipTokenUpdates: ref.read(callKitManagerProvider).voipTokenUpdates,
+    readVoipToken: ref.read(callKitManagerProvider).voipToken,
+    // §3.5 (account-switch isolation): upload the token again after every
+    // login of this container — the server clears it when a session ends.
+    sessionEvents: ref.read(tokenManagerProvider).events,
   );
   unawaited(svc.start());
   ref.onDispose(svc.dispose);
   return svc;
-});
-
-// --- VoIP Native Bridge (iOS CallKit audio session / system reset, Phase E-2 v3.1) ---
-//
-// Provider (NOT auto-dispose — N-Min-4): hot restart re-reads should reuse
-// the same instance. The class internally guards against double attach
-// (`_started` flag).
-final voipNativeBridgeProvider = Provider<VoipNativeBridge>((ref) {
-  final bridge = VoipNativeBridge();
-  bridge.start();
-  ref.onDispose(bridge.dispose);
-  return bridge;
 });
 
 // --- Push Service ---
@@ -1758,7 +1944,7 @@ final turnCredentialManagerProvider = Provider<TurnCredentialManager>((ref) {
 /// Otherwise socket listeners accumulate and a single incoming signal gets
 /// processed N times (prior diagnosis: RouterListen FIRE 6× / TURN credentials
 /// 6× calls → 429 rate limit).
-final callSignalingProvider = Provider<CallSignaling?>((ref) {
+final Provider<CallSignaling?> callSignalingProvider = Provider<CallSignaling?>((ref) {
   final sealed = ref.watch(sealedSenderServiceProvider);
   // watch (not read) — even if certMgr initializes later than sealed, this
   // ensures callSignaling rebuilds so the listener gets registered.
@@ -1780,6 +1966,11 @@ final callSignalingProvider = Provider<CallSignaling?>((ref) {
     refuseUnconfirmed: (peer) => ref.read(orgProofServiceProvider).refuses(peer),
     // X1: a blocked account's call signals go nowhere.
     isBlocked: ref.read(blockListProvider).isBlocked,
+    // Review round 7: every signal is bound to the account it was started
+    // for — the session's, when it is the container's (else none: the signal
+    // does not go). Read through the container-lifetime readers, never this
+    // provider's ref (a signal outlives this build).
+    actingAccount: actingCallAccount(ref.read(callSessionNowProvider)),
   );
   ref.onDispose(signaling.dispose);
   return signaling;
@@ -1816,30 +2007,11 @@ final callServiceProvider = Provider<CallService?>((ref) {
     signalingConnected: () => ref.read(socketManagerProvider).isConnected,
     signalingConnectionChanges: ref.read(socketManagerProvider).onConnectionChange,
     playReconnectCue: playCallReconnectCue,
-    // Android: the call's foreground service (phoneCall + microphone) — the
-    // microphone stays live when the user leaves the app during a call.
-    startCallForeground: startCallForeground,
-    stopCallForeground: stopCallForeground,
   );
   // SC-43 §2.5-1: the bound peer of the call in progress counts as known for
   // the call path's automatic decrypt-failure recovery.
   signaling.knownCallPeer = service.isCallPeer;
   ref.onDispose(() => signaling.knownCallPeer = null);
-  // v2.5 (2026-05-03): wire CallService → VoipNativeBridge audio session
-  // events. The previous design had CallService register its own
-  // setMethodCallHandler on `snowchat/voip_native`, colliding with the
-  // bridge's handler — whichever provider initialized last won, silently
-  // dropping the other side's MethodCalls. The bridge now owns the channel
-  // exclusively and exposes audio session events as broadcast streams.
-  // No-op on Android.
-  if (Platform.isIOS) {
-    final bridge = ref.read(voipNativeBridgeProvider);
-    service.wireNativeBridge(
-      audioSessionActivated: bridge.audioSessionActivated,
-      audioSessionDeactivated: bridge.audioSessionDeactivated,
-      systemReset: bridge.systemReset,
-    );
-  }
   ref.onDispose(service.dispose);
   return service;
 });
@@ -1850,6 +2022,41 @@ final callKitManagerProvider = Provider<CallKitManager>((ref) {
   final mgr = CallKitManager();
   ref.onDispose(mgr.dispose);
   return mgr;
+});
+
+/// Device test P4, review round 5: the call session of the current provider
+/// build — signaling, CallService, pending-invite fetch — read at each step of
+/// a window take and a pending end. This provider watches nothing, so its ref
+/// never goes stale and it lives as long as the container (the engine): a
+/// CallNotifier, its CallService and its signaling are disposed together when
+/// the sign-in state flips, and a pending end that outlived them reads the
+/// session current then through these readers — never a disposed one, never
+/// through the disposed notifier's own ref.
+///
+/// Review round 6 (R6-1): also the account the session is signed in as — the
+/// snowId in the access token the requests and the socket are authenticated
+/// with (the session's own identity, not currentSnowIdProvider, which a
+/// restore sets only when its onboarding completes). Decoded once per token.
+final Provider<CallSessionNow> callSessionNowProvider = Provider<CallSessionNow>((ref) {
+  String? lastAccess;
+  String? lastAccount;
+  // Review round 7: the container's account — the object, read without a ref.
+  final hosted = ref.read(hostedAccountProvider);
+  return CallSessionNow(
+    hosted: () => hosted.id,
+    signaling: () => ref.read(callSignalingProvider),
+    callService: () => ref.read(callServiceProvider),
+    fetchPending: (windowId) => fetchPendingCallEnvelopes(ref.read(apiClientProvider), windowId),
+    account: () {
+      final access = ref.read(tokenManagerProvider).snapshot?.access;
+      if (access == null) return null;
+      if (access != lastAccess) {
+        lastAccess = access;
+        lastAccount = TokenSnapshot.accountOf(access);
+      }
+      return lastAccount;
+    },
+  );
 });
 
 /// CallNotifier — call state subscribed by the UI (§2).
@@ -1864,6 +2071,7 @@ final callProvider = StateNotifierProvider<CallNotifier, CallState>((ref) {
     // CallNotifier resumes the pending nonce in its constructor.
     return _IdleCallNotifier(ref);
   }
+  final session = ref.read(callSessionNowProvider);
   return CallNotifier(
     callService: service,
     callKitManager: ref.read(callKitManagerProvider),
@@ -1879,10 +2087,22 @@ final callProvider = StateNotifierProvider<CallNotifier, CallState>((ref) {
       return proofs.policy == OrgUnprovenPolicy.warn &&
           await proofs.statusOf(snowId) != OrgPeerStatus.confirmed;
     },
+    // I-1 / review round 5: the pending invites are fetched and read, and the
+    // pending ends answered, with the session current at each step.
+    takePendingEnvelopes: session.fetchPending,
+    pendingSignaling: session.signaling,
+    pendingCallService: session.callService,
+    // Review round 6 (R6-1): the account of the current session, read with it;
+    // review round 7: the container's account it must be (fails closed).
+    sessionAccount: session.account,
+    hostedAccount: session.hosted,
     // I-1: a ringing system call window's invite is read before the answer
     // only with the socket up (the call's later signals come over it).
     socketConnection: ref.read(socketManagerProvider).onConnectionChange,
     socketConnected: () => ref.read(socketManagerProvider).isConnected,
+    // N-4 (P4 review round 2): the V3 in-app incoming screen rings — it has
+    // no system call (core/audio/in_app_ringer.dart).
+    inAppRinger: AppInAppRinger(),
   );
 });
 
@@ -1895,8 +2115,12 @@ final callProvider = StateNotifierProvider<CallNotifier, CallState>((ref) {
 class _IdleCallNotifier extends CallNotifier {
   _IdleCallNotifier(Ref ref)
       : super(
-          callService: _UnavailableCallService(),
+          callService: UnavailableCallService(),
           callKitManager: ref.read(callKitManagerProvider),
+          // Review round 6 (R6-1) / 7: an accept stashed here carries the
+          // container's account — resumed only by a container of that account.
+          sessionAccount: ref.read(callSessionNowProvider).account,
+          hostedAccount: ref.read(callSessionNowProvider).hosted,
         );
 
   /// No call service: no account is signed in, or this build pins no server
@@ -1916,24 +2140,3 @@ class _IdleCallNotifier extends CallNotifier {
   }
 }
 
-/// Placeholder CallService — operations throw, but event streams are no-op.
-///
-/// CallNotifier's constructor immediately listen()s on `events`/`sasEvents`,
-/// so both getters must return a valid (silent) Stream. The other methods
-/// (startCall/acceptCall/...) must NOT be called while SealedSender is
-/// uninitialized — noSuchMethod surfaces a clear error if they are.
-class _UnavailableCallService implements CallService {
-  @override
-  Stream<CallServiceEvent> get events => const Stream<CallServiceEvent>.empty();
-
-  @override
-  Stream<CallSasEvent> get sasEvents => const Stream<CallSasEvent>.empty();
-
-  @override
-  Stream<UnboundCallEnd> get unboundEnds => const Stream<UnboundCallEnd>.empty();
-
-  @override
-  dynamic noSuchMethod(Invocation invocation) {
-    throw StateError('VoIP not initialized — SealedSender service unavailable');
-  }
-}

@@ -5,14 +5,19 @@
 ///              one per window, shared by the prefetch, the accept and the decline; a failed fetch is
 ///              asked again, a gone invite is not; SC-37 "Require PIN for calls" holds for every accept of
 ///              a system call window, a call read over the socket included; a call bound by a take never
-///              gets the V3 in-app screen. DR-1: an accept waiting for the passcode is bound to its window —
+///              gets the V3 in-app screen only when CallKit refused its record. DR-1: an accept waiting for the passcode is bound to its window —
 ///              it expires, it goes with a window that is gone, and the lock opening answers nothing then.
-///              DR-8: an ENDED ringing window (the background isolate's cancel push) is not a decline; one the user
-///              answered and then ended is the user's end.
+///              DR-8: an ENDED ringing window (the background isolate's cancel push) is not a decline — the call
+///              ends under the ring-timeout rule (P4 review round 2, N-2); one the user answered and then ended is the
+///              user's end.
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-12-13
-/// @lastUpdated 2026-12-15 (the signaling fake takes the wait arguments of a send (cancel, waitUntil, connectWait)). Earlier 2026-12-14
+/// @lastUpdated 2026-12-19 (review round 5: the signaling fake's injectEnvelope hands the read event to onRead. P4 review round 2: an ENDED ringing window ends the call under the ring-timeout rule, N-2.
+///              P4 review: a window's id is its call id on both platforms — the windows are raised under
+///              the call ids; an end event carries the record's answered flag (DR-8); a record CallKit refused gets the
+///              in-app screen whichever path reported first, M-2; the expired accept ends its call, L-2). Earlier 2026-12-19 (flutter_native_callkit: the CallKit fake is a FakeCallKitManager — the facade's members
+///              have recorded defaults; the V3 case reads the report's refusal, no grace timer). Earlier 2026-12-18 (the CallKit fake has no mute events: CallKitManager.muteEvents, systemMuted). Earlier 2026-12-15 (the signaling fake takes the wait arguments of a send (cancel, waitUntil, connectWait)). Earlier 2026-12-14
 ///
 /// @functions
 ///  - _Signaling: reads an "envelope" (the test's own name for an event) onto the signaling stream
@@ -35,12 +40,15 @@ import 'package:snowchat/core/call/callkit_manager.dart';
 import 'package:snowchat/core/call/turn_credential_manager.dart';
 import 'package:snowchat/features/call/providers/call_provider.dart';
 
+import 'fake_call_kit.dart';
+
 const _alice = 'snow0123456789abcdef0123456789abcdef';
 const _bob = 'snowfedcba9876543210fedcba9876543210';
 const _callA = '6f1c2b8e-1d2a-4c3b-9e8f-0a1b2c3d4e5f';
 const _callB = '7a2d3c9f-2e3b-4d4c-8f90-1b2c3d4e5f60';
-const _nonceA = '0c9d8e7f-6a5b-4c3d-8e2f-1a0b9c8d7e6f';
-const _nonceB = '1d0e9f80-7b6c-4d4e-9f30-2b1cad9e8f70';
+// The window ids: a record's id is its call id on both platforms (design §8).
+const _nonceA = _callA;
+const _nonceB = _callB;
 
 CallSignalingEvent _invite(String from, String callId) => CallSignalingEvent(
       type: 'call_invite',
@@ -62,9 +70,14 @@ class _Signaling extends Fake implements CallSignaling {
   void push(CallSignalingEvent e) => _events.add(e);
 
   @override
-  Future<void> injectEnvelope(String envelopeBase64, {DateTime? queuedAt}) async {
+  Future<void> injectEnvelope(
+    String envelopeBase64, {
+    DateTime? queuedAt,
+    void Function(CallSignalingEvent event)? onRead,
+  }) async {
     final event = envelopes[envelopeBase64];
     if (event == null) throw StateError('unreadable');
+    onRead?.call(event);
     _events.add(event);
   }
 
@@ -103,59 +116,24 @@ class _Service extends CallService {
   Future<void> acceptCall({required bool localAlwaysRelay}) async => accepts++;
 }
 
-class _CallKit extends Fake implements CallKitManager {
-  final _events = StreamController<CallKitEvent>.broadcast();
-  final _shown = StreamController<String>.broadcast();
-  final windows = <SystemCallWindow>[];
-  final ended = <String>[];
-  final named = <(String, String)>[];
-
-  /// The plugin raised [windowId] for [callId] (iOS: a PushKit nonce window).
-  void show(String windowId, String callId, {bool announce = true}) {
-    windows.add(SystemCallWindow(windowId: windowId, callId: callId, accepted: false));
-    if (announce) _shown.add(windowId);
+class _CallKit extends FakeCallKitManager {
+  /// The plugin raised [windowId] for [callId] (the same id, design §8).
+  @override
+  void show(String windowId, String callId, {bool accepted = false, bool announce = true}) {
+    windows.add(SystemCallWindow(windowId: windowId, callId: callId, accepted: accepted, ringing: !accepted));
+    if (announce) shownController.add(windowId);
   }
 
-  void emit(CallKitAction action, String id) {
+  @override
+  void emit(CallKitAction action, String id, {bool answered = false, CallKitEndCause? cause}) {
     if (action == CallKitAction.accept) {
       final i = windows.indexWhere((w) => w.windowId == id);
       if (i >= 0) {
         windows[i] = SystemCallWindow(windowId: id, callId: windows[i].callId, accepted: true);
       }
     }
-    _events.add(CallKitEvent(action: action, callId: id));
+    super.emit(action, id, answered: answered, cause: cause);
   }
-
-  @override
-  Future<List<SystemCallWindow>> systemCallWindows() async => List.of(windows);
-  @override
-  Stream<CallKitEvent> get events => _events.stream;
-  @override
-  Stream<void> get audioSessionActivated => const Stream.empty();
-  @override
-  Stream<String> get incomingShown => _shown.stream;
-  @override
-  DateTime? get lastShownIncomingAt => null;
-  @override
-  String? get lastShownIncomingId => null;
-  @override
-  Future<void> replayPendingFromBackground() async {}
-  @override
-  void clearLastShownIncomingId() {}
-  @override
-  Future<void> endCall(String callId) async {
-    ended.add(callId);
-    windows.removeWhere((w) => w.windowId == callId);
-  }
-
-  @override
-  Future<void> showIncoming({required String callId}) async {}
-  @override
-  Future<void> updateCallerName({
-    required String callId,
-    required String callerName,
-  }) async =>
-      named.add((callId, callerName));
 }
 
 class _Pending {
@@ -482,7 +460,11 @@ void main() {
   });
 
   group('DR-8: an ENDED window', () {
-    test('a ringing window ended by something else sends nothing and declines nothing', () {
+    // P4 review round 2 (N-2): not a decline — but the call cannot ring with
+    // its record gone, so it ends here under the ring-timeout rule (never left
+    // "incoming" with nothing showing it); the caller's own end that comes
+    // later adds nothing.
+    test('a ringing window ended by something else is no decline: the call ends under the ring-timeout rule', () {
       fakeAsync((async) {
         final r = rig();
         r.callKit.show(_nonceA, _callA);
@@ -491,8 +473,18 @@ void main() {
         r.callKit.windows.clear();
         r.callKit.emit(CallKitAction.ended, _nonceA);
         async.flushMicrotasks();
-        expect(r.signaling.sent, isEmpty, reason: 'no call_end (declined) to a caller who cancelled');
-        expect(r.notifier.state.status, CallStatus.incoming, reason: 'the caller\'s own end comes over the socket');
+        expect(r.signaling.sent.map((e) => (e.$1, e.$2, e.$3['reason'])), [(_alice, 'call_end', 'timeout')],
+            reason: 'no call_end (declined) to a caller who cancelled');
+        expect(r.service.status, isNot(CallServiceStatus.incoming));
+        r.signaling.push(CallSignalingEvent(
+          type: 'call_end',
+          senderSnowchatId: _alice,
+          data: const {'callId': _callA, 'reason': 'ended'},
+          timestamp: '',
+        ));
+        async.flushMicrotasks();
+        expect(r.signaling.sent, hasLength(1));
+        async.elapse(const Duration(seconds: 4));
       });
     });
 
@@ -505,7 +497,8 @@ void main() {
         r.callKit.emit(CallKitAction.accept, _nonceA);
         async.flushMicrotasks();
         r.callKit.windows.clear();
-        r.callKit.emit(CallKitAction.ended, _nonceA);
+        // The plugin's word: the record had been answered (CallEnded.answered).
+        r.callKit.emit(CallKitAction.ended, _nonceA, answered: true);
         async.flushMicrotasks();
         expect(gate.waiting, 0);
         expect(r.signaling.sent.map((e) => (e.$1, e.$2, e.$3['reason'])), [(_alice, 'call_end', 'declined')]);
@@ -624,15 +617,28 @@ void main() {
     });
   });
 
-  test('V3: a call read from a system window never gets the in-app screen', () {
+  test('V3: a call read from a window the system shows never gets the in-app screen', () {
     fakeAsync((async) {
       final r = rig();
       r.callKit.show(_nonceA, _callA);
       async.flushMicrotasks();
       binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
-      async.elapse(CallNotifier.inAppIncomingGrace + const Duration(seconds: 1));
+      async.elapse(const Duration(seconds: 4));
       expect(r.notifier.state.status, CallStatus.incoming);
       expect(r.notifier.state.inAppIncoming, isFalse);
+    });
+  });
+
+  test('V3 / M-2: a call read from a record CallKit refused (the push reported first) gets the in-app screen', () {
+    fakeAsync((async) {
+      final r = rig();
+      // The record is live with no system UI: the report of it succeeds, the
+      // facade reads systemUi false.
+      r.callKit.incomingResult = SystemIncomingResult.noSystemUi;
+      r.callKit.show(_nonceA, _callA);
+      async.flushMicrotasks();
+      expect(r.notifier.state.status, CallStatus.incoming);
+      expect(r.notifier.state.inAppIncoming, isTrue);
     });
   });
 }

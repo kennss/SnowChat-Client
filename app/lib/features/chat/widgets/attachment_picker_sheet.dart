@@ -3,7 +3,10 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-04-02
-/// @lastUpdated 2026-11-27 (wallet removed: no Send Asset option). Earlier 2026-05-11 (Tier 2A expanded: in disappearing mode the "File"
+/// @lastUpdated 2026-12-20 (a picked file is adopted the moment the picker returns it — iOS moves it out of tmp/, where
+///              file_picker left it under its original name, into snowchat_picked/, the folder the account wipe's
+///              temporary-files purge knows: ShareTempFiles.adoptPickerOutput, code re-review R2-3). Earlier 2026-11-27
+///              (wallet removed: no Send Asset option). Earlier 2026-05-11 (Tier 2A expanded: in disappearing mode the "File"
 ///              option stays visible but the picker is constrained to PDF /
 ///              TXT / MD via FilePicker.platform.pickFiles(type:
 ///              FileType.custom, allowedExtensions:[...]). These three types
@@ -22,6 +25,7 @@
 import 'package:flutter/material.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:image_picker/image_picker.dart';
+import '../../../core/storage/local_file_protection.dart';
 import '../../../shared/constants/colors.dart';
 
 /// Bottom sheet for selecting attachments (WhatsApp-style).
@@ -202,9 +206,12 @@ class AttachmentPickerSheet extends StatelessWidget {
     );
     if (result != null && result.files.isNotEmpty) {
       final file = result.files.first;
-      if (file.path != null) {
+      final picked = file.path;
+      if (picked != null) {
+        // iOS: out of tmp/ (original name) into a folder the purge knows.
+        final path = await ShareTempFiles.adoptPickerOutput(picked);
         onFileSelected(
-          file.path!,
+          path,
           file.name,
           _guessMimeType(file.name),
         );

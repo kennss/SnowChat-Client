@@ -12,7 +12,11 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-11-22
-/// @lastUpdated 2026-12-01 (SC-37: the single lock — locked from creation until startup decides
+/// @lastUpdated 2026-12-20 (AS-7, account-switch isolation §4.7: the lock also applies when this phone holds an
+///              account's data or an identity, whatever the onboarding state — accountPresent: a start whose login
+///              was refused (404 / 403) left the identity and its recovery phrase, and the data of an account whose
+///              session ended stays; a fresh sign-up in progress (no data, no identity) still does not lock).
+///              Earlier 2026-12-01 (SC-37: the single lock — locked from creation until startup decides
 ///              (fail closed), the passcode's presence cached so the resume decision is
 ///              synchronous, "immediately" locks on hidden/paused, wouldLockIfResumedNow() for the
 ///              call path, keyguardOverlay with a lock on its false→true edge, AppLockView for
@@ -33,7 +37,8 @@
 /// Notes:
 ///  - The lock applies (resume, keyguard edge) only when a passcode is set
 ///    and the account is set up ([accountReady]: onboarded and no passcode
-///    setup pending). The cold-start decision needs the passcode only: a
+///    setup pending) or the phone holds an account ([accountPresent]: an
+///    identity or account data — DeviceAccount; unknown counts as present). The cold-start decision needs the passcode only: a
 ///    device whose server login was refused (404 / 403) stays locked too.
 ///  - keyguardOverlay is Android only: true while the native side lets the
 ///    call show over the keyguard AND the keyguard is locked
@@ -43,6 +48,7 @@ library;
 import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../app/device_account.dart' show deviceAccountProvider;
 import '../../app/providers.dart'
     show isOnboardedProvider, requiresPinSetupProvider;
 
@@ -82,18 +88,25 @@ class AppLockController extends StateNotifier<AppLockState> {
   AppLockController({
     DateTime Function()? now,
     bool Function()? accountReady,
+    bool Function()? accountPresent,
   })  : _now = now ?? DateTime.now,
         _accountReady = accountReady ?? (() => true),
+        _accountPresent = accountPresent ?? (() => false),
         super(const AppLockState(locked: true, keyguardOverlay: false));
 
   final DateTime Function() _now;
   final bool Function() _accountReady;
+
+  /// AS-7: this phone holds an identity or an account's data — read
+  /// synchronously from memory (DeviceAccount), refreshed at start-up, at
+  /// the onboarding's identity writes and by the wipe.
+  final bool Function() _accountPresent;
   DateTime? _leftAt;
 
   /// Whether a passcode is set. Null until startup read it.
   bool? _hasPasscode;
 
-  bool get _lockApplies => _hasPasscode == true && _accountReady();
+  bool get _lockApplies => _hasPasscode == true && (_accountReady() || _accountPresent());
 
   /// Startup read the passcode store: lock when a passcode is set, open
   /// when none is. Runs before identity and server login (SC-37).
@@ -186,6 +199,7 @@ final appLockProvider = StateNotifierProvider<AppLockController, AppLockState>(
     final controller = AppLockController(
       accountReady: () =>
           ref.read(isOnboardedProvider) && !ref.read(requiresPinSetupProvider),
+      accountPresent: () => ref.read(deviceAccountProvider).present,
     );
     AppLockView.bind(controller);
     ref.onDispose(() => AppLockView.unbind(controller));

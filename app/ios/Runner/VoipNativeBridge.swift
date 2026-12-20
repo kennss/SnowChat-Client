@@ -1,45 +1,33 @@
 //
 // @file        VoipNativeBridge.swift
-// @description MethodChannel `snowchat/voip_native` — the bridge between Dart
-//              and the native VoIP pieces (iOS).
-//
-//              Native → Dart (invokeMethod):
-//                "audioSessionActivated"   : { sampleRate } — CallKit didActivate (backup path)
-//                "audioSessionDeactivated" : {}             — telemetry only
-//                "systemReset"             : {}             — CallKit providerDidReset
+// @description MethodChannel `snowchat/voip_native` — the reconnect cue (iOS).
 //
 //              Dart → Native (incoming MethodCall):
-//                "pushCallIds"                  : {} → { nonce: callId } — the call id each
-//                                                 PushKit window's push carried (SC-36),
-//                                                 "" when it carried none
-//                "replayLastActivationIfRecent" : {} — plugin replay of didActivate
-//                "replayLastAcceptIfRecent"     : {} — plugin replay of the CXAnswerCallAction
-//                "playReconnectCue"             : {} — the short double beep while a call reconnects
-//                                                 (ReconnectCue — the session is left alone)
+//                "playReconnectCue" : {} — the short double beep while a call reconnects
+//                                     (ReconnectCue — the session is left alone)
+//
+//              Nothing goes native → Dart on this channel any more: CallKit's audio activation, the provider
+//              reset and the answer reach Dart as flutter_native_callkit events (AudioActivated,
+//              ProviderReset / CallEnded(reset), CallAnswered), queued by the plugin for an engine that attaches
+//              late — the replay methods and the PushKit nonce → call id map are gone with the fork.
 //
 // @author      Kennt Kim
 // @company     Calida Lab
 // @created     2026-04-30
-// @lastUpdated 2026-12-17 (playReconnectCue — ReconnectCue plays a short double beep made in memory with
+// @lastUpdated 2026-12-19 (flutter_native_callkit replaces flutter_callkit_incoming — design
+//              Documentation/TO-DO/2026-12-18-native-callkit-design.md §8, §8.1: the channel keeps only
+//              playReconnectCue; audioSessionActivated / audioSessionDeactivated / systemReset, pushCallIds,
+//              replayLastActivationIfRecent and replayLastAcceptIfRecent are deleted on both sides).
+//              Earlier 2026-12-17 (playReconnectCue — ReconnectCue plays a short double beep made in memory with
 //              AVAudioPlayer while a call reconnects; the audio session's category and activation are CallKit's
 //              and stay untouched. Design Documentation/TO-DO/2026-12-17-call-reconnect-design.md §6.5).
 //              Earlier 2026-12-01 (SC-48: the native accept fetch is gone — no setBaseUrl / drainPending /
-//              ack, no CallAcceptCoordinator messenger; SC-36: pushCallIds returns
-//              VoipPushBridge's in-memory nonce → call id map). Earlier 2026-05-02 (Phase 8.2 v2.2 —
-//              replay invocation forwarding: Dart MethodChannel → handle() →
-//              SwiftFlutterCallkitIncomingPlugin.replayLastActivationIfRecent /
-//              .replayLastAcceptIfRecent. Path A (EventChannel direct subscribe in CallService) was
-//              removed because EventChannel.receiveBroadcastStream() is single-subscriber at the
-//              native onListen layer — having two subscribers causes the second to overwrite the
-//              first sink, killing CallKitManager's event reception. Plugin events now reach Dart
-//              only through the plugin's own EventChannel listener (CallKitManager).)
+//              ack, no CallAcceptCoordinator messenger). Earlier 2026-05-02 (Phase 8.2 v2.2 — replay
+//              invocation forwarding).
 //
 // @functions
 //  - register(messenger): attach inbound handler
-//  - handle(call, result): dispatch pushCallIds | replayLastActivationIfRecent | replayLastAcceptIfRecent
-//  - notifyAudioSessionActivated(sampleRate): native → Dart audio activate event
-//  - notifyAudioSessionDeactivated(): native → Dart audio deactivate event
-//  - notifySystemReset(): native → Dart CallKit providerDidReset cleanup signal
+//  - handle(call, result): dispatch playReconnectCue
 //  - ReconnectCue.play(): the reconnect cue, once
 //  - ReconnectCue.makeWav(): the cue as 16-bit mono PCM WAV (two 120 ms beeps, 880 Hz)
 //
@@ -47,11 +35,11 @@
 import AVFoundation
 import Foundation
 import Flutter
-import flutter_callkit_incoming
 import os.log
 
 @objc final class VoipNativeBridge: NSObject {
 
+    /// The channel of the engine registered last (kept for the process).
     private static var channel: FlutterMethodChannel?
 
     @objc public static func register(with messenger: FlutterBinaryMessenger) {
@@ -65,63 +53,12 @@ import os.log
         channel = ch
     }
 
-    // MARK: – Phase 8.2 v2.1 — Audio session CallKit delegation (path B)
-    //
-    // Path A (primary): SwiftFlutterCallkitIncomingPlugin.sendEvent → Dart EventChannel
-    //   `flutter_callkit_incoming_events`
-    // Path B (backup):  AppDelegate.didActivateAudioSession → these methods →
-    //   Dart MethodChannel `snowchat/voip_native`
-    // Dart's CallService completes its _audioSessionActivatedCompleter on whichever
-    // path fires first (idempotent guard via `if (!isCompleted)`).
-    //
-    // FlutterMethodChannel.invokeMethod must be called on the main thread per Apple
-    // docs. CallKit fires didActivate on its internal queue → DispatchQueue.main.async.
-
-    @objc public static func notifyAudioSessionActivated(sampleRate: Double) {
-        DispatchQueue.main.async {
-            channel?.invokeMethod(
-                "audioSessionActivated",
-                arguments: ["sampleRate": sampleRate]
-            )
-        }
-    }
-
-    @objc public static func notifyAudioSessionDeactivated() {
-        DispatchQueue.main.async {
-            channel?.invokeMethod("audioSessionDeactivated", arguments: nil)
-        }
-    }
-
-    @objc public static func notifySystemReset() {
-        DispatchQueue.main.async {
-            channel?.invokeMethod("systemReset", arguments: nil)
-        }
-    }
-
     private static func handle(call: FlutterMethodCall, result: @escaping FlutterResult) {
         switch call.method {
-        case "pushCallIds":
-            // SC-36: which call each PushKit window belongs to. Platform
-            // channel handlers run on the main thread, like every writer of
-            // the map.
-            result(VoipPushBridge.pushCallIds())
-        case "replayLastActivationIfRecent":
-            // Phase 8.2 v2.2 — forward to plugin. CallService used to invoke the
-            // plugin's MethodChannel directly via path A's EventChannel subscribe;
-            // now path A is gone and Dart routes everything through this bridge.
-            SwiftFlutterCallkitIncomingPlugin.sharedInstance?.replayLastActivationIfRecent()
-            result(nil)
         case "playReconnectCue":
             // Call reconnect (2026-12-17): CallService asks while a call
             // has lost its path. Main thread (platform channel handler).
             ReconnectCue.play()
-            result(nil)
-        case "replayLastAcceptIfRecent":
-            // Phase 8.2 v2.2 — forward to plugin. Plugin replays the cached
-            // ACTION_CALL_ACCEPT via sendEvent → EventChannel → CallKitManager
-            // → CallNotifier._onCallKitEvent (the same path the original sendEvent
-            // would have taken if the sink hadn't been nil).
-            SwiftFlutterCallkitIncomingPlugin.sharedInstance?.replayLastAcceptIfRecent()
             result(nil)
         default:
             result(FlutterMethodNotImplemented)

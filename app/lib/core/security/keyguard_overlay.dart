@@ -1,9 +1,9 @@
 /// @file        keyguard_overlay.dart
 /// @description Dart side of the Android "call over the keyguard" state
 ///              (SC-37, decisions D7 / D15). MainActivity holds two values —
-///              "a call may show over the keyguard" (set from a proven user
-///              accept or from Dart when a call starts, cleared when the call
-///              ends) and KeyguardManager.isKeyguardLocked — and sends
+///              "a call may show over the keyguard" (the call plugin's grant —
+///              flutter_native_callkit, design 2026-12-18 §7.3: it follows the
+///              call natively) and KeyguardManager.isKeyguardLocked — and sends
 ///              keyguardOverlay = both true on the snowchat/keyguard channel.
 ///              Dart asks the current value once at startup (a value sent
 ///              before the isolate ran is dropped by the engine) and receives
@@ -12,19 +12,20 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-12-01
-/// @lastUpdated 2026-12-01
+/// @lastUpdated 2026-12-19 (setCallOverKeyguard is gone — the call plugin grants the call window over the
+///              keyguard itself; moveTaskToBack added for the cold decline, design
+///              Documentation/TO-DO/2026-12-18-native-callkit-design.md §7.4)
 ///
 /// @functions
 ///  - KeyguardOverlayChannel.attach(onChange): receive keyguardOverlay changes, then ask the current value
 ///  - KeyguardOverlayChannel.detach(onChange): stop receiving (only the handler that is attached)
-///  - KeyguardOverlayChannel.setCallOverKeyguard(allowed): a call started (true) / ended or an accept
-///    came to nothing (false) — D15
-///  - KeyguardOverlayChannel.isKeyguardLocked(): the plain keyguard state (post-call finish)
+///  - KeyguardOverlayChannel.isKeyguardLocked(): the plain keyguard state (post-call finish, cold decline)
+///  - KeyguardOverlayChannel.moveTaskToBack(): send the app behind what the user was doing (cold decline, §7.4)
 ///
 /// Notes:
 ///  - Native → Dart: method "keyguardOverlay" with a bool argument.
-///  - Dart → native: "getKeyguardOverlay" (query), "setCallOverKeyguard"
-///    ({allowed: bool}), "isLocked" (query).
+///  - Dart → native: "getKeyguardOverlay" (query), "isLocked" (query),
+///    "moveTaskToBack" (no arguments → bool: moved).
 ///  - A failed query reads as "not over the keyguard": the app lock already
 ///    covers a cold start, and a later change arrives as an event.
 library;
@@ -75,22 +76,6 @@ abstract final class KeyguardOverlayChannel {
     return null;
   }
 
-  /// D15: a call is under way ([allowed] true — outgoing, connecting,
-  /// active) or over / never started (false). Native code keeps the call
-  /// window over the keyguard only while this, or a proven user accept,
-  /// says so.
-  static Future<void> setCallOverKeyguard(bool allowed) async {
-    if (!Platform.isAndroid) return;
-    try {
-      await _channel.invokeMethod<void>(
-          'setCallOverKeyguard', {'allowed': allowed});
-    } on PlatformException catch (e) {
-      debugPrint('[Keyguard] setCallOverKeyguard failed: ${e.code}');
-    } on MissingPluginException {
-      // No Activity (a background isolate): nothing to show over anyway.
-    }
-  }
-
   /// Whether the device keyguard is locked now (Android; false elsewhere or
   /// when it cannot be read).
   static Future<bool> isKeyguardLocked() async {
@@ -98,6 +83,23 @@ abstract final class KeyguardOverlayChannel {
     try {
       return await _channel.invokeMethod<bool>('isLocked') ?? false;
     } on PlatformException {
+      return false;
+    } on MissingPluginException {
+      return false;
+    }
+  }
+
+  /// Design 2026-12-18 §7.4 (Android): a decline made on the plugin's
+  /// incoming screen while no engine ran started the app to send its
+  /// call_end; once sent, the app goes back behind what the user was doing.
+  /// True when MainActivity moved its task back (false elsewhere, or when it
+  /// could not).
+  static Future<bool> moveTaskToBack() async {
+    if (!Platform.isAndroid) return false;
+    try {
+      return await _channel.invokeMethod<bool>('moveTaskToBack') ?? false;
+    } on PlatformException catch (e) {
+      debugPrint('[Keyguard] moveTaskToBack failed: ${e.code}');
       return false;
     } on MissingPluginException {
       return false;

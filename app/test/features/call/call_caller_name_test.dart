@@ -8,7 +8,8 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-11-23
-/// @lastUpdated 2026-12-15 (the signaling fake takes the wait arguments of a send (cancel, waitUntil, connectWait)). Earlier 2026-12-09 (the "⚠ Unconfirmed" mark — §6.4). Earlier 2026-12-06 (owner decision A: on iOS the safety number joins the system call UI line once known —
+/// @lastUpdated 2026-12-19 (flutter_native_callkit: iOS reports the call id from the socket path too — a PushKit report of it merges, so the call id is the window that is named; P4 review F-1: no nonce window is aliased any more — a window of
+///              another id is never named for the call; the fake is FakeCallKitManager). Earlier 2026-12-18 (the CallKit fake has no mute events: CallKitManager.muteEvents, systemMuted). Earlier 2026-12-15 (the signaling fake takes the wait arguments of a send (cancel, waitUntil, connectWait)). Earlier 2026-12-09 (the "⚠ Unconfirmed" mark — §6.4). Earlier 2026-12-06 (owner decision A: on iOS the safety number joins the system call UI line once known —
 ///              "4781 · Alice", "SnowChat Call · 4781" with the name off, nothing new for the same number,
 ///              Android unchanged). Earlier 2026-12-01 (SC-36: a PushKit window is named only once the plugin's window list
 ///              says it is this call's — the fake lists its windows with their call ids).
@@ -31,6 +32,8 @@ import 'package:snowchat/core/call/callkit_manager.dart';
 import 'package:snowchat/core/call/turn_credential_manager.dart';
 import 'package:snowchat/features/call/providers/call_provider.dart';
 
+import 'fake_call_kit.dart';
+
 class _Signaling extends Fake implements CallSignaling {
   final _events = StreamController<CallSignalingEvent>.broadcast();
 
@@ -51,68 +54,16 @@ class _Signaling extends Fake implements CallSignaling {
 
 class _Turn extends Fake implements TurnCredentialManager {}
 
-class _CallKit extends Fake implements CallKitManager {
-  final _events = StreamController<CallKitEvent>.broadcast();
-  final _shown = StreamController<String>.broadcast();
-
-  /// Ids passed to showIncoming (always anonymous — the API takes no name).
-  final raised = <String>[];
-
-  /// (window id, name) of every updateCallerName.
-  final named = <(String, String)>[];
-
-  String? shownId;
-  DateTime? shownAt;
-
-  /// The windows the plugin holds (CallKitManager.systemCallWindows).
-  final windows = <SystemCallWindow>[];
-
-  /// The plugin raised a CallKit window with [id] (PushKit report) for the
-  /// call [callId].
-  void show(String id, {String callId = _callId}) {
-    shownId = id;
-    shownAt = DateTime.now();
-    windows.add(SystemCallWindow(windowId: id, callId: callId, accepted: false));
-    _shown.add(id);
-  }
-
-  @override
-  Future<List<SystemCallWindow>> systemCallWindows() async => List.of(windows);
-
-  @override
-  Stream<CallKitEvent> get events => _events.stream;
-  @override
-  Stream<void> get audioSessionActivated => const Stream.empty();
-  @override
-  Stream<String> get incomingShown => _shown.stream;
-  @override
-  DateTime? get lastShownIncomingAt => shownAt;
-  @override
-  String? get lastShownIncomingId => shownId;
-  @override
-  Future<void> replayPendingFromBackground() async {}
-  @override
-  void clearLastShownIncomingId() {
-    shownId = null;
-    shownAt = null;
-  }
-
-  @override
-  Future<void> endCall(String callId) async {}
-  @override
-  Future<void> showIncoming({required String callId}) async =>
-      raised.add(callId);
-  @override
-  Future<void> updateCallerName({
-    required String callId,
-    required String callerName,
-  }) async =>
-      named.add((callId, callerName));
+class _CallKit extends FakeCallKitManager {
+  /// The plugin raised a CallKit window with [id] (an older PushKit report)
+  /// for the call [callId].
+  void raise(String id, {String callId = _callId}) => show(id, callId);
 }
 
 const _caller = 'snow0123456789abcdef0123456789abcdef';
 const _callId = '6f1c2b8e-1d2a-4c3b-9e8f-0a1b2c3d4e5f';
-const _nonce = '0c9d8e7f-6a5b-4c3d-8e2f-1a0b9c8d7e6f';
+// Another call's window (a UUID that is not this call's id).
+const _otherWindow = '0c9d8e7f-6a5b-4c3d-8e2f-1a0b9c8d7e6f';
 const _otherNonce = '1d2e3f40-5a6b-4c7d-8e9f-a0b1c2d3e4f5';
 const _otherCallId = '2e3f4051-6b7c-4d8e-9fa0-b1c2d3e4f506';
 
@@ -143,7 +94,8 @@ void main() {
       showCallerNameOnSystemUi: showName,
       orgUnconfirmed: orgUnconfirmed,
     );
-    if (pushWindowFirst) callKit.show(_nonce);
+    // The PushKit report (iOS) or the FCM report (Android) of the call id.
+    if (pushWindowFirst) callKit.raise(_callId);
     service.handleIncomingInvite(
       callId: _callId,
       callerSnowchatId: _caller,
@@ -206,26 +158,50 @@ void main() {
     });
   });
 
-  group('iOS PushKit window', () {
-    test('window up before the invite: renamed, Dart raises nothing', () {
+  group('iOS (design 2026-12-18 §6.1: the socket invite reports the call id; a PushKit report of it merges)', () {
+    test('a PushKit report up before the invite: the socket report merges with it, named once', () {
       fakeAsync((async) {
         final (_, callKit) = ring(async,
             platform: TargetPlatform.iOS,
             showName: () async => true,
             pushWindowFirst: true);
-        expect(callKit.raised, isEmpty);
-        expect(callKit.named, [(_nonce, 'Alice')]);
+        expect(callKit.raised, [_callId]);
+        expect(callKit.named, [(_callId, 'Alice')]);
       });
     });
 
-    test('window up after the invite: renamed when it shows', () {
+    test('no PushKit report: the socket report is named', () {
       fakeAsync((async) {
         final (_, callKit) = ring(async,
             platform: TargetPlatform.iOS, showName: () async => true);
-        expect(callKit.named, isEmpty, reason: 'no window yet');
-        callKit.show(_nonce);
+        expect(callKit.raised, [_callId]);
+        expect(callKit.named, [(_callId, 'Alice')]);
+        // The PushKit report of the same id comes later: nothing new.
+        callKit.raise(_callId);
         async.flushMicrotasks();
-        expect(callKit.named, [(_nonce, 'Alice')]);
+        expect(callKit.named, [(_callId, 'Alice')]);
+      });
+    });
+
+    test('a window of another id is never named for the call (the record id is the call id, P4 review F-1)', () {
+      fakeAsync((async) {
+        debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
+        final callKit = _CallKit();
+        final service = CallService(signaling: _Signaling(), turnManager: _Turn());
+        CallNotifier(
+          callService: service,
+          callKitManager: callKit,
+          showCallerNameOnSystemUi: () async => true,
+        );
+        callKit.raise(_otherWindow);
+        service.handleIncomingInvite(
+          callId: _callId,
+          callerSnowchatId: _caller,
+          remoteWantsRelay: false,
+          callerDisplayName: 'Alice',
+        );
+        async.flushMicrotasks();
+        expect(callKit.named, [(_callId, 'Alice')]);
       });
     });
 
@@ -235,7 +211,7 @@ void main() {
             platform: TargetPlatform.iOS,
             showName: () async => false,
             pushWindowFirst: true);
-        callKit.show(_nonce);
+        callKit.raise(_callId);
         async.flushMicrotasks();
         expect(callKit.named, isEmpty);
       });
@@ -245,21 +221,10 @@ void main() {
       fakeAsync((async) {
         final (_, callKit) = ring(async,
             platform: TargetPlatform.iOS, showName: () async => true);
-        callKit.show(_otherNonce, callId: _otherCallId);
+        callKit.raise(_otherNonce, callId: _otherCallId);
+        callKit.raise(_otherCallId, callId: _otherCallId);
         async.flushMicrotasks();
-        expect(callKit.named, isEmpty);
-      });
-    });
-
-    test('a window is named once per call', () {
-      fakeAsync((async) {
-        final (_, callKit) = ring(async,
-            platform: TargetPlatform.iOS,
-            showName: () async => true,
-            pushWindowFirst: true);
-        callKit.show(_nonce); // the same window reported again
-        async.flushMicrotasks();
-        expect(callKit.named, [(_nonce, 'Alice')]);
+        expect(callKit.named.where((n) => n.$1 != _callId), isEmpty);
       });
     });
   });
@@ -279,7 +244,7 @@ void main() {
         callKitManager: callKit,
         showCallerNameOnSystemUi: () async => showName,
       );
-      callKit.show(_nonce);
+      callKit.raise(_callId);
       service.handleIncomingInvite(
         callId: _callId,
         callerSnowchatId: _caller,
@@ -290,16 +255,16 @@ void main() {
       return (notifier, callKit, service);
     }
 
-    test('iOS, name on: the PushKit window becomes "4781 · Alice"', () {
+    test('iOS, name on: the CallKit call becomes "4781 · Alice"', () {
       fakeAsync((async) {
         final (notifier, callKit, service) =
             ringWithService(async, platform: TargetPlatform.iOS, showName: true);
-        expect(callKit.named, [(_nonce, 'Alice')]);
+        expect(callKit.named, [(_callId, 'Alice')]);
         service.emitSasForTest('4781');
         async.flushMicrotasks();
         expect(notifier.state.sas, '4781');
-        expect(callKit.named, contains((_nonce, '4781 · Alice')));
-        expect(callKit.named.where((n) => n.$1 == _nonce), hasLength(2),
+        expect(callKit.named, contains((_callId, '4781 · Alice')));
+        expect(callKit.named.where((n) => n.$1 == _callId), hasLength(2),
             reason: 'one name, one label with the number');
       });
     });
@@ -311,7 +276,7 @@ void main() {
         expect(callKit.named, isEmpty, reason: 'no name before the number');
         service.emitSasForTest('4781');
         async.flushMicrotasks();
-        expect(callKit.named, contains((_nonce, 'SnowChat Call · 4781')));
+        expect(callKit.named, contains((_callId, 'SnowChat Call · 4781')));
         expect(callKit.named.every((n) => !n.$2.contains('Alice')), isTrue);
       });
     });

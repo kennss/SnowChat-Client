@@ -32,7 +32,9 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-11-11
-/// @lastUpdated 2026-12-14 (DR-11, security delta review 2026-12-13: a failed PRAGMA key is rethrown without its statement —
+/// @lastUpdated 2026-12-20 (deleteEncryptedDatabase reports what it could not do — a key it could not delete is
+///              rethrown, the files left behind are counted and returned (account-switch isolation §4.4: the wipe
+///              checks its result); a failed file delete is logged by type only). Earlier 2026-12-14 (DR-11, security delta review 2026-12-13: a failed PRAGMA key is rethrown without its statement —
 ///              package:sqlite3 puts the causing statement, here the raw key, in the exception text, and an unhandled
 ///              exception is printed to the device log; keyStatementFailure())
 ///
@@ -48,7 +50,8 @@
 ///  - encryptedConnectionSetup(hexKey): the drift connection setup (tests)
 ///  - keyStatementFailure(e): DR-11 — the failure of the key statement, the same codes, the statement left out
 ///  - openEncryptedDatabase(): QueryExecutor for SnowDatabase
-///  - deleteEncryptedDatabase(): reset / account delete — files, then key
+///  - deleteEncryptedDatabase(): reset / account delete / wipe — files, then key; throws when the key stays, returns
+///    the number of files left
 ///  - RetryableLazyDatabase: LazyDatabase whose open is retried after a
 ///    DatabaseKeyUnavailableException instead of failing for the process
 ///
@@ -412,14 +415,21 @@ int _deleteFiles(List<String> files) {
   return removed;
 }
 
-/// App reset / account delete. The SnowDatabase must be close()d first.
+/// App reset / account delete / account wipe. The SnowDatabase must be
+/// close()d first.
 /// Order: database files (incl. quarantine + legacy) FIRST, key LAST — the key
 /// is never removed while a populated database it belongs to still exists.
 /// If a file cannot be deleted the key is still removed: without it the
 /// remaining ciphertext is unreadable (crypto-erasure), and the next open
 /// treats it as keyless and deletes it before creating a new key.
-Future<void> deleteEncryptedDatabase(SecureStorageService storage) async {
+///
+/// Reports what it could not do (account-switch isolation §4.4 — the wipe
+/// checks its result): a key that could not be deleted is rethrown (the
+/// database would still be readable); the number of files left behind is
+/// returned (harmless once the key is gone — the caller only logs it).
+Future<int> deleteEncryptedDatabase(SecureStorageService storage) async {
   final paths = await EncryptedDatabasePaths.resolve();
+  var left = 0;
   for (final path in [
     ...paths.databaseFiles,
     ...paths.quarantineFiles,
@@ -429,14 +439,13 @@ Future<void> deleteEncryptedDatabase(SecureStorageService storage) async {
     try {
       if (f.existsSync()) f.deleteSync();
     } catch (e) {
-      debugPrint('[Reset] failed to delete ${p.basename(path)}: $e');
+      left++;
+      debugPrint('[Reset] failed to delete ${p.basename(path)}: ${e.runtimeType}');
     }
   }
-  try {
-    await DatabaseKeyManager(storage).deleteKey();
-  } catch (e) {
-    debugPrint('[Reset] failed to delete database key: ${e.runtimeType}');
-  }
+  // Rethrown: the caller's check fails while the key is still there.
+  await DatabaseKeyManager(storage).deleteKey();
+  return left;
 }
 
 /// drift's LazyDatabase caches a failed open for the life of the instance.

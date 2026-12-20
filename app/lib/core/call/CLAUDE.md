@@ -45,7 +45,7 @@
 |----------|------|------|
 | `CallService` | `core/call/call_service.dart` | WebRTC PeerConnection 관리 |
 | `CallSignaling` | `core/call/call_signaling.dart` | 시그널링 페이로드 **Sealed Sender 봉투** (24.2, 5차 보강) |
-| `CallKitManager` | `core/call/callkit_manager.dart` | iOS CallKit + Android ConnectionService |
+| `CallKitManager` | `core/call/callkit_manager.dart` | 자체 플러그인 `flutter_native_callkit`(iOS CallKit + Android core-telecom)의 앱 쪽 파사드 — 플러그인 이벤트를 듣는 유일한 곳 (2026-12-19) |
 | `TurnCredentialManager` | `core/call/turn_credential_manager.dart` | TURN REST API 자격증명 캐싱 |
 | `CallNotifier` | `features/call/providers/call_provider.dart` | 통화 상태 머신 (Riverpod) |
 | `*CallScreen` | `features/call/screens/` | 발신/수신/통화중 UI |
@@ -104,8 +104,8 @@ await flutterLocalNotificationsPlugin.show(
    - **카운트다운 표시**: `"Auto-deletes in mm:ss"` 작은 라벨 (5분에서 매 초 감소)
    - TTL: **300초 강제** (대화방 disappearing 설정 무시)
    - 발신자 측: 무처리 (OutgoingCallScreen 의 "No answer" 표시로 충분)
-   - **조건**: `prevStatus == incoming && endedReason != 'declined'` (incoming 상태에서 본인 명시 거절 외 모든 종료 = missed)
-     - `timeout` (ConnectionService 60s ringer 자동 종료)
+   - **조건**: `prevStatus == incoming && endedReason != 'declined' && endedReason != 'busy'` (incoming 상태에서 본인 명시 거절 외 모든 종료 = missed; `busy`는 플러그인이 다른 통화를 잡고 있어 이 통화를 busy로 답한 것 — 통화 중 초대와 같이 아무것도 남기지 않는다, 2026-12-19 P4 리뷰 M-1)
+     - `timeout` (플러그인 울림 시한 35초 — 2026-12-19 전엔 ConnectionService 60s)
      - `ended` (발신자가 60s 안에 끊음 — 가장 흔한 패턴)
      - `busy` / `failed` / `offline` 등 시스템 사유
      - `declined` (본인이 거절 누름) → 메시지 X (인지)
@@ -258,10 +258,10 @@ await FlutterCallkitIncoming.showCallkitIncoming(CallKitParams(
 
 **시스템 통화 화면의 이름 — 설정 "Show caller name on calls" (2026-11-23 오너 결정, 기본 켜짐)**:
 
-- **처음 띄울 때는 모든 경로가 익명**이다: iOS PushKit 보고(`VoipPushBridge.swift`), Android FCM 백그라운드 isolate(`voip_push_handler.dart`), 메인 isolate의 `CallKitManager.showIncoming(callId)`(이름 인자가 아예 없다). 플러그인은 띄울 때의 파라미터를 Android `SharedPreferences`(ACTIVE_CALLS)에 저장하므로 이름은 여기에 절대 넣지 않는다.
-- **켜짐**: 메인 isolate가 call_invite를 복호하면 `CallNotifier._labelSystemCallWindow`가 그 통화의 모든 창(PushKit nonce, FCM/소켓 callId)에 `CallKitManager.updateCallerName(callId, name)`으로 이름을 붙인다. 이름은 이 기기가 아는 이름(`CallNotifier.deviceCallerName` — 연락처 → 이름 증명서 캐시, 없으면 앱 안 화면과 같은 짧은 snowId)이며 거는 쪽이나 서버가 보낸 값이 아니다. 울리는 중에도, 받은 뒤 통화 중에도 바뀐다.
-  - iOS: `CXCallUpdate`에 `localizedCallerName`만 — `remoteHandle`은 건드리지 않아 보고 때의 generic/빈 값이 남는다. UUID 모양이 아닌 id, 이 provider가 갖고 있지 않은 통화는 무시.
-  - Android: self-managed Telecom `Connection.setCallerDisplayName`, 수신·통화 중 알림, 전체 화면 수신 화면. 이름은 플러그인 **메모리에만**(`CallerDisplayNames`) — 저장된 통화 목록에도 Telecom extras에도 들어가지 않고, 통화가 끝나면(end/decline/timeout, `endCall`/`endAllCalls`) 지운다.
+- **처음 띄울 때는 모든 경로가 익명**이다: iOS PushKit 보고(플러그인 네이티브 — 라벨 없이 보고), Android FCM 백그라운드 isolate(`voip_push_handler.dart` — `NativeCallKit.reportIncoming(callId, extra: {'pushNonce': nonce})`), 메인 isolate의 `CallKitManager.showIncoming(callId)`(이름 인자가 아예 없다). 플러그인 기록의 `extra`는 디스크에 남을 수 있으므로 `pushNonce` 외엔 아무것도(이름은 절대) 넣지 않는다. (2026-12-19 전: 포크 `showCallkitIncoming` — 아래 예시 코드는 그때의 기록이다.)
+- **켜짐**: 메인 isolate가 call_invite를 복호하면 `CallNotifier._labelSystemCallWindow`가 그 통화의 기록(id = callId, 양 플랫폼)에 `CallKitManager.updateCallerName(callId, name)`(→ `NativeCallKit.updateLabel`, `maxLabelLength`로 글자 경계에서 자름)으로 이름을 붙인다. 이름은 이 기기가 아는 이름(`CallNotifier.deviceCallerName` — 연락처 → 이름 증명서 캐시, 없으면 앱 안 화면과 같은 짧은 snowId)이며 거는 쪽이나 서버가 보낸 값이 아니다. 울리는 중에도, 받은 뒤 통화 중에도 바뀐다.
+  - iOS: `CXCallUpdate`에 `localizedCallerName`만 — `remoteHandle`은 건드리지 않는다. UUID 모양이 아닌 id, 플러그인이 갖고 있지 않은 통화는 무시.
+  - Android: Telecom 표시 이름, 수신·통화 중 알림, 전체 화면 수신 화면. 라벨은 플러그인 **메모리에만**(설계 I-5) — 저장된 기록에도 Telecom extras에도 들어가지 않고, 통화가 끝나면 지운다.
 - **꺼짐**: 어떤 시스템 통화 화면도 "SnowChat Call"만 보인다(전엔 Android 메인 isolate 경로가 이름을 보였다). iOS 발신 창도 마찬가지. 앱 안 화면(Incoming/ActiveCallScreen)은 설정과 무관하게 이름을 보인다.
 - **안전번호 (2026-12-06, 오너 결정 A, iOS만)**: 잠긴 아이폰은 CallKit 화면만 보이므로, 안전번호가 계산되면(`CallService.sasEvents`) 그 통화의 CallKit 창 이름 줄을 `"4781 · 이름"`(이름 설정 꺼짐: `"SnowChat Call · 4781"`)으로 바꾼다(`CallNotifier.systemCallLabel`). 안전번호는 사람을 특정하지 않는 값(소리 내어 맞춰 보는 값)이라 이름 설정과 무관하다. 줄은 바뀔 때만 보낸다(창마다 마지막 줄을 기억). Android는 통화 중 앱 화면이 잠금 위에 올라와 안전번호를 보이므로 시스템 UI는 이름만.
 - **조직이 확인하지 않은 계정 (2026-12-09, 오너 결정, 조직 빌드의 ORG_UNPROVEN_POLICY warn만)**: 시스템 통화 화면의 이름 줄 앞에 `⚠ Unconfirmed`(`kUnconfirmedCallMark`)를 울릴 때부터 붙인다 — `"⚠ Unconfirmed · 이름"`, 이름 설정 꺼짐이면 `"SnowChat Call · ⚠ Unconfirmed"`, 안전번호가 붙으면(iOS) `"4781 · ⚠ Unconfirmed · 이름"` / `"SnowChat Call · 4781 · ⚠ Unconfirmed"`(`CallNotifier.systemCallLabel(unconfirmed:)`). 판정은 초대에 실린 조직 증명을 먼저 처리한 뒤(`OrgProofService`, 설계 2026-12-08 §6.4). 안전번호처럼 사람을 특정하지 않으므로 이름 설정과 무관하다. 이름과 같은 한계 — 메인 isolate가 초대를 복호하기 전에는 익명 줄 그대로다. block 정책에서는 그런 통화가 울리지 않는다.
@@ -300,7 +300,7 @@ await redis.del(key);  // 1회성 보장 — persist 0
 2. `callId` 는 caller-side random UUID 로, recipient identity 와 무관 (per-call 일회성). nonce 와 동일 threat class.
 3. 서버는 callId 를 DB/log/metric 에 영속화하지 않음 — relay metadata 로만 사용 (Zero-Trace §2.5 그대로 유지).
 
-**필요성**: BG isolate (FCM path) 와 main isolate (socket call_invite path) 가 같은 통화에 대해 `showCallkitIncoming` 을 두 번 호출 — 각자 독립 UUID 사용 시 Telecom 에 별개 Connection 2개 등록됨. endCall 은 그 중 하나만 종료시켜 다른 하나가 좀비화 (Galaxy logcat 2026-05-05 21:04:47 TC@222 ON_HOLD 7분 잔존 사례). 같은 callId 통일 시 fork 의 `CallkitIncomingBroadcastReceiver.kt:116-119` dedup gate 가 두 번째 등록을 silent skip → 단일 Connection 보장.
+**필요성**: BG isolate (FCM path) 와 main isolate (socket call_invite path) 가 같은 통화에 대해 `showCallkitIncoming` 을 두 번 호출 — 각자 독립 UUID 사용 시 Telecom 에 별개 Connection 2개 등록됨. endCall 은 그 중 하나만 종료시켜 다른 하나가 좀비화 (Galaxy logcat 2026-05-05 21:04:47 TC@222 ON_HOLD 7분 잔존 사례). 같은 callId 통일 시 fork 의 `CallkitIncomingBroadcastReceiver.kt:116-119` dedup gate 가 두 번째 등록을 silent skip → 단일 Connection 보장. (2026-12-19부터: `flutter_native_callkit`은 id마다 기록이 하나뿐이라 같은 id의 두 번째 보고는 그 기록에 합쳐진다 — iOS 소켓 경로의 보고와 PushKit 보고도 같다. callId 없는 푸시는 무시한다.)
 
 ```typescript
 // ✓ 허용 — Z-fix 이후 (2026-05-05)
@@ -313,35 +313,25 @@ data: {
 ```
 
 ```dart
-// ✓ 허용 — BG isolate 가 callId 우선 사용
-final unifiedId = (data['callId'] as String?) ?? data['nonce'] as String;
-await FlutterCallkitIncoming.showCallkitIncoming(
-  CallKitParams(id: unifiedId, ...),
-);
+// ✓ 2026-12-19 — BG isolate 는 callId 로만 보고 (소문자 UUID, 없으면 무시)
+await NativeCallKit.reportIncoming(callId, extra: {'pushNonce': nonce});
 ```
 
 **여전히 금지** (§2.6.1 그대로):
 - `callerName` / `callerDisplayName` / `callerSnowchatId` — recipient identity 노출
 - `notification` 필드 — data-only 강제
 
-### 2.7 Ringtone / Ringback 재생 시 audio session 필수 (Phase E-2, 2026-04-29)
+### 2.7 벨소리·연결음·통화 중 신호음은 플러그인이 낸다 (2026-12-19 개정)
 
-ringtone 또는 ringback 재생은 **반드시 `_configureAudioSession()` (audio_session 패키지, voiceChat mode) 통과 후** 수행해야 한다. iOS는 정의되지 않은 session category에서 audioplayers 재생 시 silenced — foreground 무음 회귀 발생 (Phase 8.2 §27 12차 식별).
+2026-12-19부터 통화의 소리는 모두 `flutter_native_callkit`이 낸다. 앱의 통화 코드(core/call, features/call)는 `audio_session`·`audioplayers`를 쓰지 않는다(채팅의 음성 메시지 등은 그대로 쓴다).
 
-```dart
-// ❌ 금지 — call_service.dart 278-281의 변경 전 패턴
-if (Platform.isIOS) unawaited(_startRingtone());
-
-// ✓ 필수 — audio session configure 선행
-if (Platform.isIOS) {
-  await _configureAudioSession();   // playAndRecord + voiceChat 명시
-  unawaited(_startRingtone());
-}
-```
-
-**추가 가드**: `_startRingtone` 내부에서 idempotent하게 `AudioSession.instance.setActive(true)` 호출. iOS silent switch 한계 인정 — `playback` 카테고리는 silent switch가 mute하므로 `playAndRecord` 유지 필수. 상세 Phase 8.2 §26.5 강화안.
-
-**WebRTC takeover**: `_pc!.onIceConnectionState`에서 `Connected/Completed` 진입 직후 `_stopRingback()` + `_stopRingtone()` 동기 호출 (call_service.dart 611-613 패턴).
+- **수신 벨소리**: 시스템(CallKit / Telecom 알림 채널)이 울린다. 앱은 울리지 않는다(옛 iOS 앞화면 `_startRingtone` 삭제).
+- **연결음(ringback)**: `CallService._startRingback()` → `CallKitManager.playTone(callId, CallKitTone.ringback)`, 통화마다 한 번. ICE 연결·정리 때 `_stopRingback()` → `stopTone`. iOS는 오디오 세션이 올라온 뒤에 플러그인이 재생한다.
+- **통화 중 신호음(busy, D-25)**: `_handleRemoteEnd`가 reason `busy`면 살아 있는 기록에 `playTone(busy)`, 그 통화의 기록은 `CallService.busyToneDuration`(3초) 뒤에 끝난다(`CallServiceEvent.systemEndDelay` → `CallNotifier._closeSystemWindow(delay:)`).
+- **오디오 세션·포커스·스피커**: iOS는 CallKit이 활성화한다(`AudioActivated` → `CallKitManager.audioSessionActivated`, `CallService._awaitAudioActivation` 2초). Android는 플러그인(core-telecom)이 오디오 포커스·경로를 맡고, flutter_webrtc는 `manageAudioFocus: false`로 둔다. 스피커는 `CallKitManager.setSpeaker`만 — `Helper.setSpeakerphoneOn`은 쓰지 않는다.
+- 재연결 알림음(`call_cue.dart`, §9.5)은 그대로 네이티브 채널 `snowchat/voip_native` / `ToneGenerator`.
+- **예외 — V3 앱 안 수신 화면의 벨 (2026-12-19, P4 리뷰 2차 N-4)**: CallKit이 보고를 거절한 통화(V3, `SystemIncomingResult.noSystemUi`)는 시스템 통화도 CallKit 오디오 세션도 없어 아무것도 울리지 않는다. 앱 안 수신 화면이 떠 있고 앱이 앞에 있는 동안 `core/audio/in_app_ringer.dart`의 `AppInAppRinger`가 v212의 앱 벨 `assets/audio/ringback.wav`를 audioplayers로 반복 재생하고 진동한다(`vibration`, 1초 켜짐·2초 꺼짐 반복). 채팅 음성 메시지와 같은 비통화 오디오 경로다 — iOS는 audioplayers 기본 컨텍스트(playback 카테고리, 전역)를 다시 적용하고 세션을 내리지 않는다(다음 통화가 자기 세션을 연다), Android는 플레이어마다 ringtone 용도. 통화 코드는 `InAppRinger` 인터페이스(start/stop)만 안다 — `CallNotifier._syncRinger`가 상태가 바뀔 때마다 맞추고, providers.dart가 주입한다(위 lint의 audioplayers 금지는 그대로). 멈춤: 받기(`acceptInAppCall`은 멈춘 뒤에 `answer` — 플러그인이 통화 세션을 연다), 거절, 끝, 늦게 뜬 시스템 창, 백그라운드.
+- (2026-04-29 ~ 2026-12-18: `_configureAudioSession()` + audioplayers 재생 규칙이었다 — 삭제.)
 
 ---
 
@@ -396,9 +386,9 @@ await _callSignaling.sendSealedSignaling(
 
 - **묶임**: 거는 쪽은 `startCall`, 받는 쪽은 초대(`call_invite`)가 `CallService._remoteSnowchatId`를 정한다. 묶인 동안 다른 계정의 신호는 버린다(상태 변화·종료·응답 없음). 다른 계정의 초대만 busy 경로 — busy `call_end`는 아는 상대(vouch한 계정 또는 지금 통화의 상대)에게만.
 - **거는 쪽은 어떤 offer도 적용하지 않는다**(재시작 표시가 있든 없든). answer는 묶인 상대에게만 보낸다. 지문 서명은 묶인 상대의 키로, 첫 검증 때 고정해 통화 끝까지 쓴다(엄격한 Ed25519).
-- **묶이지 않은 동안**: `rtc_offer`는 보낸 사람별 버퍼(4명, 사람마다 최신 1개, 60초; vouch하지 않은 사람의 칸부터 버림), 초대로 묶이면 그 사람 칸만 남는다. `call_end`는 **좁힌 Fix B** — 플러그인의 창 목록(`CallKitManager.systemCallWindows`: Android는 창 id = callId, iOS는 PushKit nonce → callId를 `VoipPushBridge`가 프로세스 메모리에 쥠)에서 그 callId의 창만 닫는다. `_cleanup`·상태 변화·버퍼 정리 없음. 부재중 행은 창이 맞았거나 보낸 사람을 vouch했을 때.
+- **묶이지 않은 동안**: `rtc_offer`는 보낸 사람별 버퍼(4명, 사람마다 최신 1개, 60초; vouch하지 않은 사람의 칸부터 버림), 초대로 묶이면 그 사람 칸만 남는다. `call_end`는 **좁힌 Fix B** — 플러그인의 기록 목록(`CallKitManager.systemCallWindows`: 2026-12-19부터 양 플랫폼 모두 기록 id = callId, 끝난 기록(tombstone)과 시스템 UI 없는 iOS 기록은 창이 아니다)에서 그 callId의 창만 닫는다. `_cleanup`·상태 변화·버퍼 정리 없음. 부재중 행은 창이 맞았거나 보낸 사람을 vouch했을 때.
 - 원격 이벤트는 한 번에 하나씩, 도착 순서로 처리한다(`remoteEventsSettled`).
-- **앱이 닫은 창은 거절이 아니다**: `CallNotifier._closeSystemWindow`로 닫은 창의 ENDED·DECLINE 이벤트는 버린다. 사용자가 누른 거절만 `call_end(declined)`, 울림 시한 종료는 vouch한 상대에게만. 포크 iOS `endCall`은 넘겨받은 id의 통화만(모르는 id는 no-op), Android `endCall`·`endAllCalls`는 ENDED.
+- **앱이 닫은 창은 거절이 아니다**: `CallNotifier._closeSystemWindow`로 닫은 창의 ENDED·DECLINE 이벤트는 버린다. 사용자가 누른 거절만 `call_end(declined)`, 울림 시한 종료는 vouch한 상대에게만. 플러그인 `endCall(id, cause)`는 그 id의 기록만 끝내고, 앱이 끝낸 기록(`endedByApp`·`remoteEnded`)의 끝은 `CallKitManager`가 확인(acknowledge)하고 앱에 넘기지 않는다 — 그 통화로 맡겨진 call_end(`holdEnd`)가 있으면 그것이 끝난 뒤에(2026-12-19, P4 리뷰 3차).
 - **복호 실패 복구**: `SignalSessionManager.recoverAfterFailedDecrypt(knownPeer: CallService.isCallPeer)` — 아는 상대에게만, 쿨다운·기기 전체 분당 6번, 리셋이 실제로 돌았을 때만 `retry_receipt`. 최근 끝난 callId의 초대에 대한 `call_end`도 vouch한 상대에게만.
 - 설계: `Documentation/TO-DO/2026-11-30-audit-1130-fixes-design.md` §1.1·§2.5.
 
@@ -591,6 +581,8 @@ if (Platform.isAndroid) {
 | `maximumCallGroups` | `1` | 동시 통화 차단 |
 | `maximumCallsPerCallGroup` | `1` | 동일 |
 
+**2026-12-19부터**: `flutter_native_callkit`의 `CXProviderConfiguration`이 위 네 값을 고정한다(`NativeCallKit.swift` — 보고마다 넘기는 값이 없다). 아래는 포크 시절의 기록이다.
+
 **모든 iOS CallKit 경로가 `false`를 명시한다** (2026-11-23): PushKit 보고(`VoipPushBridge.swift`의 `ios` dict), `CallKitManager.showIncoming`·`startOutgoing`의 `IOSParams`, `voip_push_handler.dart`의 `IOSParams`(iOS에선 실행되지 않지만 같은 값). 포크의 기본값도 `false`(`Call.swift` `Data` init 세 곳 — 업스트림은 `true`)라 키가 빠져도 Recents로 가지 않는다. 플러그인의 `CXProvider`는 프로세스에서 **처음 한 번** 그 첫 통화의 `Data`로 만들어지므로(`initCallkitProvider`) 어느 경로가 먼저 오든 같은 값이어야 한다. 2026-11-23 전엔 아무 경로도 넘기지 않아 기본값 `true`로 통화가 Phone 앱 최근 기록에 남았다(정책 위반).
 
 ### 7.2 Android ConnectionService
@@ -600,7 +592,7 @@ if (Platform.isAndroid) {
 | `PROPERTY_SELF_MANAGED` | ✓ | Telecom DB 분리 |
 | `CAPABILITY_VIDEO_CALLING` | ✗ | MVP는 음성만 |
 
-### 7.3 flutter_callkit_incoming 사용 시
+### 7.3 flutter_callkit_incoming 사용 시 (2026-12-19 삭제 — 기록)
 
 포크(`external/flutter_callkit_incoming`)가 `IOSParams.includesCallsInRecents`를 노출하고(2026-11-23 추가 — 업스트림 Dart 엔티티엔 없었다) 네이티브 기본값을 `false`로 바꿨다. 그래도 **기본값에 기대지 말고 모든 경로에서 명시**한다.
 
@@ -752,21 +744,30 @@ SDP(처음 offer, 모든 answer, 재시작 offer)는 그 라운드에서 모은 
 
 **잃는 것**: settle 뒤에 늦게 오는 후보는 SDP에 없다(정상 서버의 relay는 0.14초 안에 온다). 진단: debug/profile 빌드는 후보마다 `ICE candidate +Nms type/protocol`, 라운드 끝에 `ICE gather settled|timeout`과 getStats의 로컬 후보(종류·전송·relay 전송·서버 URL)를 찍는다 — 주소는 찍지 않는다.
 
-### 9.7 안드로이드 통화 서비스 — 앱을 벗어나도 마이크 유지 (2026-12-17)
+### 9.7 안드로이드 통화 서비스 — 앱을 벗어나도 마이크 유지 (2026-12-17, 2026-12-19 개정)
 
-설계: `Documentation/TO-DO/2026-12-17-android-call-mic-background-design.md`. 시험: `test/core/call/call_foreground_test.dart`.
+설계: `Documentation/TO-DO/2026-12-17-android-call-mic-background-design.md`, `2026-12-18-native-callkit-design.md` §7.5.
 
-- **원인 (실기)**: 안드로이드는 백그라운드 앱의 마이크를 `microphone` 타입 포그라운드 서비스가 있을 때만 살려 둔다. 그런 서비스가 없어서 통화 중 앱을 벗어나면 약 5초 뒤 audioserver가 녹음을 무음으로 바꿨다(`App op 27 missing, silencing record`). 상대는 무음 패킷만 받았고, ICE는 연결된 채였다.
-  - 플러그인의 서비스는 `phoneCall` 타입뿐이었고, 받는 쪽에만 있었다.
-  - 거는 쪽(안드로이드)에는 서비스가 아예 없었다.
-- **`OngoingCallService`**(앱 코드, `phoneCall|microphone`): 통화의 마이크와 수명이 같다.
-  - `CallService._acquireLocalStream`이 마이크를 연 뒤 `startCallForeground`, `_cleanup`이 `stopCallForeground`(`core/call/call_foreground.dart` → `snowchat/call_service` → MainActivity).
-  - 이 프로세스가 보일 때만 시작한다(while-in-use, API 34+). 보이지 않으면 기다렸다가 `MainActivity.onResume`에서 시작한다.
-  - 마이크 타입이 거부되면 `phoneCall`만으로 시작하고, 앱이 다시 보일 때 마이크 타입을 더한다.
-  - 알림 "SnowChat Call · Ongoing call"에는 이름이 없다.
-- **플러그인의 통화 중 알림은 끈다**: `callingNotification.showNotification: false`(`showIncoming`, `voip_push_handler.dart`). 플러그인은 받기 때 수신 알림만 지운다.
-- **안드로이드 발신에 플러그인 `startCall`을 쓰지 않는다**: 플러그인이 그 통화를 `accepted: true`로 저장 목록에 넣는데, `CallNotifier`의 복구(`_recoverAcceptedCallFromCallKit`)와 `systemCallWindows`가 그 목록을 받은 수신 창으로 읽는다.
-- **남는 한계**: 앱이 한 번도 보이지 않은 채 받은 통화(블루투스·워치에서 Telecom이 넘기는 받기 등)는 앱을 열 때까지 마이크가 무음이다. 지금 받기 경로는 모두 activity를 지난다.
+- **원인 (실기, 2026-12-17)**: 안드로이드는 백그라운드 앱의 마이크를 `microphone` 타입 포그라운드 서비스가 있을 때만 살려 둔다. 없으면 통화 중 앱을 벗어난 지 약 5초 뒤 audioserver가 녹음을 무음으로 바꾼다(`App op 27 missing, silencing record`).
+- **2026-12-19부터 플러그인의 통화 서비스**(`phoneCall|microphone`)가 맡는다. 앱의 `OngoingCallService`·`call_foreground.dart`·`snowchat/call_service` 채널은 삭제됐다.
+- **안드로이드 발신도 플러그인 기록으로**: `CallService._startCallImpl`이 마이크를 열기 전에 `CallKitManager.startOutgoing`(실패하면 통화를 접는다, D-17). 기록의 방향(`CallDirection.outgoing`)이 있으므로 복구(`_recoverAcceptedCallFromCallKit`)는 수신·받음 기록만 읽는다.
+- 알림에는 라벨(설정에 따른 이름) 외에 아무것도 없다.
+
+### 9.8 음소거 — 시스템 기록이 원본 (2026-12-18, 2026-12-19 양 플랫폼)
+
+설계: `Documentation/TO-DO/2026-12-18-ios-callkit-mute-sync-design.md`. 시험: `test/features/call/call_mute_sync_test.dart`, `test/core/call/call_service_mute_test.dart`, `test/core/call/callkit_manager_test.dart`.
+
+- **원인 (S-9a 실기)**: CallKit 통화 화면(잠금 화면)의 음소거는 `CXSetMutedCallAction`이고, iOS가 앱 오디오 세션의 입력을 직접 막는다(callservicesd `Setting audioSessionMuted YES`). 앱은 그 이벤트(`ACTION_CALL_TOGGLE_MUTE`)를 버렸고, 앱의 Mute는 트랙 `enabled`만 바꿔 시스템 음소거를 풀 수 없었다. 버튼은 꺼진 모양인데 통화가 끝날 때까지 음소거였다.
+- **CallKit 창이 있는 iOS 통화**: Mute 버튼은 `CallKitManager.requestMute`(포크 `muteCall` → `CXSetMutedCallAction`)만 부른다. 잠금 화면에서 누르든 앱에서 누르든 결과는 `CallKitManager.muteEvents`로 오고, `CallNotifier._onSystemMute`가 지금 통화의 창일 때만 `CallService.setMuted`와 `CallState.isMuted`를 맞춘다.
+- **지금 통화의 창**: 매번 플러그인에서 읽는다(`systemCallWindows`) — 기록 id = callId(양 플랫폼, 2026-12-19; 옛 PushKit nonce 창·별칭은 없어졌다, P4 리뷰 F-1). 앱이 닫은 창·떠돌이 창은 제외.
+- **연결될 때 맞추기**: `connecting`·`active`가 되면 CallKit의 음소거를 읽어 따른다(통화 전에 눌린 음소거).
+- **트랙만**: 안드로이드, CallKit 창이 없는 통화(V3 앱 안 수신 화면), CallKit이 요청을 받지 않음(포크 `muteCall`이 `false`).
+- `CallService.setMuted`는 마이크가 열리기 전에도 상태를 두고 `_acquireLocalStream`이 적용한다. `_cleanup`이 지운다. CallKit은 통화가 끝나면 시스템 음소거를 스스로 푼다.
+- 안드로이드 음소거의 원본은 새 플러그인의 통화 기록이다. Telecom `isMuted`(전역 마이크 음소거)는 그대로 잇지 않고 출처를 가려 잇는다 — 앱이 건 음소거는 전역 음소거가 풀려도 풀리지 않는다(`2026-12-18-native-callkit-design.md` §7.5, D-19).
+- 끝난 통화 화면(약 3초)의 Mute·Speaker는 동작하지 않고, 새 통화는 언제나 음소거 없이 기본 경로로 시작한다(`CallService._openCallScope`, 감사 F5-01). 연결 때 읽은 CallKit 음소거는 다를 때만이 아니라 언제나 적용한다.
+
+- **2026-12-19 개정 (양 플랫폼)**: 위의 "트랙만: 안드로이드" 규칙은 없어졌다. 지금 통화의 기록이 있으면 양 플랫폼 모두 Mute는 `CallKitManager.requestMute`(→ `NativeCallKit.setMuted`)만 부르고 `muteEvents`를 따른다. 이벤트·읽은 값은 기록의 `seq`를 싣고, `CallNotifier`는 이미 적용한 값보다 오래된 것을 버린다(음소거·경로 따로). D-20: 기록이 음소거를 거절하면 트랙만 음소거(안전한 쪽), 음소거 해제를 거절하면 아무것도 바꾸지 않는다. 기록이 없는 통화(V3 앱 안 수신 화면 등)만 트랙만.
+- **강제 음소거 (D-20, 2026-12-19 P4 리뷰 F-4)**: `setMuted(true)`가 거절(`platformRefused`)되면 트랙과 버튼은 **사용자가 풀 때까지** 음소거로 남는다(`CallNotifier._forcedMuteCallId`). 그 사이 오는 `MuteChanged(false)`(거절 뒤 플러그인이 기록의 실제 값을 알리는 메아리, X-06)·연결 때 읽은 음소거 아님 값은 트랙을 풀지 않는다. 사용자의 해제는 `setMuted(false)`를 부르고, 그 결과 오는 `MuteChanged(false)`가 강제 음소거를 지운다(해제까지 거절되면 시스템은 음소거를 잡고 있지 않으므로 앱의 음소거를 바로 푼다). `MuteChanged(true)`(시스템이 음소거함)도 강제 음소거를 지운다 — 그 뒤로는 기록을 따른다. 통화가 끝나면 지운다. 시험: `test/features/call/call_p4_regression_test.dart` F-4. 스피커도 같다 — `setSpeaker` 뒤 `routeEvents`가 버튼을 바꾼다.
 
 ---
 
@@ -796,9 +797,8 @@ grep -rn "emit.*'call_signaling'" app/lib/                   # ❌ (구설계, s
 grep -rn "senderSnowchatId" server/src/handlers/callHandler  # ❌ (Sealed Sender 우회 — 발신자 ID 평문 첨부 금지)
 
 # CallKit 위반 패턴
-grep -rn --include='*.swift' --include='*.dart' "includesCallsInRecents.*true" app/ios/ app/lib/ external/flutter_callkit_incoming/  # ❌ (포크 기본값 포함 — `?? true`도 걸린다)
-grep -c "includesCallsInRecents: false" app/lib/core/call/callkit_manager.dart  # ⚠ 2 (showIncoming, startOutgoing) — 줄면 누락
-grep -c "\"includesCallsInRecents\": false" app/ios/Runner/VoipPushBridge.swift  # ⚠ 1 (PushKit 보고)
+grep -rn --include='*.swift' --include='*.dart' "includesCallsInRecents.*true" app/ios/ app/lib/  # ❌
+grep -n "includesCallsInRecents = false" ../flutter_native_callkit/ios/  # ⚠ 플러그인 provider 설정에 1 (2026-12-19 — 포크·VoipPushBridge 삭제)
 grep -rn --include='*.dart' "showIncoming(.*callerName\|nameCaller: callerName" app/lib/  # ❌ (§2.6.1: 띄울 때는 익명, 이름은 updateCallerName으로만)
 grep -rn "CAPABILITY_CALL_PROVIDER" app/android/             # ❌ (self-managed 아님)
 
@@ -811,17 +811,17 @@ grep -rn "sendVoipIncomingCall.*callerSnowchatId" server/src/       # ❌
 # (callId echo 는 §2.6.2 Z-fix 로 허용 — Telecom dual-Connection zombie 차단 목적)
 grep -rn "voip:pending.*SETEX.*[^6][0-9]\{3,\}" server/src/         # ❌ (TTL 60s 초과 금지)
 grep -rn "type.*incoming_call.*notification" server/src/            # ❌ (data-only 강제)
-grep -rn "showCallkitIncoming.*nameCaller.*[^S]" app/lib/core/call/voip_push # ❌ (익명 강제: "SnowChat Call" 외 금지)
+grep -rn "reportIncoming(.*label" app/lib/  # ❌ (익명 강제: 보고에 라벨 없음 — 2026-12-19, 옛 showCallkitIncoming 규칙의 후신)
 
 # 메타데이터 로그
 grep -rn "logger\.(info|debug).*call.*caller" server/src/    # ❌
 grep -rn "debugPrint.*call.*recipient" app/lib/features/call # ❌
 
 # Phase E-2 (PushKit Production Hardening, §28) 추가 패턴
-# 1. ringtone/ringback 재생 시 audio session 미configure 차단 (§2.7, foreground 무음 bug)
-grep -rnE "_startRingtone\(\)|_startRingback\(\)" app/lib/core/call/  # ⚠ 호출부에서 _configureAudioSession 선행 확인 필수
-# 2. iOS PushKit token Optional drop 방지 (§25.7 함정 #1)
-grep -rn "SwiftFlutterCallkitIncomingPlugin.sharedInstance?.setDevicePushTokenVoIP" app/ios/Runner/  # ⚠ AppDelegate didInitializeImplicitFlutterEngine 시점 확인
+# 1. 통화 코드는 오디오 세션·플레이어·스피커폰을 직접 만지지 않는다 (§2.7, 2026-12-19)
+grep -rnE "package:audio_session|package:audioplayers|setSpeakerphoneOn" app/lib/core/call/ app/lib/features/call/  # ❌
+# 2. 포크가 돌아오지 않는다 (2026-12-19)
+grep -rn "flutter_callkit_incoming\|FlutterCallkitIncoming" app/lib/ app/ios/Runner/ app/android/app/src/  # ❌
 # 3. nonce 형식 호환 widening 회귀 방지 (§25.7 함정 #2)
 grep -n "_noncePattern" app/lib/core/call/voip_push_handler.dart     # ⚠ UUID 36만 (2026-11-30부터 서버도 UUID만 — base64url{43} 되살리지 말 것)
 # 4. Firebase swizzle 비활성 유지 (§25.7 함정 #4)
@@ -830,8 +830,8 @@ grep -n "FirebaseAppDelegateProxyEnabled" app/ios/Runner/Info.plist  # ⚠ <fals
 grep -n "APNS_PRODUCTION" server/.env.example                         # ⚠ deploy 환경 매트릭스에 명시
 # 6. DIAG 진단 로그 일괄 제거 후 재발 방지 (§28.4)
 grep -rnE "\[DIAG-VOIP-2026\]|\[DIAG:CallService\]|\[DIAG:CallSignal\]|\[DIAG:CallNotifier\]|\[FCM\] voip|\[APNs\] " server/src app/lib app/ios | head -20  # ❌ production diff 시 0건이어야 함
-# 8. 플러그인 이벤트 구독은 CallKitManager 한 곳만 (2026-12-06) — 플러그인은 네이티브 싱크를 하나만 둔다(listen이 갈아 끼우고 cancel이 지운다)
-grep -rn "FlutterCallkitIncoming.onEvent" app/lib/ | grep -v core/call/callkit_manager.dart  # ❌ (시험 test/core/call/plugin_event_single_subscriber_test.dart가 막는다)
+# 8. 플러그인 이벤트 구독은 CallKitManager 한 곳만 (2026-12-06, 2026-12-19 개정) — 새 플러그인의 스트림은 broadcast지만 두 곳에서 처리하면 같은 끝을 두 번 처리한다(확인 순서·call_end 중복)
+grep -rn "NativeCallKit.events" app/lib/ | grep -v core/call/callkit_manager.dart  # ❌ (시험 test/core/call/plugin_event_single_subscriber_test.dart가 막는다)
 # 7. _processedEnvelopes lifecycle (§28.5(a))
 grep -n "_processedEnvelopes" app/lib/core/call/call_signaling.dart  # ⚠ _cleanup 시 clear 호출 필수 — 누락 시 다음 통화 차단 가능
 ```
@@ -991,4 +991,62 @@ Phase E (PushKit/CallKit/ConnectionService)
 - 설계 `Documentation/TO-DO/2026-12-17-call-reconnect-design.md`. |
 | 2026-12-17 | **답이 오지 않은 재시작 offer**(§9.5, 설계 §6.4a) — 실기 시험: 받는 쪽 Wi-Fi가 꺼진 동안 보낸 재시작 offer가 서버의 죽은 소켓 중계로 사라졌다. ICE가 옛 자격으로 다시 붙은 뒤 거는 쪽 Wi-Fi를 끄자 한쪽만 들렸고, 받는 쪽이 75초에 끝냈다. 이제 거는 쪽은 그 offer를 answer가 올 때까지 바꾸지 않고 다시 보낸다(연결된 동안도). answer 적용 조건과 받는 쪽의 같은 answer 재전송도 추가했다. 전송 형식은 그대로다. |
 | 2026-12-17 | **안드로이드 통화 서비스**(§9.7) — 실기 시험에서 갤럭시가 통화 중 설정 앱으로 나가자 약 5초 뒤 audioserver가 마이크를 무음으로 바꿨다(`App op 27 missing, silencing record`). 상대는 무음 패킷만 받았고 ICE는 연결된 채였다. 플러그인 서비스는 `phoneCall` 타입뿐(받는 쪽만)이었고 거는 쪽엔 서비스가 없었다. 앱의 `OngoingCallService`(`phoneCall\|microphone`)를 마이크를 연 뒤 시작하고 정리 때 멈춘다(보일 때만 시작, 아니면 다음 `onResume`). 플러그인의 통화 중 알림은 끈다. 전송 형식·서버·iOS는 그대로다. |
+| 2026-12-18 | **iOS 음소거는 CallKit이 원본**(§9.8) — S-9a 실기: 잠금 화면 음소거 뒤 앱 버튼은 꺼진 모양이고 앱에서 풀 수 없어 통화 끝까지 음소거. 앱의 Mute는 CallKit에 요청하고, 트랙·버튼은 CallKit 음소거 이벤트(지금 통화의 창만)와 연결 때의 CallKit 상태를 따른다. 포크 `muteCall`이 결과를 돌려준다. 안드로이드·CallKit 창 없는 통화는 트랙만. 전송 형식·서버 그대로. |
 | 2026-11-23 | **`includesCallsInRecents` 위반 수정**(§7.1·§7.3·§10) — iOS의 어느 경로도 값을 넘기지 않았고 포크 기본값이 `true`여서 통화가 Phone 앱 최근 기록에 남았다. PushKit dict·모든 `IOSParams`에 `false` 명시, 포크 `Call.swift` 기본값 `false`, 포크 Dart `IOSParams`에 필드 추가. **시스템 통화 화면의 이름 설정**(§2.6.1, 오너 결정, 기본 켜짐) — 모든 창은 익명으로 띄우고, 메인 isolate가 복호한 뒤 켜져 있으면 기기의 이름으로 `updateCallerName`(포크 새 메서드: iOS `CXCallUpdate.localizedCallerName`, Android Telecom 표시 이름·알림·전체 화면, 이름은 메모리에만). 꺼지면 "SnowChat Call"만(Android 메인 isolate 경로 포함). iOS 발신 창도 설정을 따르고 handle은 비운다(snowId 없음). 포크의 Telecom 로그에서 이름 제거. |
+| 2026-12-19 | **P4 통합 리뷰 반영** (설계 `2026-12-18-native-callkit-design.md` §8.1 끝, 회귀 시험 `test/features/call/call_p4_regression_test.dart`).
+- F-1: 창 id = callId(양 플랫폼) — 포크 시절의 nonce 별칭 맵·"iOS는 창의 callId를 모름" 분기 삭제(§9.8).
+- F-2: 끝 이벤트(`CallKitEvent`)가 플러그인의 `answered`·원인(`CallKitEndCause`)을 싣는다. DR-8은 그것으로 판정(notifier 메모리 `_acceptedWindows` 삭제).
+- F-3 (D-22 한 규칙): 받은·통화 중·거는 통화의 리셋 → 상대에게 `call_end(failed)`(`CallService.endCall(reason: 'failed')`). 받지 않고 울리던 통화의 리셋 → 울림 시한과 똑같이(`timeout`, 보증한 상대만, 초대를 읽지 않았으면 대기 봉투를 가져와서). 자동 사유(`timeout`·`busy`)의 보증 규칙과 판독기는 한 곳(`CallService.isAutomaticEndReason`·`isVouchedPeer`).
+- F-4: 강제 음소거(§9.8).
+- M-1: `showIncoming` 결과마다 — `busy` → 통화 중 초대의 busy(보증한 상대만, 기록·부재중 행 없음, §2.2), `alreadyEnded` → 울림 시한 규칙으로 조용히 끝냄, `failed` → 앱이 보이면 앱 안 수신 화면, 아니면 울림 시한 규칙(2차에서 바뀜: `failed`도 언제나 울림 시한 규칙). 결과는 보고 뒤 기록을 읽어 정한다(`noSystemUi` = 시스템 UI 없는 기록, 양 플랫폼).
+- M-2 (플러그인): 푸시 보고의 CallKit 거절(필터·UUID 중복 제외)도 기록을 systemUi=false로 남긴다 — V3는 먼저 보고한 경로와 무관.
+- L-2: PIN을 기다린 받기가 만료되면 시스템 통화도 `unanswered`로 끝내고 울림 시한의 상대 규칙을 적용.
+- L-4: busy 신호음 꼬리(D-25)의 기록이 남아 있을 때 거는 새 통화는 먼저 그 기록을 끝낸다(`CallService._endBusyTone`).
+- L-5: 오디오 활성화 40초 타이머·busy 꼬리 타이머를 dispose에서 취소. |
+| 2026-12-19 | **P4 통합 리뷰 2차 반영** (설계 §8.1 끝 "2차", 회귀 시험 `call_p4_regression_test.dart` "P4 review round 2").
+- N-1: 기록 없는 보고(`failed`)는 앱이 보여도 앱 안 수신 화면 없이 울림 시한 규칙(앱 안 화면은 V3 `noSystemUi`만). 앱 안 Accept를 플러그인이 거절하면 `call_end(failed)`로 끝냄 — 앱 혼자 받지 않는다.
+- N-2: 받지 않은 울리는 기록을 플러그인이 끝내면(원인 무관) 들고 있는 통화를 울림 시한 규칙으로 한 번 끝낸다(`CallNotifier._declineRinging`). 대기 끝(`_declinePending`)이 도는 동안 초대가 묶이면 그 경로가 묶인 통화를 거절하고, 처리한 초대는 `CallService.rememberEndedElsewhere` — 늦은 사본은 울리지도 call_end를 다시 받지도 않는다.
+- N-3: I-1 미리 읽기는 `CallKitManager.liveIncomingRecords`(시스템 UI 없는 기록 포함).
+- N-4: V3 벨(§2.7 예외). N-5: 수신 보고 전에 busy 꼬리 기록을 끝낸다(`_endBusyToneTails`). N-6: 받은 기록이 `failed`로 끝나면 `call_end(failed)`.
+- R2-4: `_cleanup`이 모든 통화(거는 쪽 자신의 통화 포함)를 최근 끝난 통화로 기억 — 늦은 `call_end`는 부재중 행을 만들지 않고, 늦은 초대는 다시 울리지 않는다(재전송 방지 답은 그대로).
+- 동적 노트: PIN 대기 만료는 첫 대기부터(같은 창의 다시 받기는 기한을 늘리지 않음), 끝난 화면(3초) 동안 다른 창의 받기는 대기 경로.
+- 플러그인: 살아 있는 수신 id의 두 번째 보고는 기록에 없는 extra를 더한다(`pushNonce`가 어느 경로가 먼저 보고했든 기록에 남는다 — §2.6.1의 취소 푸시 대조). |
+| 2026-12-19 | **P4 — 자체 플러그인 `flutter_native_callkit`으로 교체** (설계 `Documentation/TO-DO/2026-12-18-native-callkit-design.md` §8·§8.1, 결정 D-22~D-27). `CallKitManager`는 플러그인의 파사드(공개 모양 유지 + 새 멤버), 포크·`VoipPushBridge`·`CallAcceptCoordinator`·`OngoingCallService`·`call_foreground.dart`·`voip_native_bridge.dart`·채널 `snowchat/call_service`·`snowchat/voip_decline_recovery`·`setCallOverKeyguard` 삭제.
+- 기록 id = callId(양 플랫폼, 소문자), callId 없는 푸시는 무시, 푸시 nonce는 기록 `extra.pushNonce`(§2.6.1·§2.6.2).
+- iOS 소켓 수신도 `reportIncoming`; V3 앱 안 수신 화면은 CallKit이 보고를 거절했을 때만(`SystemIncomingResult.noSystemUi`, 3초 타이머 없음).
+- 끝(CallEnded)은 원인별로 앱 동작에 매핑, 앱이 끝낸 것은 바로 확인; 사용자의 끝은 처리(call_end 전송) 뒤에 확인(§8.1). 엔진 없이 한 거절(Android 콜드 거절)은 새 notifier가 `unacknowledgedEnds`로 처리하고, 잠금이 아니면 `moveTaskToBack`.
+- D-22: 공급자 리셋은 앱에서도 통화를 끝내고 call_end를 보낸다(울리는 통화는 `failed`).
+- D-25: busy는 살아 있는 기록에서 신호음 3초 뒤 끝. 연결음도 플러그인(§2.7). 수신 울림 시한 40초(플러그인 35초 + 여유).
+- 음소거·스피커는 양 플랫폼 기록 경유, seq로 순서, D-20(§9.8). Android 발신도 기록(§9.7).
+- 알림이 꺼져 통화가 화면에 못 뜨면 설정에 안내(`CallsHiddenNotice`, D-11), 앱이 보일 때 울리는 통화는 수신 화면을 연다. |
+| 2026-12-19 | **P4 실기 — 백그라운드 끝** (설계 `2026-12-18-native-callkit-design.md` §6.2·§8.1 "P4 실기 — 백그라운드 끝"). iPhone 13(iOS 27): 앱이 꺼진 상태에서 PushKit으로 깨어나 초대를 읽은 통화를 측면 버튼으로 거절하자, 끝에서 165 ms 뒤 runningboardd가 앱을 정지했다 — call_end는 발신자 인증서를 가져오던 중이라 나가지 못했고 거는 쪽은 30초 동안 울렸다. Runner의 background task가 받기~통화 끝까지만 있었고, 끝난 뒤 앱이 그 끝을 처리할 때까지 붙잡는 것이 없었다.
+- 플러그인: host hook `nativeCallKitEndAcknowledged` — 앱이 끝을 확인했을 때(또는 확인 없이 35초 뒤 tombstone이 사라질 때) 통화마다 한 번.
+- Runner `CallHostDelegate`: 통화마다 task 하나, 받기 또는 끝(먼저 오는 쪽, 끝 hook 안에서 동기로)부터 그 확인 또는 만료까지.
+- 앱: 끝의 확인은 그 통화의 call_end가 끝난 뒤(보냄·실패·연결 대기 포기) — `CallNotifier._ackEnd`가 `CallService.endSendSettled`를 기다림(나가는 call_end는 끝날 때까지만 callId로 등록, 정리·화면은 기다리지 않음). 보낼 것 없는 끝은 바로 확인.
+- 시험 `test/features/call/call_end_ack_after_send_test.dart`. (리뷰 3차에서 앱 쪽 장치는 아래 행으로 바뀜.) |
+| 2026-12-19 | **P4 실기 — 백그라운드 끝, 리뷰 3차** (설계 §8.1 같은 문단). 한 규칙: 끝을 언제 확인할지는 `CallKitManager` 한 곳이 정한다.
+- call_end를 보내는 곳은 기록을 끝내거나 닫기 전에 동기로 `CallKitManager.holdEnd(callId, settled)` — `CallService._sendCallEndUnawaited`, 대기 경로 `_runPendingEnd`(창을 닫기 전, R3-1). `acknowledgeEnded`는 맡겨진 전송이 모두 끝난 뒤에만 — facade가 스스로 확인하는 앱의 끝(`endedByApp`·`remoteEnded`, 이벤트와 `_endsOf`)도(R3-2). `CallService.endSendSettled`는 없앴다.
+- 처리 중인 끝은 facade가 쥔다(`takeEnd`/`releaseEnd`, notifier의 `_endsInHand` 대신): `unacknowledgedEnds`·다시 보내기는 가져간 끝을 빼서, 확인을 기다리는 동안 새 notifier가 같은 끝을 다시 처리하지 않는다(R3-3 — 두 번째 call_end·대기 목록 가져오기·`moveTaskToBack` 없음).
+- 플러그인 `finish()`는 끝 hook을 맨 먼저(쥔 세션을 내리기 전·이벤트 전).
+- 시험 `call_end_ack_after_send_test.dart`(리뷰 3차 시험 합침, 실제 `CallKitManager` 시험 포함). |
+| 2026-12-19 | **P4 실기 — 백그라운드 끝, 리뷰 4·5차** (설계 §8.1 같은 문단). 가져간 끝은 확인되거나 돌려줄 뿐 버려지지 않는다(4차). 5차: notifier는 로그인 상태가 뒤집힐 때(로그아웃·갱신 실패·재인증)만 다시 만들어지고 그때 CallService·CallSignaling도 새로 만들어진다 — "서비스는 notifier보다 오래 산다"는 4차 전제는 틀렸다.
+- 대기 끝의 상태는 엔진 수명의 `CallEndLedger`(`CallKitManager.endLedger`)가 가진다: take가 dispatch 전에 읽은 초대 사실(거는 사람 + callId, 메모리만, 60초, 확인과 함께 지움), 도는 대기 끝 표시(N-2), parked 끝.
+- 대기 경로·take는 단계마다 지금 세션(`callSessionNowProvider` → `CallSessionNow`)의 CallService·신호를 읽는다. 묶인 통화 거절·보증 판독·`rememberEndedElsewhere`는 지금의 CallService로.
+- dispose된 신호는 읽은 것을 `injectEnvelope(onRead:)`로 넘기고 dispatch하지 않는다(닫힌 스트림을 dispatch 오류로 보고 상대 세션을 리셋하던 것도 없앰). take의 세션이 사라졌으면 그 사실로 call_end를 보낸다(R5-1).
+- 지금 답할 수 없으면(로그아웃): 사실을 모르면 `releaseEnd`, 알면 쥔 채 parked → 다음 진짜 notifier가 답함, 사실 만료면 돌려줌. call_end를 보냈거나 SC-43으로 보내지 않기로 정한 뒤에만 확인.
+- Android 콜드 거절 뒤 `moveTaskToBack`은 처리와 함께(지금 세션의 CallService로 통화 여부). 플러그인이 확인을 거절하면 가져감은 60초 만료까지 둔다(R5-2 정적).
+- 시험 `call_end_ack_after_send_test.dart`(리뷰 5차 시험 합침 — 새 CallService·신호로 재생성). |
+| 2026-12-19 | **P4 실기 — 백그라운드 끝, 리뷰 6차** (설계 §8.1 "계정 묶음 규칙"). 엔진 수명의 끝 상태가 계정을 몰랐다 — 같은 프로세스에서 계정 A의 세션이 끝나고(expiredHard → Welcome) 계정 B로 복원·가입하면 A의 parked 끝·release한 끝·take 사실을 B의 토큰·소켓·보증 저장소로 가져오고 답해 서버와 거는 사람이 A와 B를 한 기기로 이을 수 있었다(R6-1).
+- 계정 = 세션 자신의 신원(access 토큰 `snowchatId`, `CallSessionNow.account`, 신호와 같은 순간에 읽음). 창의 끝 상태·초대 사실·parked 끝·미룬 받기(static)가 계정을 싣는다(`CallEndLedger.bindAccount`, `PendingInvite.account`, `ParkedEnd.account`).
+- (a) 가져오기·보증 판독·`rememberEndedElsewhere`·전송 전마다 계정 대조 — 다르면 사실을 버리고 창을 닫고 아무것도 보내지 않고 확인. 다른 계정에 release하지 않는다.
+- (b) 다른 계정의 진짜 notifier는 앞 계정의 기록을 아무것도 보내지 않고 닫은 뒤(`CallKitManager.closeForAccountChange` — 살아 있는 기록 `endedByApp`, 확인 안 된 끝 확인, 장부 비움) 기록을 읽는다. 온보딩이 다른 계정을 완료하면 같은 닫기 뒤 provider 컨테이너를 다시 시작한다(`restartForAccountChange`, 앱 리셋도 다시 시작 전에 닫기). 같은 계정의 재로그인은 그대로(parked 끝을 답함). 다시 시작하면 앱 잠금이 다시 걸린다.
+- 동적 R6-2: take가 읽은 초대 사실은 세션이 그대로여도 계정·세션과 함께 남아(60초·확인까지), take 뒤 세션이 바뀐 끝도 다시 가져오지 않고 답한다.
+- 정적 R6-2: `CallSignaling`의 모든 갈래(조직이 거절한 초대 포함)는 dispose 뒤 닫힌 스트림에 넣지 않고, dispose된 신호는 복호 실패 복구(보관·리셋·retry_receipt)를 하지 않는다.
+- 정적 R6-3: L-2(PIN 대기 만료)는 엔진 전역 app-closed 표시를 남기고, 어느 notifier든 대기 경로가 끝내는 창의 끝은 처리하지 않고 확인만 — call_end 하나.
+- 전송 형식·저장 변경 없음. 시험 `call_end_ack_after_send_test.dart`(리뷰 6차 시험 합침), `call_signaling_recovery_test.dart`. |
+| 2026-12-19 | **P4 실기 — 백그라운드 끝, 리뷰 7차** (설계 §8.1 "계정 규칙 — 불변식"). 6차의 창별 계정 묶음은 앞 계정의 진짜 notifier가 이 엔진에 한 번도 없었으면 열린 채 실패했다(로그아웃 placeholder가 release한 끝은 계정이 없어 B가 가져감 — R7-1), 완료 때의 늦은 닫기·재시작 전에 B의 토큰·prekey가 A의 컨테이너에서 돌았고(R7-1·R7-2), fence 동안 미룬 이벤트와 클레임 없는 토큰이 열린 채 통과했다(R7-3·R7-4). 하나의 불변식으로 바꿨다: **provider 컨테이너 하나는 평생 계정 하나** (`hostedAccountProvider`).
+- 컨테이너의 계정 = 시작 때 기기의 신원(로그아웃·로그인 거절이어도) 또는 새 설치의 첫 가입·복원. 통화 경로의 계정 검사는 `CallNotifier._accountRefused` 하나 — 세션 계정 ≠ 컨테이너 계정, 어느 쪽이든 모름, 닫힌 컨테이너면 실패로 닫음(가져오기·보증 판독·`rememberEndedElsewhere`·전송 없음, 창 닫고 확인). `bindAccount`·`noteAccount`·`PendingInvite.account`·`ParkedEnd.account` 삭제. 미룬 받기(static)는 컨테이너 계정을 싣고 같은 계정의 컨테이너만 이어받음.
+- 다른 신원으로 바꾸기: 복원·가입이 쓴 신원이 컨테이너 계정과 다르면 B의 무엇보다 먼저 A의 통화를 보내지 않고 닫고(`closeForAccountChange` — facade를 영구히 닫음: 뒤의 이벤트는 facade가 닫고 확인, release는 확인, 끝 목록 없음) 컨테이너를 다시 시작한다(`restartForAccountChange(resume:)`). B의 로그인·토큰·E2EE·prekey·notifier는 새 컨테이너에서만(시작이 `takeOnboardingResume`으로 인계를 받아 온보딩으로 — 복원 `resumeRestore`, 가입 `/create-identity`). `_completeAfterAccountChange` 삭제. 첫 가입·같은 계정 복원은 재시작 없음. 다시 시작하면 앱 잠금이 다시 걸린다.
+- R7-3: fence 동안 미룬 이벤트는 fence 뒤 닫힌 컨테이너에서 거절·확인. R7-4: 클레임 없는 토큰은 계정 모름 → 실패로 닫음.
+- 동적 R7-2: `CallSignaling`의 전송은 시작 때 계정(`actingAccount`, `actingCallAccount`)에 묶여 연결 대기 뒤·ratchet 직전에 다시 확인, 다르면 봉인 없이 gone. dispose된 신호를 일괄 취소하지 않음(같은 계정 재생성 뒤엔 나감).
+- 전송 형식·저장 변경 없음(인계는 프로세스 메모리). 시험: `call_end_ack_after_send_test.dart`·`call_signaling_recovery_test.dart`(리뷰 7차 시험 합침), `test/features/onboarding/account_change_restart_test.dart`. |

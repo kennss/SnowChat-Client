@@ -37,7 +37,9 @@ android {
         applicationId = "com.snowchat.snowchat"
         // You can update the following values to match your application needs.
         // For more information, see: https://flutter.dev/to/review-gradle-config.
-        minSdk = flutter.minSdkVersion
+        // Android 8.0 (API 26): flutter_native_callkit (core-telecom) needs it — decision D-1,
+        // 2026-12-19. Flutter's default (24) fails the manifest merge.
+        minSdk = 26
         targetSdk = flutter.targetSdkVersion
         versionCode = flutter.versionCode
         versionName = flutter.versionName
@@ -51,8 +53,9 @@ android {
         // for our package falls back to English even on Korean-locale
         // devices. Companion runtime guard (AppCompatDelegate
         // .setApplicationLocales) sits in MainActivity. Together they
-        // force ConnectionService's incoming-call UI to render in
-        // English, matching the rest of the app and the iOS side.
+        // keep the call plugin's incoming-call screen and notifications
+        // (app resources) in English, matching the rest of the app and
+        // the iOS side.
         // Documented in Documentation/TO-DO/2026-05-07-app-locale-and-i18n.md.
         resourceConfigurations.add("en")
     }

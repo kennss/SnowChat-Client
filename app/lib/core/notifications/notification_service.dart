@@ -3,7 +3,10 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-03-30
-/// @lastUpdated 2026-12-17 (cancelMessageNotifications() replaces cancelAll(): on Android it cancels only the
+/// @lastUpdated 2026-12-19 (D-27: every notification the app posts carries the Android tag kAppNotificationTag and
+///              is cancelled with it — the call plugin's untagged notifications (ids 7100–7164) can never collide
+///              with a hashed message id; the Android details are static (…AndroidDetails) so a test checks them).
+///              Earlier 2026-12-17 (cancelMessageNotifications() replaces cancelAll(): on Android it cancels only the
 ///              notifications of the message channels (kMessageNotificationChannels) — the package-wide cancelAll on
 ///              resume took the ringing call's notification with it and the call could not be answered).
 ///              Earlier 2026-12-11 (QA-16: after putting up its own notification the app takes away the server push's system notification (tag kServerPushTag, Android)). Earlier 2026-12-10 (showJoinRequestNotification(): a community join request an admin decides — the tap opens
@@ -30,6 +33,9 @@
 ///  - NotificationService.showFriendNotification(): a friend request received / accepted (tap → Friends tab)
 ///  - NotificationService.showJoinRequestNotification(): a join request waiting for this admin (tap → Communities)
 ///  - NotificationService.friendsPayload / communityPayload() / onRouteTap: a notification that opens a tab, not a chat
+///  - NotificationService.messageAndroidDetails … friendAndroidDetails / allAndroidDetails: each kind's Android
+///    details — a message channel and the tag kAppNotificationTag (D-27)
+///  - NotificationService.cancelForConversation(): cancel a conversation's notification (with its tag)
 ///  - NotificationService.cancelMessageNotifications() / messageNotificationsIn(): clear the message notifications
 ///    only (Android: by channel, kMessageNotificationChannels) — never a call's
 ///  - NotificationService.handleTapPayload(): route a tapped notification's payload (a tap that
@@ -46,6 +52,17 @@ import 'notification_content.dart';
 /// QA-16: the Android tag of the server's new-message push notification
 /// (server PushNotificationService — the two change together).
 const String kServerPushTag = 'snowchat_new_message';
+
+/// D-27 (2026-12-19): the Android tag of every notification this app posts
+/// itself (messages, group messages, group invites, join requests, friends),
+/// and the tag it cancels them with. Android tells notifications apart by
+/// (tag, id); the call plugin's notifications (flutter_native_callkit, ids
+/// 7100–7164 by default) carry no tag. This app's ids are 32-bit hashes, so
+/// one could fall in that range — with this tag it can never replace or
+/// cancel a call's notification, whatever its id. A notification an older
+/// build posted without the tag is cleared by channel on resume
+/// ([NotificationService.cancelMessageNotifications]).
+const String kAppNotificationTag = 'snowchat_app';
 
 /// The Android notification channels of message notifications — the ones the
 /// app clears when it comes to the front ([NotificationService.cancelMessageNotifications]).
@@ -141,6 +158,86 @@ class NotificationService {
   /// The payload of a join-request notification: the Communities tab with [groupId] unfolded.
   static String communityPayload(String groupId) => '${_routePrefix}/contacts?expand=$groupId';
 
+  // The Android details of every notification this app posts itself — each in
+  // one of [kMessageNotificationChannels], each tagged [kAppNotificationTag]
+  // (D-27). The two are checked by message_notification_clear_test.
+  @visibleForTesting
+  static const AndroidNotificationDetails messageAndroidDetails = AndroidNotificationDetails(
+    kMessagesChannel,
+    'Messages',
+    channelDescription: 'New message notifications',
+    importance: Importance.high,
+    priority: Priority.high,
+    showWhen: true,
+    onlyAlertOnce: false, // Re-alert (sound+banner) on every update
+    playSound: true,
+    enableVibration: true,
+    tag: kAppNotificationTag,
+  );
+
+  @visibleForTesting
+  static const AndroidNotificationDetails groupMessageAndroidDetails = AndroidNotificationDetails(
+    kGroupMessagesChannel,
+    'Group Messages',
+    channelDescription: 'New group message notifications',
+    importance: Importance.high,
+    priority: Priority.high,
+    showWhen: true,
+    onlyAlertOnce: false,
+    playSound: true,
+    enableVibration: true,
+    tag: kAppNotificationTag,
+  );
+
+  @visibleForTesting
+  static const AndroidNotificationDetails groupInviteAndroidDetails = AndroidNotificationDetails(
+    kGroupInvitesChannel,
+    'Group Invitations',
+    channelDescription: 'Invitations to join a group',
+    importance: Importance.high,
+    priority: Priority.high,
+    showWhen: true,
+    playSound: true,
+    enableVibration: true,
+    tag: kAppNotificationTag,
+  );
+
+  @visibleForTesting
+  static const AndroidNotificationDetails joinRequestAndroidDetails = AndroidNotificationDetails(
+    kJoinRequestsChannel,
+    'Join Requests',
+    channelDescription: 'Requests to join a community you manage',
+    importance: Importance.high,
+    priority: Priority.high,
+    showWhen: true,
+    playSound: true,
+    enableVibration: true,
+    tag: kAppNotificationTag,
+  );
+
+  @visibleForTesting
+  static const AndroidNotificationDetails friendAndroidDetails = AndroidNotificationDetails(
+    kFriendsChannel,
+    'Friends',
+    channelDescription: 'Friend requests and acceptances',
+    importance: Importance.high,
+    priority: Priority.high,
+    showWhen: true,
+    playSound: true,
+    enableVibration: true,
+    tag: kAppNotificationTag,
+  );
+
+  /// Every notification kind above, for tests.
+  @visibleForTesting
+  static const List<AndroidNotificationDetails> allAndroidDetails = [
+    messageAndroidDetails,
+    groupMessageAndroidDetails,
+    groupInviteAndroidDetails,
+    joinRequestAndroidDetails,
+    friendAndroidDetails,
+  ];
+
   /// Initialize the local notification plugin and request permissions.
   Future<void> initialize() async {
     if (_initialized) return;
@@ -203,17 +300,6 @@ class NotificationService {
       return;
     }
 
-    const androidDetails = AndroidNotificationDetails(
-      kMessagesChannel,
-      'Messages',
-      channelDescription: 'New message notifications',
-      importance: Importance.high,
-      priority: Priority.high,
-      showWhen: true,
-      onlyAlertOnce: false, // Re-alert (sound+banner) on every update
-      playSound: true,
-      enableVibration: true,
-    );
 
     const iosDetails = DarwinNotificationDetails(
       presentAlert: true,
@@ -224,7 +310,7 @@ class NotificationService {
     );
 
     const details = NotificationDetails(
-      android: androidDetails,
+      android: messageAndroidDetails,
       iOS: iosDetails,
     );
 
@@ -283,17 +369,6 @@ class NotificationService {
       return;
     }
 
-    const androidDetails = AndroidNotificationDetails(
-      kGroupMessagesChannel,
-      'Group Messages',
-      channelDescription: 'New group message notifications',
-      importance: Importance.high,
-      priority: Priority.high,
-      showWhen: true,
-      onlyAlertOnce: false,
-      playSound: true,
-      enableVibration: true,
-    );
 
     const iosDetails = DarwinNotificationDetails(
       presentAlert: true,
@@ -304,7 +379,7 @@ class NotificationService {
     );
 
     const details = NotificationDetails(
-      android: androidDetails,
+      android: groupMessageAndroidDetails,
       iOS: iosDetails,
     );
 
@@ -341,16 +416,6 @@ class NotificationService {
       return;
     }
 
-    const androidDetails = AndroidNotificationDetails(
-      kGroupInvitesChannel,
-      'Group Invitations',
-      channelDescription: 'Invitations to join a group',
-      importance: Importance.high,
-      priority: Priority.high,
-      showWhen: true,
-      playSound: true,
-      enableVibration: true,
-    );
     const iosDetails = DarwinNotificationDetails(
       presentAlert: true,
       presentBanner: true,
@@ -358,7 +423,7 @@ class NotificationService {
       presentBadge: false,
       presentSound: true,
     );
-    const details = NotificationDetails(android: androidDetails, iOS: iosDetails);
+    const details = NotificationDetails(android: groupInviteAndroidDetails, iOS: iosDetails);
 
     final text = groupInviteNotificationText(
       await _level(),
@@ -390,16 +455,6 @@ class NotificationService {
       return;
     }
 
-    const androidDetails = AndroidNotificationDetails(
-      kJoinRequestsChannel,
-      'Join Requests',
-      channelDescription: 'Requests to join a community you manage',
-      importance: Importance.high,
-      priority: Priority.high,
-      showWhen: true,
-      playSound: true,
-      enableVibration: true,
-    );
     const iosDetails = DarwinNotificationDetails(
       presentAlert: true,
       presentBanner: true,
@@ -407,7 +462,7 @@ class NotificationService {
       presentBadge: false,
       presentSound: true,
     );
-    const details = NotificationDetails(android: androidDetails, iOS: iosDetails);
+    const details = NotificationDetails(android: joinRequestAndroidDetails, iOS: iosDetails);
 
     final text = joinRequestNotificationText(
       await _level(),
@@ -439,16 +494,6 @@ class NotificationService {
       debugPrint('[NotificationService] Not initialized, skipping notification');
       return;
     }
-    const androidDetails = AndroidNotificationDetails(
-      kFriendsChannel,
-      'Friends',
-      channelDescription: 'Friend requests and acceptances',
-      importance: Importance.high,
-      priority: Priority.high,
-      showWhen: true,
-      playSound: true,
-      enableVibration: true,
-    );
     const iosDetails = DarwinNotificationDetails(
       presentAlert: true,
       presentBanner: true,
@@ -456,7 +501,7 @@ class NotificationService {
       presentBadge: false,
       presentSound: true,
     );
-    const details = NotificationDetails(android: androidDetails, iOS: iosDetails);
+    const details = NotificationDetails(android: friendAndroidDetails, iOS: iosDetails);
     final text = friendNotificationText(
       await _level(),
       name: name,
@@ -505,8 +550,8 @@ class NotificationService {
 
   /// Cancel the message notifications (2026-12-17). Never the plugin's
   /// cancelAll: on Android that is NotificationManager.cancelAll for the whole
-  /// package, and the ringing call's notification (flutter_callkit_incoming,
-  /// channel callkit_incoming_channel_id) is one of the package's — it went
+  /// package, and the ringing call's notification (then flutter_callkit_incoming;
+  /// now flutter_native_callkit, channel nck_incoming_v1) is one of the package's — it went
   /// with the messages, and the Telecom call rang on with nothing to answer
   /// it (Galaxy, 2026-12-17: a touch on the heads-up pulled the shade, the app
   /// resumed, the notification was gone 3 ms later). On Android only the
@@ -541,7 +586,10 @@ class NotificationService {
       ];
 
   /// Cancel notifications for a specific conversation.
+  /// The tag is the one it was posted with ([kAppNotificationTag], Android;
+  /// ignored elsewhere): an untagged cancel could take a call's notification
+  /// whose id the hash happens to equal (D-27).
   Future<void> cancelForConversation(String conversationId) async {
-    await _plugin.cancel(conversationId.hashCode);
+    await _plugin.cancel(conversationId.hashCode, tag: kAppNotificationTag);
   }
 }

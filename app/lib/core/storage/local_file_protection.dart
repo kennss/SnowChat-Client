@@ -20,7 +20,15 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-11-11
-/// @lastUpdated 2026-12-01 (SC-22 remainder: purge() also empties what the pickers, the camera and the recorder
+/// @lastUpdated 2026-12-20 (code re-review R2-3: on iOS the purge no longer empties the whole tmp/ — it deletes only what
+///              SnowChat and its pickers put there: image_picker_* (every image_picker output, gallery and camera), the
+///              contents of the document picker's `<bundle id>-Inbox` (file_picker imports through it) and snowchat_picked/
+///              (adoptPickerOutput: a file_picker document is moved there the moment the picker returns it, out of tmp/
+///              where it kept its original name). Anything else in tmp/ is the system's and is left alone, so an item
+///              that cannot be deleted no longer fails every wipe and start; deleteIfTemporary also removes an adopted
+///              file's folder). Earlier the same day (purgeChecked(): the same purge, but a file it could not delete (or a folder it could not
+///              list) is reported — the account wipe must not pass with a plaintext copy left (account-switch isolation
+///              code review F4); purge() is unchanged for start-up). Earlier 2026-12-01 (SC-22 remainder: purge() also empties what the pickers, the camera and the recorder
 ///              leave — iOS tmp/ and voice_*.wav, Android file_picker/, scaled_*, image_picker leftovers and voice_*.wav;
 ///              deleteIfTemporary() for the send paths). Earlier 2026-11-29 (SC-22: ShareTempFiles — the decrypted copy a share needs lives in its own
 ///              folder under the temporary directory, gets the attachment protection class and is deleted
@@ -38,8 +46,11 @@
 ///  - AttachmentStorage.protectFile(path): enforce the class on a copied file
 ///  - AttachmentStorage.purgeContents(): delete every file in the dir (fresh DB)
 ///  - ShareTempFiles.share(): a protected temporary copy for one share, deleted when it returns
-///  - ShareTempFiles.purge(): delete every share copy and picker / camera / recorder leftover (start-up, reset)
+///  - ShareTempFiles.purge(): delete every share copy and picker / camera / recorder leftover (start-up); never throws
+///  - ShareTempFiles.purgeChecked(): the same, throwing when anything could not be deleted or listed (the account wipe)
 ///  - ShareTempFiles.deleteIfTemporary(path): delete a picker / camera / recorder output once kept or given up
+///  - ShareTempFiles.adoptPickerOutput(path): iOS — move a picked document out of tmp/ into snowchat_picked/ (a name
+///    the purge knows); elsewhere the path as it is
 library;
 
 import 'dart:io';
@@ -263,6 +274,8 @@ class ShareTempFiles {
 
   /// The iOS per-process tmp/ folder, where the pickers write their copies
   /// (getTemporaryDirectory is Library/Caches there). Tests point it elsewhere.
+  /// The system keeps items of its own there too: the purge deletes only the
+  /// names below.
   @visibleForTesting
   static Directory Function() pickerTemporaryDirectory = () => Directory.systemTemp;
 
@@ -270,24 +283,56 @@ class ShareTempFiles {
   @visibleForTesting
   static bool Function() isIOS = () => Platform.isIOS;
 
+  /// iOS tmp/: SnowChat's folder for picked documents ([adoptPickerOutput]).
+  static const String pickedDirectoryName = 'snowchat_picked';
+
+  /// iOS tmp/: every file image_picker returns (FLTImagePickerPhotoAssetUtil
+  /// temporaryFilePath: `image_picker_<GUID><suffix>` — gallery, camera, video).
+  static const String _imagePickerPrefix = 'image_picker_';
+
+  /// iOS tmp/: the document picker's import folder (`<bundle id>-Inbox`), where
+  /// a picked document is copied before file_picker moves it into tmp/.
+  static const String _documentInboxSuffix = '-Inbox';
+
   static final RegExp _uuidName = RegExp(
       r'^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$', caseSensitive: false);
   static final RegExp _voiceName = RegExp(r'^voice_\d+\.wav$');
 
   /// Delete every share copy left behind and share_plus's Android cache, and
   /// (SC-22) every plaintext the pickers, the camera and the recorder left in
-  /// the app's temporary folders: iOS — everything in tmp/ (picker copies keep
-  /// their original names, so no pattern can tell them) and voice_*.wav in
+  /// the app's temporary folders: iOS — in tmp/, image_picker_* files, the
+  /// contents of the document picker's *-Inbox folder and of snowchat_picked/
+  /// (file_picker documents, [adoptPickerOutput]), and voice_*.wav in
   /// Library/Caches; Android — file_picker/, scaled_*, image_picker's UUID
   /// folders and image_picker* files, and voice_*.wav in the cache directory.
-  /// Returns the number of entries removed. Never throws.
-  static Future<int> purge() async {
+  /// Nothing else is touched: the system's own items in tmp/ are left alone
+  /// (code re-review R2-3). Returns the number of entries removed. Never
+  /// throws.
+  static Future<int> purge() async => (await _purge()).removed;
+
+  /// [purge] for the account wipe: throws a [FileSystemException] (naming
+  /// counts only) when one of the entries above could not be deleted or a
+  /// folder could not be listed — a plaintext copy left behind must fail the
+  /// wipe. An item of the system's in iOS tmp/ is not one of them.
+  static Future<int> purgeChecked() async {
+    final result = await _purge();
+    if (result.failures > 0) {
+      throw FileSystemException('${result.failures} temporary entr${result.failures == 1 ? 'y' : 'ies'} not purged');
+    }
+    return result.removed;
+  }
+
+  static Future<({int removed, int failures})> _purge() async {
     var removed = 0;
+    var failures = 0;
     void delete(FileSystemEntity entity) {
       try {
         entity.deleteSync(recursive: true);
         removed++;
       } catch (e) {
+        // Gone meanwhile (another purge, the share's own cleanup): not a failure.
+        if (!entity.existsSync()) return;
+        failures++;
         debugPrint('[FileProtection] ❌ temporary file not purged: ${e.runtimeType}');
       }
     }
@@ -316,30 +361,86 @@ class ShareTempFiles {
       }
       if (isIOS()) {
         final pickerTmp = pickerTemporaryDirectory();
-        if (pickerTmp.existsSync()) pickerTmp.listSync(followLinks: false).forEach(delete);
+        if (pickerTmp.existsSync()) {
+          for (final entity in pickerTmp.listSync(followLinks: false)) {
+            final name = p.basename(entity.path);
+            if (entity is File && name.startsWith(_imagePickerPrefix)) {
+              delete(entity);
+            } else if (entity is Directory &&
+                (name == pickedDirectoryName || name.endsWith(_documentInboxSuffix))) {
+              // The folder stays (the system recreates the inbox anyway);
+              // what the pickers put in it goes.
+              entity.listSync(followLinks: false).forEach(delete);
+            }
+          }
+        }
       }
     } catch (e) {
+      failures++;
       debugPrint('[FileProtection] ❌ temporary files purge failed: ${e.runtimeType}');
     }
-    return removed;
+    return (removed: removed, failures: failures);
   }
 
   /// SC-22: delete [path] — a picker, camera or recorder output — once it has
   /// been copied to its kept place or its send was given up. Only a file
   /// inside the app's temporary folders is touched (a path anywhere else is
-  /// someone else's file). Never throws.
+  /// someone else's file); an adopted document's own folder in
+  /// snowchat_picked/ goes with it. Never throws.
   static Future<void> deleteIfTemporary(String path) async {
     try {
-      final target = p.normalize(File(path).absolute.path);
+      final target = _canonical(path);
       final roots = [
-        p.normalize((await temporaryDirectory()).absolute.path),
-        if (isIOS()) p.normalize(pickerTemporaryDirectory().absolute.path),
+        _canonical((await temporaryDirectory()).path),
+        if (isIOS()) _canonical(pickerTemporaryDirectory().path),
       ];
       if (!roots.any((r) => p.isWithin(r, target))) return;
       final file = File(target);
       if (file.existsSync()) file.deleteSync();
+      if (isIOS()) {
+        final picked = p.join(_canonical(pickerTemporaryDirectory().path), pickedDirectoryName);
+        final folder = Directory(p.dirname(target));
+        if (p.dirname(folder.path) == picked && folder.existsSync()) folder.deleteSync(recursive: true);
+      }
     } catch (e) {
       debugPrint('[FileProtection] ❌ temporary file not deleted: ${e.runtimeType}');
+    }
+  }
+
+  /// iOS: file_picker moves a picked document into tmp/ under its original
+  /// name, which no purge can tell from the system's items. The moment the
+  /// picker returns it, it is moved into a folder of its own in
+  /// snowchat_picked/ (same volume: a rename) and that path is used from then
+  /// on — the purge and [deleteIfTemporary] know it. A path outside tmp/,
+  /// already adopted, or on another platform (Android's file_picker copies
+  /// into its own cache folder, which the purge knows) is returned as it is;
+  /// so is one that cannot be moved (logged; [deleteIfTemporary] still deletes
+  /// it after its send).
+  static Future<String> adoptPickerOutput(String path) async {
+    if (!isIOS()) return path;
+    try {
+      final root = _canonical(pickerTemporaryDirectory().path);
+      final target = _canonical(path);
+      final picked = p.join(root, pickedDirectoryName);
+      if (!p.isWithin(root, target) || p.isWithin(picked, target)) return path;
+      final folder = Directory(p.join(picked, _randomFolderName()));
+      folder.createSync(recursive: true);
+      return File(target).renameSync(p.join(folder.path, p.basename(target))).path;
+    } catch (e) {
+      debugPrint('[FileProtection] ❌ picked file not moved: ${e.runtimeType}');
+      return path;
+    }
+  }
+
+  /// [path] absolute and normalised, its symbolic links resolved when it
+  /// exists: iOS names the same container as /var/… and /private/var/…, and a
+  /// plugin and Dart need not agree on which.
+  static String _canonical(String path) {
+    final normal = p.normalize(File(path).absolute.path);
+    try {
+      return File(normal).resolveSymbolicLinksSync();
+    } catch (_) {
+      return normal;
     }
   }
 

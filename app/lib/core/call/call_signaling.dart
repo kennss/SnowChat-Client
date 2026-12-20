@@ -5,7 +5,18 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-04-17
-/// @lastUpdated 2026-12-15 (a call signal waits for the connection before it is sealed — the ratchet does not move
+/// @lastUpdated 2026-12-19 (device test P4, review round 7 (dynamic R7-2): every send is bound to the account it was
+///              started for (actingAccount — the session's account when it is the provider container's); after the
+///              connection wait and right before the ratchet moves, that account must still be the one the reader
+///              gives, else the send ends gone with nothing sealed (a signal of a disposed signaling still goes when
+///              the same account signed in again — only another account, or none, stops it). Review round 6 (static R6-2): every signal is handed on through one
+///              delivery (_deliver) that does nothing once this signaling is disposed — the organisation-refused
+///              invite added to the closed stream before, and its StateError was taken for a decrypt failure; a
+///              disposed signaling recovers nothing (no session archive or reset, no retry receipt). Review round 5: injectEnvelope(onRead:) hands the decrypted event to the
+///              reader that asked for it before the dispatch — a window's take keeps the invite's caller and call id
+///              even when this signaling was disposed meanwhile (a sign-in state flip rebuilds it); a disposed
+///              signaling dispatches nothing and no longer reports the closed stream as a dispatch error, which
+///              reset the sender's session). Earlier 2026-12-15 (a call signal waits for the connection before it is sealed — the ratchet does not move
 ///              for a signal that never leaves; signals to one recipient go one at a time in order; a send whose
 ///              call is gone (cancel) stops and answers SendResult.gone(); call_answer / rtc_offer / rtc_answer sent
 ///              with no ack (ACK_TIMEOUT — the socket is dropped and made again first) or dropped after sealing go
@@ -43,7 +54,9 @@
 ///  - CallSignaling.onSignalingEvent: stream of unsealed inner events
 ///  - CallSignaling._dispatch(): decrypt incoming envelope + dispatch by type
 ///  - CallSignaling.injectEnvelope(): Phase I FCM Voice Push path — feed pending
-///    envelope into same decrypt / dispatch logic as the socket path
+///    envelope into same decrypt / dispatch logic as the socket path; onRead gets the event read (review round 5)
+///  - CallSignaling._deliver(): hand a read signal on — nothing once disposed (review round 6)
+///  - _SendBudget.accountGone: review 7 — the account a send was started for is not the one acting now
 
 import 'dart:async';
 import 'dart:convert';
@@ -113,7 +126,9 @@ class CallSignaling {
     required Future<bool> Function(String snowId) isBlocked,
     this.onPeerOrgProof,
     this.refuseUnconfirmed,
-  })  : _sessionManager = sessionManager,
+    String? Function()? actingAccount,
+  })  : _actingAccount = actingAccount,
+        _sessionManager = sessionManager,
         _sealedSenderService = sealedSenderService,
         _senderCertificateManager = senderCertificateManager,
         _socketManager = socketManager,
@@ -123,6 +138,16 @@ class CallSignaling {
   }
 
   final SignalSessionManager _sessionManager;
+
+  /// Device test P4, review round 7 (dynamic R7-2): the account a signal may
+  /// be sent for now — the session's account when it is the provider
+  /// container's, else null (providers.dart, actingCallAccount). Each send is
+  /// bound to the account read when it starts; it goes only while the reader
+  /// still gives that account — after its connection wait and right before
+  /// the ratchet moves (a signal of an account that is not signed in any more
+  /// never goes out on a socket another login connected). Null: not checked
+  /// (tests that model no account).
+  final String? Function()? _actingAccount;
 
   /// Stage 4 (design 2026-12-08 §6.4): the organisation proof a call_invite
   /// carries, handed over (with its authenticated sender) before the invite is
@@ -237,7 +262,12 @@ class CallSignaling {
     Future<void>? waitUntil,
     Duration connectWait = defaultConnectWait,
   }) {
-    final budget = _SendBudget(connectWait: connectWait, cancel: cancel, waitUntil: waitUntil);
+    final budget = _SendBudget(
+      connectWait: connectWait,
+      cancel: cancel,
+      waitUntil: waitUntil,
+      actingAccount: _actingAccount,
+    );
     final previous = _sendChains[recipientSnowchatId] ?? Future<void>.value();
     final result = previous.then((_) => _sendInTurn(
           recipientSnowchatId: recipientSnowchatId,
@@ -287,13 +317,17 @@ class CallSignaling {
     required _SendBudget budget,
   }) async {
     try {
-      if (budget.gone) return const SendResult.gone();
+      if (budget.gone || budget.accountGone) return const SendResult.gone();
       if (!await _connected(budget)) return _notSent(budget);
+      // Review round 7 (R7-2): the account it was started for, still.
+      if (budget.accountGone) return _accountGoneResult(eventType);
       final first = await _seal(
         recipientSnowchatId: recipientSnowchatId,
         eventType: eventType,
         innerPayload: innerPayload,
+        budget: budget,
       );
+      if (first == null) return _accountGoneResult(eventType);
       if (budget.gone) return const SendResult.gone();
       final result = await _transmitWithResend(first, budget);
       if (result.errorCode != recipientKeyChangedCode) return result;
@@ -309,11 +343,14 @@ class CallSignaling {
       }
       if (budget.gone) return const SendResult.gone();
       if (!await _connected(budget)) return _notSent(budget);
+      if (budget.accountGone) return _accountGoneResult(eventType);
       final second = await _seal(
         recipientSnowchatId: recipientSnowchatId,
         eventType: eventType,
         innerPayload: innerPayload,
+        budget: budget,
       );
+      if (second == null) return _accountGoneResult(eventType);
       if (budget.gone) return const SendResult.gone();
       return await _transmitWithResend(second, budget);
     } finally {
@@ -326,6 +363,13 @@ class CallSignaling {
   Future<bool> _connected(_SendBudget budget) {
     if (budget.over) return Future.value(_socketManager.isReadyToSend);
     return _socketManager.waitConnected(timeout: budget.connectWait, cancel: budget.ended);
+  }
+
+  /// Review round 7 (R7-2): the account the send was started for is not the
+  /// one acting now — nothing sealed, nothing sent.
+  SendResult _accountGoneResult(String eventType) {
+    debugPrint('[CallSignaling] $eventType: its account is not signed in any more — not sent');
+    return const SendResult.gone();
   }
 
   SendResult _notSent(_SendBudget budget) => budget.gone
@@ -344,6 +388,7 @@ class CallSignaling {
     if (!resendableSignals.contains(sealed.eventType)) return first;
     if (budget.gone) return const SendResult.gone();
     if (!await _connected(budget)) return budget.gone ? const SendResult.gone() : first;
+    if (budget.accountGone) return _accountGoneResult(sealed.eventType);
     debugPrint('[CallSignaling] ${sealed.eventType}: sending the same envelope once more ($code)');
     final second = await _transmit(sealed);
     if (second.errorCode == ackTimeoutCode) {
@@ -352,11 +397,14 @@ class CallSignaling {
     return second;
   }
 
-  /// Steps 1-5: everything up to the envelope. The ratchet moves here.
-  Future<_SealedSignal> _seal({
+  /// Steps 1-5: everything up to the envelope. The ratchet moves here. Null
+  /// (review round 7): the account the send was started for stopped acting
+  /// before the ratchet moved — nothing sealed.
+  Future<_SealedSignal?> _seal({
     required String recipientSnowchatId,
     required String eventType,
     required Map<String, dynamic> innerPayload,
+    required _SendBudget budget,
   }) async {
     // Step 1: Ensure session
     await _sessionManager.ensureSession(recipientSnowchatId);
@@ -388,6 +436,9 @@ class CallSignaling {
     // Step 3: Double Ratchet encrypt
     final deviceId =
         await _sessionManager.getDeviceIdForRecipient(recipientSnowchatId);
+    // Review round 7 (R7-2): right before the ratchet moves, the account again
+    // (the steps above awaited).
+    if (budget.accountGone) return null;
     final drResult = await _sessionManager.encrypt(
       recipientSnowchatId,
       deviceId,
@@ -519,7 +570,11 @@ class CallSignaling {
   }
 
   /// Incoming: envelope unseal → DR decrypt → parse inner JSON → emit on stream.
-  Future<void> _onIncoming(Map<String, dynamic> data, {DateTime? queuedAt}) async {
+  Future<void> _onIncoming(
+    Map<String, dynamic> data, {
+    DateTime? queuedAt,
+    void Function(CallSignalingEvent event)? onRead,
+  }) async {
     // [Main thread yield — 2026-04-19]
     // If SocketManager calls this function immediately from the socket.on('sealed_call_signaling', ...)
     // callback, an envelope batch (e.g. ICE flood) holds the main thread serially →
@@ -663,7 +718,7 @@ class CallSignaling {
         // invite already — the app closes it, silently (CallService).
         final callId = innerData['callId'];
         if (type == 'call_invite' && callId is String && callId.isNotEmpty) {
-          _eventController.add(CallSignalingEvent(
+          _deliver(CallSignalingEvent(
             type: type,
             senderSnowchatId: senderId,
             data: {'callId': callId},
@@ -675,16 +730,31 @@ class CallSignaling {
         return;
       }
 
-      _eventController.add(CallSignalingEvent(
+      final event = CallSignalingEvent(
         type: type,
         senderSnowchatId: senderId,
         data: innerData,
         timestamp: timestamp,
         queuedAt: queuedAt,
-      ));
+      );
+      // Device test P4, review round 5: the reader that asked for this
+      // envelope (a window's take, injectEnvelope(onRead:)) gets what was read
+      // before the dispatch — a signaling disposed meanwhile (the sign-in state
+      // flipped) dispatches nothing, and the invite it read must not vanish
+      // with it (the pending list it came from is taken on the server).
+      onRead?.call(event);
+      _deliver(event);
     } catch (e) {
       // Don't log event type/content — Zero-Trace §23
       debugPrint('[CallSignaling] dispatch error: ${e.runtimeType} after ${sw.elapsedMilliseconds}ms');
+      // Review round 6 (static R6-2): a disposed signaling (the sign-in state
+      // flipped) recovers nothing — no session archive or reset, no retry
+      // receipt: its session is gone, and what failed here may be the
+      // teardown itself, not the sender's ratchet.
+      if (_disposed) {
+        debugPrint('[CallSignaling] signaling disposed — no recovery');
+        return;
+      }
       // X1: nothing goes back to an account this user blocked — no session
       // reset, no retry receipt.
       final from = senderId;
@@ -777,8 +847,18 @@ class CallSignaling {
   ///
   /// [queuedAt]: the server's time of a signal that waited in the 1:1 queue
   /// (MessageQueue); it rides on the event as [CallSignalingEvent.queuedAt].
-  Future<void> injectEnvelope(String envelopeBase64, {DateTime? queuedAt}) async {
-    await _onIncoming({'envelope': envelopeBase64}, queuedAt: queuedAt);
+  ///
+  /// [onRead] (review round 5): called with the decrypted event just before it
+  /// is dispatched — also when this signaling was disposed meanwhile and
+  /// dispatches nothing (a window's take keeps the invite's caller and call id
+  /// so the window's end can still be answered). Not called for a signal that
+  /// is dropped (self-sent, blocked, refused by the organisation, unreadable).
+  Future<void> injectEnvelope(
+    String envelopeBase64, {
+    DateTime? queuedAt,
+    void Function(CallSignalingEvent event)? onRead,
+  }) async {
+    await _onIncoming({'envelope': envelopeBase64}, queuedAt: queuedAt, onRead: onRead);
   }
 
   /// Clear the envelope dedup cache. Called from CallService._cleanup() at
@@ -918,7 +998,25 @@ class CallSignaling {
     _sentCache[hash] = entry;
   }
 
+  /// Review round 6 (static R6-2): every signal this signaling hands on goes
+  /// through here — the main dispatch and the organisation-refused invite
+  /// alike. Disposed: nobody listens any more — read but not dispatched, and
+  /// no "dispatch error" either (an add to the closed stream threw, and the
+  /// catch treated it as a decrypt failure and reset the sender's session).
+  void _deliver(CallSignalingEvent event) {
+    if (_disposed || _eventController.isClosed) {
+      debugPrint('[CallSignaling] signaling disposed — signal read, not dispatched');
+      return;
+    }
+    _eventController.add(event);
+  }
+
+  /// Set synchronously when [dispose] starts: a read still in flight then
+  /// dispatches nothing and recovers nothing.
+  bool _disposed = false;
+
   Future<void> dispose() async {
+    _disposed = true;
     await _subscription.cancel();
     await _eventController.close();
   }
@@ -998,7 +1096,9 @@ class _SendBudget {
     required this.connectWait,
     Future<void>? cancel,
     Future<void>? waitUntil,
-  }) {
+    String? Function()? actingAccount,
+  })  : _actingAccount = actingAccount,
+        _account = actingAccount?.call() {
     _timer = Timer(connectWait, _end);
     cancel?.then((_) => _cancel(), onError: (Object _) => _cancel());
     waitUntil?.then((_) => _end(), onError: (Object _) => _end());
@@ -1006,6 +1106,20 @@ class _SendBudget {
 
   final Duration connectWait;
   late final Timer _timer;
+
+  /// Review round 7 (R7-2): the reader of the account acting now, and the one
+  /// it gave when the send started (CallSignaling._actingAccount).
+  final String? Function()? _actingAccount;
+  final String? _account;
+
+  /// Whether the send may not go: it was started with no account acting, or
+  /// the account acting now is another one (or none). False with no reader.
+  bool get accountGone {
+    final reader = _actingAccount;
+    if (reader == null) return false;
+    final started = _account;
+    return started == null || reader() != started;
+  }
   final Completer<void> _ended = Completer<void>();
   bool _gone = false;
 

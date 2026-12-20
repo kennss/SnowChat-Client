@@ -3,7 +3,27 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-03-29
-/// @lastUpdated 2026-12-15 (in-app AI removed — the note on the AI model download is gone). Earlier 2026-12-11 (QA-5: DeviceReplacedGate under the app lock; a deviceReplaced token event is kept (noteDeviceReplaced) and the expiredHard recovery never logs in while it stands). Earlier 2026-12-10 (watches gv2JoinRequestNotifierProvider — a join request that starts waiting is notified to
+/// @lastUpdated 2026-12-20 (account-switch isolation, design Documentation/TO-DO/2026-12-19-account-switch-isolation-design.md:
+///              WipeIncompleteGate covers the app — the app lock included — while a wipe that did not finish waits for
+///              Try again; start-up's wipeIncomplete outcome shows only that screen; the phone's account data is
+///              computed once per container once the database opens, for the app lock (§4.2, §4.4, §4.7)).
+///              Earlier 2026-12-19 (device test P4, review round 9: the token event handler catches up a deviceReplaced
+///              refusal of the start-up through TokenManager.deviceReplacedRefused, as it does hardExpired — the event
+///              reached no listener, so neither DeviceReplacedGate nor the kept fact followed, and the next cold start
+///              logged in by itself (R9-D1); the expiredHard recovery runs no fallback (SnackBar + /welcome,
+///              SystemNavigator.pop) once the manager is closed or the container gone — a login refused by the
+///              closed manager, or one failed while the reset ran, is not a failed re-auth (R9-D2)).
+///              Earlier 2026-12-19 (review round 8: the socket's security alert is securityAlertListenerProvider, one
+///              subscription per provider container cancelled on dispose — SnowChatApp listened in build before, one
+///              more subscription and one more dialog per alert on every rebuild).
+///              Earlier 2026-12-19 (device test P4, review round 8, R8-1: the token event handling — the expiredHard recovery and
+///              QA-5's deviceReplaced fact — is tokenEventHandlerProvider, one per provider container: it subscribes to
+///              that container's TokenManager and cancels on dispose, the re-auth dedup goes with it. A container
+///              restarted by RestartWidget (Reset App, every account change) handled none of its manager's events
+///              before: the process-wide flags _tokenEventListenerRegistered / _autoReauthInflight are gone).
+///              Earlier 2026-12-19 (the VoIP native bridge is gone — CallKitManager, the call plugin's one listener in this
+///              engine, is built at start instead: design Documentation/TO-DO/2026-12-18-native-callkit-design.md §8.1).
+///              Earlier 2026-12-15 (in-app AI removed — the note on the AI model download is gone). Earlier 2026-12-11 (QA-5: DeviceReplacedGate under the app lock; a deviceReplaced token event is kept (noteDeviceReplaced) and the expiredHard recovery never logs in while it stands). Earlier 2026-12-10 (watches gv2JoinRequestNotifierProvider — a join request that starts waiting is notified to
 ///              this admin). Earlier 2026-12-09 (AccountSuspendedGate under UpdateRequiredGate; an expiredHard whose re-auth finds the
 ///              account suspended navigates nowhere — stage 3-3; an expiredHard of the start-up, emitted before the
 ///              listener existed, is caught up through TokenManager.hardExpired). Earlier 2026-12-09 (no sealed sender auto-init watch — the service is derived from the token, B-1). Earlier 2026-12-06 (SC-61: the expiredHard listener does nothing once the TokenManager is
@@ -57,6 +77,9 @@
 ///  - SnowChatApp: app root ConsumerWidget, configures MaterialApp.router
 ///  - snowTheme(): factory for Material ThemeData based on dark mode
 ///  - rootScaffoldMessengerKey: global ScaffoldMessenger handle (app-level SnackBars)
+///  - tokenEventHandlerProvider: one container's TokenManager events — the expiredHard recovery, QA-5's deviceReplaced
+///  - securityAlertListenerProvider: one container's socket security alert (unauthorized login attempt) dialog
+///  - _showSecurityAlert(): the security alert dialog on the root navigator
 
 import 'dart:async';
 
@@ -65,6 +88,7 @@ import 'package:flutter/services.dart' show SystemNavigator;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../core/security/keyguard_overlay.dart';
 import '../core/storage/secure_storage.dart';
+import 'device_account.dart' show accountDataProbeAtStartProvider;
 import 'app_lock_gate.dart';
 import 'update_required_gate.dart';
 import 'account_suspended_gate.dart';
@@ -81,6 +105,7 @@ import 'providers.dart';
 import 'push_tap_routing.dart';
 import 'router.dart';
 import 'startup_waiting_screen.dart';
+import 'wipe_incomplete_gate.dart';
 
 /// At /call → idle transition, finish the Activity if the keyguard is
 /// still locked; otherwise just pop /call.
@@ -110,23 +135,239 @@ final securityAlertNavigatorKey = rootNavigatorKey;
 /// lifecycle. Wired to MaterialApp.scaffoldMessengerKey.
 final rootScaffoldMessengerKey = GlobalKey<ScaffoldMessengerState>();
 
-/// 2026-05-07 Auto re-auth dedup flag.
+/// Device test P4, review round 8 (R8-1): the token event handling of ONE
+/// provider container — the expiredHard recovery (2026-05-07: a silent
+/// challenge-response re-auth first, else the SnackBar and /welcome, or
+/// SystemNavigator.pop() in the background) and QA-5's deviceReplaced fact.
 ///
-/// `expiredHard` event listener (below) tries challenge-response re-auth first
-/// using the local identity (Keystore/Keychain). Multiple expiredHard fires
-/// (e.g. simultaneous API call failures all hitting 401 in the same window)
-/// would otherwise spawn parallel authenticate() calls. This guard ensures
-/// only the first one runs; the rest noop until it settles.
-bool _autoReauthInflight = false;
+/// It subscribes to THIS container's TokenManager and cancels in onDispose.
+/// Before, the subscription was made once per process (a top-level flag set by
+/// the first SnowChatApp build), so a container started by
+/// RestartWidget.restartRoot — Reset App since 2026-08-04, and since review 7
+/// every restore or sign-up of another account — never had one: its
+/// TokenManager's expiredHard and deviceReplaced reached nobody, while the one
+/// subscription left pointed at the disposed container's manager. Watched by
+/// SnowChatApp once start-up is done (2026-05-07 +267: one subscription per
+/// container, not one per build — a build-time listen had piled up ~40).
+final tokenEventHandlerProvider = Provider<void>((ref) {
+  final tokenManager = ref.watch(tokenManagerProvider);
+  final secureStorage = ref.read(secureStorageProvider);
+  var disposed = false;
 
-/// 2026-05-07 (+267) — one-shot guard for the expiredHard event listener.
-/// `events.listen()` was previously called inside `build()`, so every Riverpod
-/// rebuild of SnowChatApp added another listener; in the field a single
-/// expiredHard fired ~40 redundant listener invocations (Galaxy logcat
-/// 22:14:48). The flag below makes registration idempotent — only the first
-/// build path subscribes; the subscription lives for the app lifetime so
-/// no `cancel` path is needed.
-bool _tokenEventListenerRegistered = false;
+  // 2026-05-07 auto re-auth dedup, per container: several expiredHard events
+  // in one window (simultaneous API calls all hitting 401) would otherwise
+  // start parallel authenticate() calls — only the first runs; the rest do
+  // nothing until it settles.
+  var autoReauthInflight = false;
+
+  // 2026-05-07 (refresh-race recovery) — a server-side false-positive family
+  // revoke (publish-before-subscribe race, fixed in RefreshTokenManager
+  // 2026-05-07) used to bounce both iPhone and Galaxy users all the way to
+  // the onboarding screen even though the local identity (Keystore/Keychain)
+  // was intact; only a manual swipe-restart recovered.
+  //
+  // The right way — try challenge-response re-auth FIRST, before the
+  // SnackBar / /welcome. The local identity outlives a token wipe (it lives
+  // in secure storage, not in TokenManager state), so any 3x refresh failure
+  // recovers silently as long as the server is reachable and the user has
+  // not actually logged out. Fallback (no local identity, or the re-auth
+  // fails): SnackBar + /welcome, where the user restores from the recovery
+  // phrase or creates a fresh identity.
+  //
+  // TokenManager cleared its snapshot before emitting expiredHard, so
+  // authenticate() goes through the auth-exempt /auth/challenge +
+  // /auth/verify pair (api_client.dart) — no recursive ensureFresh deadlock.
+  Future<void> recoverSession() async {
+    // SC-61: the app reset closed the manager — no login now.
+    if (disposed || tokenManager.isClosed) return;
+    // QA-5: another phone took the account — logging in here by itself
+    // would take it back or warn that phone; the user decides on the screen
+    // that says so (DeviceReplacedGate).
+    if (deviceReplaced.value) return;
+    if (autoReauthInflight) {
+      debugPrint('[TokenManager:expiredHard] auto re-auth already '
+          'in-flight — second event suppressed');
+      return;
+    }
+    autoReauthInflight = true;
+    try {
+      // (1) Local identity check. SnowChat's identity persists in the
+      // Keystore/Keychain, unaffected by TokenManager.clear(). If it is
+      // there, automatic re-auth via challenge-response is possible.
+      final hasLocal = await ref.read(identityManagerProvider).hasIdentity();
+
+      // SC-61: closed while the identity was being checked; or the
+      // container went (a restart) — its successor handles its own manager.
+      if (disposed || tokenManager.isClosed) return;
+      if (hasLocal) {
+        try {
+          final snapshot = await ref.read(authServiceProvider).authenticate();
+          // The container went while the login ran: its manager takes no
+          // login — closed, it logs that session out on the server (R-08)
+          // and refuses it, so nothing is stored for the next container.
+          if (disposed) tokenManager.close();
+          await tokenManager.setFromLogin(snapshot);
+          debugPrint('[TokenManager:expiredHard] auto re-auth '
+              'succeeded — staying on current route, no UI change');
+          return;
+        } on TokenManagerClosed {
+          // R9-D2: the reset closed the manager (SC-61) or the container went
+          // while the login ran — the login was refused (and ended, R-08).
+          // The reset or the next container owns what happens next: no
+          // SnackBar, no /welcome, no SystemNavigator.pop.
+          debugPrint('[TokenManager:expiredHard] auto re-auth refused — '
+              'manager closed, no fallback');
+          return;
+        } on AccountSuspended {
+          // Stage 3-3: AccountSuspendedGate covers the app; nothing is
+          // navigated or closed — the account may be resumed.
+          debugPrint('[TokenManager:expiredHard] account suspended');
+          return;
+        } catch (e) {
+          debugPrint('[TokenManager:expiredHard] auto re-auth '
+              'failed: ${e.runtimeType} — falling back');
+          // fall through to fallback flow
+        }
+      } else {
+        debugPrint('[TokenManager:expiredHard] no local identity — '
+            'going to /welcome');
+      }
+      // R9-D2: the reset closed the manager while the login ran (it failed
+      // offline, say) — the reset owns what happens next (SC-61); a gone
+      // container's successor handles its own manager.
+      if (disposed || tokenManager.isClosed) return;
+
+      // Fallback. Behavior depends on app lifecycle:
+      //
+      // FG (resumed):
+      //   SnackBar + router.go('/welcome'). User sees the message and the
+      //   welcome screen takes them through Restore-from-Backup or fresh
+      //   identity creation.
+      //
+      // BG (paused/inactive/hidden/detached):
+      //   router.go() is silently dropped because the framework is not
+      //   painting frames; the user would resume to a /chat screen with
+      //   broken auth state and the SnackBar already gone (Galaxy field
+      //   report 2026-05-07). Instead SystemNavigator.pop() exits the app
+      //   cleanly. The next launch goes through cold start, which always
+      //   tries challenge re-auth via the secure-storage identity, and
+      //   recovers transparently when the original failure was transient
+      //   (a network blip during the BG proactive refresh).
+      final lifecycle = WidgetsBinding.instance.lifecycleState;
+      final isResumed = lifecycle == AppLifecycleState.resumed;
+      if (!isResumed) {
+        debugPrint('[TokenManager:expiredHard] app in $lifecycle — '
+            'SystemNavigator.pop() so cold-start recovers');
+        try {
+          await SystemNavigator.pop();
+        } catch (e) {
+          debugPrint('[TokenManager:expiredHard] pop failed: $e');
+        }
+        return;
+      }
+      final messenger = rootScaffoldMessengerKey.currentState;
+      messenger?.showSnackBar(
+        const SnackBar(
+          content: Text('Session expired. Please log in again.'),
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
+      // This container's router, read now (it is rebuilt when the onboarded
+      // state changes). Deferred so the SnackBar gets a frame before the
+      // route change.
+      final router = ref.read(routerProvider);
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (disposed) return;
+        try {
+          router.go('/welcome');
+        } catch (e) {
+          debugPrint('[TokenManager:expiredHard] nav failed: $e');
+        }
+      });
+    } finally {
+      autoReauthInflight = false;
+    }
+  }
+
+  final sub = tokenManager.events.listen((event) async {
+    if (event.type == TokenEventType.deviceReplaced) {
+      // QA-5: kept, so a restart does not log in by itself either.
+      await noteDeviceReplaced(secureStorage);
+      return;
+    }
+    if (event.type != TokenEventType.expiredHard) return;
+    await recoverSession();
+  });
+  ref.onDispose(() {
+    disposed = true;
+    sub.cancel();
+  });
+
+  // R9-D1 (QA-5): a deviceReplaced emitted during start-up — another phone
+  // took the account while this one was closed, and start-up's first
+  // authenticated request was refused — reached no listener. Caught up here,
+  // once per container, BEFORE the expiredHard catch-up: noteDeviceReplaced
+  // raises deviceReplaced at once (before its first await), so a recovery
+  // started below logs nothing in by itself.
+  if (tokenManager.deviceReplacedRefused) unawaited(noteDeviceReplaced(secureStorage));
+
+  // An expiredHard emitted during start-up — a refresh the server refused
+  // before this handler existed (a session ended while the app was closed,
+  // an account suspended) — was lost: the app sat with no tokens and never
+  // logged in again. Caught up here, once per container.
+  if (tokenManager.hardExpired) unawaited(recoverSession());
+});
+
+/// The socket's unauthorized_login_attempt alert of ONE provider container:
+/// a dialog that tells the user another device tried to sign in to the
+/// account. It subscribes to THIS container's SocketManager and cancels in
+/// onDispose, so a container restarted by RestartWidget.restartRoot listens to
+/// its own socket and the disposed one's subscription goes with it. Before
+/// (found in review 8), SnowChatApp listened in build — one more subscription
+/// on every rebuild, never cancelled, and one more dialog per alert for each.
+/// Watched by SnowChatApp once start-up is done.
+final securityAlertListenerProvider = Provider<void>((ref) {
+  final socketManager = ref.watch(socketManagerProvider);
+  final sub = socketManager.onUnauthorizedLoginAttempt.listen((_) {
+    _showSecurityAlert();
+  });
+  ref.onDispose(sub.cancel);
+});
+
+/// Shows the security alert dialog on the root navigator, when one is mounted.
+void _showSecurityAlert() {
+  final ctx = securityAlertNavigatorKey.currentContext;
+  if (ctx == null) return;
+  showDialog(
+    context: ctx,
+    barrierDismissible: false,
+    builder: (_) => AlertDialog(
+      backgroundColor: SnowColors.surface,
+      title: const Row(
+        children: [
+          Icon(Icons.warning_amber_rounded, color: SnowColors.error, size: 28),
+          SizedBox(width: 10),
+          Expanded(
+            child: Text('Security Alert',
+                style: TextStyle(color: SnowColors.error, fontSize: 18)),
+          ),
+        ],
+      ),
+      content: const Text(
+        'Another device attempted to access your account.\n\n'
+        'If this wasn\'t you, your recovery phrase may be compromised. '
+        'Consider creating a new identity.',
+        style: TextStyle(color: SnowColors.textSecondary, height: 1.5),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(ctx).pop(),
+          child: const Text('Dismiss'),
+        ),
+      ],
+    ),
+  );
+}
 
 class SnowChatApp extends ConsumerWidget {
   const SnowChatApp({super.key});
@@ -150,6 +391,19 @@ class SnowChatApp extends ConsumerWidget {
 
     return startup.when(
       data: (outcome) {
+        if (outcome == AppStartupOutcome.wipeIncomplete) {
+          // Account-switch isolation §4.4: start-up could not finish a wipe
+          // a dead process left. Nothing is read or wired; Try again runs
+          // start-up again (the marker stays, so it retries the wipe).
+          return MaterialApp(
+            debugShowCheckedModeBanner: false,
+            theme: snowTheme(),
+            home: WipeIncompleteScreen(onRetry: () async {
+              ref.invalidate(appStartupProvider);
+              return true;
+            }),
+          );
+        }
         if (outcome == AppStartupOutcome.waitingForUnlock) {
           // BFU: nothing is read, nothing is wired — a content-free screen
           // that runs startup again once the keychain can be read.
@@ -175,13 +429,19 @@ class SnowChatApp extends ConsumerWidget {
         unawaited(db.customStatement('SELECT 1').catchError((e) {
           debugPrint('[AppStartup] drift pre-warm failed: $e');
         }));
+        // Account-switch isolation §4.2 / §4.7: whether this phone holds an
+        // account's data, computed once per container now that the database
+        // opens — the app lock reads it synchronously.
+        ref.read(accountDataProbeAtStartProvider);
 
         ref.read(pushServiceProvider);  // Push notification listener
         ref.read(voipPushServiceProvider);  // iOS PushKit (Phase E-2)
-        // The VoIP native bridge (snowchat/voip_native: the iOS PushKit
-        // nonce → callId map) stays alive whatever the route. The native
-        // accept fetch is gone (SC-48 §3.5) — Dart fetches the envelopes.
-        ref.read(voipNativeBridgeProvider);
+        // The call plugin's listener in this engine (CallKitManager) from the
+        // start, whatever the route: the plugin replays to a new engine what
+        // it did not get (an answer or a decline made before the engine ran),
+        // and the call notifier reads the rest from the records (design
+        // 2026-12-18 §8.1).
+        ref.read(callKitManagerProvider);
 
         // Group protocol v2: kept alive here so that it is built — and
         // rebuilt — as soon as an account is signed in and the sealed sender
@@ -325,189 +585,17 @@ class SnowChatApp extends ConsumerWidget {
           }
         });
 
-        final sm = ref.read(socketManagerProvider);
-
-        // Phase 11 — TokenManager.events expiredHard handler.
-        //
-        // 2026-05-07 (refresh-race recovery) — server-side false-positive
-        // family revoke (publish-before-subscribe race, fixed in
-        // RefreshTokenManager 2026-05-07) used to bounce both iPhone +
-        // Galaxy callers all the way to onboarding screen even though the
-        // local identity (Keystore/Keychain) was intact. Recovery only via
-        // user manual swipe-restart so cold-start path picks up the
-        // identity again.
-        //
-        // The right way — try challenge-response re-auth FIRST before showing
-        // SnackBar / navigating to /welcome. Local identity persists across
-        // token wipes (it lives in secure storage, not in TokenManager state),
-        // so any 3×-refresh-failure can be silently recovered as long as the
-        // server is reachable and the user hasn't actually logged out.
-        //
-        // Fallback (no local identity OR challenge re-auth fails): existing
-        // behavior — SnackBar + nav to /welcome. User then enters Restore
-        // from Backup or creates a fresh identity.
-        //
-        // The 3× internal refresh exhausted path inside TokenManager already
-        // cleared the TokenSnapshot before emitting expiredHard, so calling
-        // authenticate() here goes via the auth-exempt /auth/challenge +
-        // /auth/verify pair (api_client.dart:46-52) — no recursive ensureFresh
-        // deadlock.
+        // Phase 11 — the TokenManager's expiredHard / deviceReplaced events:
+        // handled by this container's tokenEventHandlerProvider (review 8,
+        // R8-1 — one subscription per provider container, so a container
+        // RestartWidget restarted handles its own manager's events too).
         ref.listen<TokenSnapshot?>(tokenSnapshotProvider, (_, __) {});
-        // 2026-05-07 (+267) — one-shot listener registration. Pre-fix this
-        // ran on every Consumer rebuild and accumulated dozens of duplicate
-        // subscriptions; Galaxy logcat 22:14:48 showed 40 listeners reacting
-        // to a single expiredHard event.
-        if (!_tokenEventListenerRegistered) {
-          _tokenEventListenerRegistered = true;
-          Future<void> recoverSession() async {
-            // SC-61: the app reset closed the manager — no login now.
-            if (ref.read(tokenManagerProvider).isClosed) return;
-            // QA-5: another phone took the account — logging in here by
-            // itself would take it back or warn that phone; the user decides
-            // on the screen that says so (DeviceReplacedGate).
-            if (deviceReplaced.value) return;
-            if (_autoReauthInflight) {
-              debugPrint('[TokenManager:expiredHard] auto re-auth already '
-                  'in-flight — second event suppressed');
-              return;
-            }
-            _autoReauthInflight = true;
-            try {
-              // (1) Local identity check. SnowChat's identity persists in the Keystore/
-              // Keychain, unaffected by TokenManager.clear(). If it is there,
-              // automatic re-auth via challenge-response is possible.
-              final identityManager = ref.read(identityManagerProvider);
-              final hasLocal = await identityManager.hasIdentity();
+        ref.watch(tokenEventHandlerProvider);
 
-              // SC-61: closed while the identity was being checked.
-              if (ref.read(tokenManagerProvider).isClosed) return;
-              if (hasLocal) {
-                try {
-                  final authService = ref.read(authServiceProvider);
-                  final snapshot = await authService.authenticate();
-                  await ref.read(tokenManagerProvider).setFromLogin(snapshot);
-                  debugPrint('[TokenManager:expiredHard] auto re-auth '
-                      'succeeded — staying on current route, no UI change');
-                  return;
-                } on AccountSuspended {
-                  // Stage 3-3: AccountSuspendedGate covers the app; nothing
-                  // is navigated or closed — the account may be resumed.
-                  debugPrint('[TokenManager:expiredHard] account suspended');
-                  return;
-                } catch (e) {
-                  debugPrint('[TokenManager:expiredHard] auto re-auth '
-                      'failed: ${e.runtimeType} — falling back');
-                  // fall through to fallback flow
-                }
-              } else {
-                debugPrint('[TokenManager:expiredHard] no local identity — '
-                    'going to /welcome');
-              }
-
-              // Fallback. Behavior depends on app lifecycle:
-              //
-              // FG (resumed):
-              //   SnackBar + router.go('/welcome'). User sees the message and
-              //   the welcome screen takes them through Restore-from-Backup
-              //   or fresh identity creation.
-              //
-              // BG (paused/inactive/hidden/detached):
-              //   router.go() is silently dropped because the framework is
-              //   not painting frames; the user would resume to a /chat
-              //   screen with broken auth state and SnackBar already gone
-              //   (Galaxy field report 2026-05-07). Instead `SystemNavigator.pop()`
-              //   exits the app cleanly. Next launch goes through cold-start
-              //   which always tries challenge re-auth via the secure-storage
-              //   identity, and recovers transparently when the original
-              //   failure was transient (network blip during BG proactive
-              //   refresh).
-              final lifecycle = WidgetsBinding.instance.lifecycleState;
-              final isResumed = lifecycle == AppLifecycleState.resumed;
-              if (!isResumed) {
-                debugPrint('[TokenManager:expiredHard] app in $lifecycle — '
-                    'SystemNavigator.pop() so cold-start recovers');
-                try {
-                  await SystemNavigator.pop();
-                } catch (e) {
-                  debugPrint('[TokenManager:expiredHard] pop failed: $e');
-                }
-                return;
-              }
-              final messenger = rootScaffoldMessengerKey.currentState;
-              messenger?.showSnackBar(
-                const SnackBar(
-                  content: Text('Session expired. Please log in again.'),
-                  behavior: SnackBarBehavior.floating,
-                ),
-              );
-              // Defer the nav so the SnackBar gets a frame before route change.
-              WidgetsBinding.instance.addPostFrameCallback((_) {
-                try {
-                  router.go('/welcome');
-                } catch (e) {
-                  debugPrint('[TokenManager:expiredHard] nav failed: $e');
-                }
-              });
-            } finally {
-              _autoReauthInflight = false;
-            }
-          }
-          ref.read(tokenManagerProvider).events.listen((event) async {
-            if (event.type == TokenEventType.deviceReplaced) {
-              // QA-5: kept, so a restart does not log in by itself either.
-              await noteDeviceReplaced(ref.read(secureStorageProvider));
-              return;
-            }
-            if (event.type != TokenEventType.expiredHard) return;
-            await recoverSession();
-          });
-          // An expiredHard emitted during start-up — a refresh the server
-          // refused before this listener existed (a session ended while the
-          // app was closed, an account suspended) — was lost: the app sat with
-          // no tokens and never logged in again. Caught up here once.
-          if (ref.read(tokenManagerProvider).hardExpired) {
-            unawaited(recoverSession());
-          }
-        }
-
-        // Listen for security alerts via socket
-        sm.onUnauthorizedLoginAttempt.listen((_) {
-          final ctx = securityAlertNavigatorKey.currentContext;
-          if (ctx != null) {
-            showDialog(
-              context: ctx,
-              barrierDismissible: false,
-              builder: (_) => AlertDialog(
-                backgroundColor: SnowColors.surface,
-                title: const Row(
-                  children: [
-                    Icon(Icons.warning_amber_rounded,
-                        color: SnowColors.error, size: 28),
-                    SizedBox(width: 10),
-                    Expanded(
-                      child: Text('Security Alert',
-                          style:
-                              TextStyle(color: SnowColors.error, fontSize: 18)),
-                    ),
-                  ],
-                ),
-                content: const Text(
-                  'Another device attempted to access your account.\n\n'
-                  'If this wasn\'t you, your recovery phrase may be compromised. '
-                  'Consider creating a new identity.',
-                  style:
-                      TextStyle(color: SnowColors.textSecondary, height: 1.5),
-                ),
-                actions: [
-                  TextButton(
-                    onPressed: () => Navigator.of(ctx).pop(),
-                    child: const Text('Dismiss'),
-                  ),
-                ],
-              ),
-            );
-          }
-        });
+        // Security alerts via socket: this container's
+        // securityAlertListenerProvider — one subscription per provider
+        // container, not one per build (review 8).
+        ref.watch(securityAlertListenerProvider);
 
         // [2026-04-19] Removed outer Navigator wrapper — root cause of the
         // receiver-side symptom where GoRouter push reached /call but _CallRouteHost
@@ -525,11 +613,15 @@ class SnowChatApp extends ConsumerWidget {
           // iOS too (keyboard_behavior.dart); the app locks again after the
           // auto-lock delay in the background (app_lock_gate.dart).
           builder: (context, child) => DismissKeyboardOnTapOutside(
-            child: UpdateRequiredGate(
-              child: AccountSuspendedGate(
-                child: AppLockGate(
-                  // QA-5: under the app lock — its "Reset this phone" wipes the phone.
-                  child: DeviceReplacedGate(child: child ?? const SizedBox()),
+            // Account-switch isolation §4.4: a wipe that did not finish covers
+            // everything, the app lock included (the wipe removed the passcode).
+            child: WipeIncompleteGate(
+              child: UpdateRequiredGate(
+                child: AccountSuspendedGate(
+                  child: AppLockGate(
+                    // QA-5: under the app lock — its "Reset this phone" wipes the phone.
+                    child: DeviceReplacedGate(child: child ?? const SizedBox()),
+                  ),
                 ),
               ),
             ),
@@ -559,11 +651,15 @@ class SnowChatApp extends ConsumerWidget {
           // iOS too (keyboard_behavior.dart); the app locks again after the
           // auto-lock delay in the background (app_lock_gate.dart).
           builder: (context, child) => DismissKeyboardOnTapOutside(
-            child: UpdateRequiredGate(
-              child: AccountSuspendedGate(
-                child: AppLockGate(
-                  // QA-5: under the app lock — its "Reset this phone" wipes the phone.
-                  child: DeviceReplacedGate(child: child ?? const SizedBox()),
+            // Account-switch isolation §4.4: a wipe that did not finish covers
+            // everything, the app lock included (the wipe removed the passcode).
+            child: WipeIncompleteGate(
+              child: UpdateRequiredGate(
+                child: AccountSuspendedGate(
+                  child: AppLockGate(
+                    // QA-5: under the app lock — its "Reset this phone" wipes the phone.
+                    child: DeviceReplacedGate(child: child ?? const SizedBox()),
+                  ),
                 ),
               ),
             ),

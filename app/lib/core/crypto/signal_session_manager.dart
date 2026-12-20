@@ -3,7 +3,10 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-03-29
-/// @lastUpdated 2026-12-15 (replaceSignalIdentity() — W-20 D1: the server refused our identity key at login because another
+/// @lastUpdated 2026-12-20 (stopForAccountWipe(): the account wipe stops this manager for good before the identity is
+///              deleted — no session-store save, no prekey upload, no new Signal identity; a running upload is waited
+///              for — design Documentation/TO-DO/2026-12-19-account-switch-isolation-design.md §4.4 step 3).
+///              Earlier 2026-12-15 (replaceSignalIdentity() — W-20 D1: the server refused our identity key at login because another
 ///              account holds it; a new Signal identity replaces the old one, sessions and prekeys included).
 ///              Earlier 2026-12-11 (QA-25: a bundle fetch answered 404 USER_NOT_FOUND (the account is gone) is not retried — RecipientAccountNotFound; QA-26: uploadPreKeys() returns whether the keys reached the server — an upload
 ///              that stopped because this device was not ready returned as if it had, and sign-up went on
@@ -44,6 +47,7 @@
 ///  - SignalSessionManager.archivePeerSessions(): Archive the sessions with a peer that lost its own; nothing is fetched or sent
 ///  - SignalSessionManager.resetSession(): Backward-compat wrapper for archiveAndResetSession
 ///  - SignalSessionManager.resetSessionData(): Reset all E2EE session data (on app reset/onboarding)
+///  - SignalSessionManager.stopForAccountWipe(): stop saves and uploads for good before an account wipe
 ///  - SignalSessionManager.replaceSignalIdentity(): Make a new Signal identity when another account holds ours (W-20 D1)
 ///  - SignalSessionManager.dispose(): Persist session state and release resources
 
@@ -208,6 +212,10 @@ class SignalSessionManager {
   Timer? _saveRetryTimer;
   int _saveRetryAttempt = 0;
   bool _disposed = false;
+
+  /// Set by [stopForAccountWipe]: this account's Signal state is being erased —
+  /// no save, no prekey upload, no new Signal identity from here on.
+  bool _wiping = false;
 
   static Duration _defaultSaveRetryBackoff(int attempt) {
     final seconds = 1 << (attempt < 6 ? attempt : 6); // 1, 2, 4 … 64
@@ -409,6 +417,7 @@ class SignalSessionManager {
   /// Sign-up must not go on with false (QA-26): the account would have no
   /// keys; the other callers try again on the next connect.
   Future<bool> uploadPreKeys() async {
+    if (_wiping) return false; // the account is being erased (§4.4)
     // Merge concurrent calls: if an upload is already running, just await it.
     final inFlight = _uploadPreKeysInFlight;
     if (inFlight != null) {
@@ -1755,6 +1764,35 @@ class SignalSessionManager {
         'wiped (no peer notification)');
   }
 
+  /// Account wipe, step 3 (design 2026-12-19-account-switch-isolation §4.4):
+  /// stop for good before the wipe deletes the identity. No session-store save
+  /// (pending debounce and retry timers cancelled), no prekey upload, and so
+  /// no new Signal identity — an upload that found the identity gone would
+  /// make one and send it with the old account's session. An upload already
+  /// running is waited for, at most [wait], so its writes land before the
+  /// storage is erased (anything later is caught by the wipe's check).
+  /// Terminal: the container restarts after the wipe.
+  Future<void> stopForAccountWipe({Duration wait = const Duration(seconds: 5)}) async {
+    _wiping = true;
+    _disposed = true;
+    _saveStoreDebouncer?.cancel();
+    _saveStoreDebouncer = null;
+    _saveRetryTimer?.cancel();
+    _saveRetryTimer = null;
+    final inFlight = _uploadPreKeysInFlight;
+    if (inFlight != null) {
+      try {
+        await inFlight.timeout(wait);
+      } catch (e) {
+        debugPrint('[SignalSessionManager] upload at wipe ended (${e.runtimeType})');
+      }
+    }
+  }
+
+  /// Whether [stopForAccountWipe] ran (tests).
+  @visibleForTesting
+  bool get stoppedForAccountWipe => _wiping;
+
   /// Persist current session state and release resources.
   Future<void> dispose() async {
     if (_initialized) {
@@ -1836,6 +1874,7 @@ class SignalSessionManager {
   /// (see SignalProtocolService.saveSessionStore) so persist-before-advertise
   /// callers can fail closed (INV-2).
   Future<bool> _saveSessionStore() async {
+    if (_wiping) return false; // never re-create the file the wipe deletes
     final path = await _sessionStorePath();
     final written = await _signal.saveSessionStore(path);
     if (written) {
@@ -1874,6 +1913,7 @@ class SignalSessionManager {
   ///    (reached on every low-OPK replenish) previously POSTed a fresh signed
   ///    prekey with no _saveSessionStore() at all.
   Future<void> _uploadOneTimePreKeys() async {
+    if (_wiping) return;
     final inFlight = _uploadPreKeysInFlight;
     if (inFlight != null) {
       debugPrint('[SignalSessionManager] _uploadOneTimePreKeys merged with '
@@ -2032,7 +2072,7 @@ class SignalSessionManager {
   /// [signedPreKeyRotation]; retire superseded keys past their 30 days either
   /// way. Shares the upload mutex with the other prekey uploads.
   Future<void> rotateSignedPreKeyIfDue() async {
-    if (_uploadPreKeysInFlight != null) return;
+    if (_wiping || _uploadPreKeysInFlight != null) return;
     final retired = _signal.retireSignedPreKeys(DateTime.now());
     if (retired > 0) await _saveSessionStore();
     final last = _signal.lastSignedPreKeyAcceptedAt;

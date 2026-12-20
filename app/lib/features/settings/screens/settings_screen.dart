@@ -3,7 +3,11 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-03-29
-/// @lastUpdated 2026-12-15 (About: Terms of Use, Privacy Policy and Contact — the pages and address of this build's
+/// @lastUpdated 2026-12-20 (Reset App and Delete Account run the account wipe on the root ProviderContainer, taken
+///              while this screen is mounted — the wipe's error screen disposes the screen, and its Try again must
+///              still work; account-switch isolation code review F1). Earlier 2026-12-19 (Notifications, Android: the D-11 line "Calls can't appear on screen while notifications are
+///              off." while the app's notifications or its incoming call channel are off — CallsHiddenNotice, design
+///              Documentation/TO-DO/2026-12-18-native-callkit-design.md §7). Earlier 2026-12-15 (About: Terms of Use, Privacy Policy and Contact — the pages and address of this build's
 ///              server profile, design 2026-12-15-app-review-1028 §4.4). Earlier 2026-12-15 (supported_languages moved to features/translation). Earlier 2026-12-11 (QA-2: the biometric line names the platform's own unlock; QA-24: the account deletion text says the recovery phrase brings nothing back; the reset moved to app/app_reset.dart (resetThisDevice), unchanged — the "signed out by another phone" screen uses it too (QA-5); the offline-retention sheet says "up to" (F-21)). Earlier 2026-12-09 (F-13: the link preview line says the phone opens the page and a preview shows in the size;
 ///              R-08: the reset logs out with the token on hand when no fresh one comes in 3 s). Earlier 2026-12-08 (Privacy: "Block third-party keyboards" — iOS only, off by default;
 ///              App Store keyboards refused inside the app, keyboard_extensions.dart).
@@ -43,13 +47,11 @@ import '../../../core/call/call_permission_helper.dart';
 import '../../../core/network/account_deletion.dart';
 import '../../../core/notifications/notification_content.dart';
 import '../../../core/privacy/keyboard_extensions.dart';
-import '../../../core/storage/local_file_protection.dart';
 import '../../../shared/constants/colors.dart';
 import '../../../shared/constants/sizes.dart';
 import '../../../shared/widgets/snow_avatar.dart';
 import '../../../shared/widgets/snow_id_display.dart';
 import '../../../app/providers.dart';
-import '../../../core/network/api_endpoints.dart';
 import '../../../core/group_v2/gv2_trusted_keys.dart' show gv2GroupsAvailable;
 import '../../../app/app_reset.dart';
 import '../../../utils/version.dart';
@@ -231,6 +233,9 @@ class SettingsScreen extends ConsumerWidget {
                   'Show incoming calls full-screen when your phone is locked',
               onTap: () => CallPermissionHelper.promptFromSettings(context),
             ),
+          // D-11: with notifications off some phones show no ringing call at
+          // all — said here while it is so.
+          if (Platform.isAndroid) const CallsHiddenNotice(),
           // Group protocol v2: how long the server keeps group messages for
           // this account while it is offline (design §12). Hidden where
           // groups cannot run (no server keys pinned).
@@ -795,7 +800,7 @@ class SettingsScreen extends ConsumerWidget {
           TextButton(
             onPressed: () async {
               Navigator.pop(ctx);
-              await resetThisDevice(context, ref);
+              await resetThisDevice(ProviderScope.containerOf(context, listen: false));
             },
             child: const Text(
               'Reset',
@@ -852,6 +857,9 @@ class SettingsScreen extends ConsumerWidget {
     // account key's deletion proof (design §9.7). Leaving takes a request
     // per group: a dialog that cannot be dismissed shows that it is going on.
     final navigator = Navigator.of(context, rootNavigator: true);
+    // The root container, taken while this screen is mounted: the local reset
+    // below runs whatever became of the screen (and its Try again after it).
+    final container = ProviderScope.containerOf(context, listen: false);
     var progressShown = false;
     if (context.mounted) {
       progressShown = true;
@@ -914,7 +922,6 @@ class SettingsScreen extends ConsumerWidget {
     // Step 2: local reset
     // The reset must follow the server delete whatever became of this
     // screen.
-    // ignore: use_build_context_synchronously
-    await resetThisDevice(context, ref);
+    await resetThisDevice(container);
   }
 }

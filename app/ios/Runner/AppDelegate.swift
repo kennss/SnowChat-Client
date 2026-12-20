@@ -1,15 +1,20 @@
 //
 // @file        AppDelegate.swift
-// @description iOS app entry point: Flutter engine setup and the app's own
-//              MethodChannel bridges (AI, translation, downloads, VoIP, device
-//              capability, file protection). Phase E-2 v3.1: CallkitIncomingAppDelegate
-//              conform → CXAnswerCallAction handoff to CallAcceptCoordinator.
-//              VoipNativeBridge registration mirrored in both engine-bridge paths
-//              (CM-2 audit fix).
+// @description iOS app entry point: starts flutter_native_callkit (CallKit + PushKit) before the Flutter
+//              engine, then the engine setup and the app's own MethodChannel bridges (translation, reconnect
+//              cue, file protection, secure clipboard, keyboard extensions). The call decisions live in
+//              VoipPushDelegate (which push may ring) and CallHostDelegate (RTCAudioSession, background task).
+//              VoipNativeBridge registration mirrored in both engine-bridge paths (CM-2 audit fix).
 // @author      Kennt Kim
 // @company     Calida Lab
 // @created     2026-03-29
-// @lastUpdated 2026-12-15 (in-app AI removed — the llama.cpp bridge, the model downloader and the snowchat/device_capability channel are gone; the fallback registrar key is SnowChatRunnerBridges). Earlier 2026-12-10 (R-06 F-40: the APNs registration line carries no token bytes — os_log with a fixed
+// @lastUpdated 2026-12-19 (flutter_native_callkit replaces flutter_callkit_incoming — design
+//              Documentation/TO-DO/2026-12-18-native-callkit-design.md §6.1–§6.3, §8, §8.1:
+//              NativeCallKit.start(pushDelegate:hostDelegate:) before super in didFinishLaunching, with
+//              RTCAudioSession manual audio set first; the CallkitIncomingAppDelegate callbacks
+//              (onAccept / onDecline / onEnd / onTimeOut, audio activation, provider reset), VoipPushBridge and
+//              CallAcceptCoordinator are gone; SEC-13: the fork's UserDefaults VoIP token entry is removed at
+//              launch). Earlier 2026-12-15 (in-app AI removed — the llama.cpp bridge, the model downloader and the snowchat/device_capability channel are gone; the fallback registrar key is SnowChatRunnerBridges). Earlier 2026-12-10 (R-06 F-40: the APNs registration line carries no token bytes — os_log with a fixed
 //              text; the token prefix NSLog is gone). Earlier 2026-12-08 ("Block third-party keyboards": application(_:shouldAllowExtensionPointIdentifier:)
 //              refuses the keyboard extension point while the switch is on — the value in
 //              UserDefaults, set through snowchat/keyboard_extensions, registered in both paths;
@@ -44,12 +49,9 @@
 //              providerDidReset hook neu für system reset cleanup)
 //
 // @functions
-//  - AppDelegate.application(_:didFinishLaunchingWithOptions:): launch setup + APNs alert registration
+//  - AppDelegate.application(_:didFinishLaunchingWithOptions:): launch setup — the fork's leftover token entry,
+//    manual audio, the unlock probe, NativeCallKit.start (before the engine), APNs alert registration
 //  - AppDelegate.didInitializeImplicitFlutterEngine(_:): plugin registration and the app's bridges once the engine is up
-//  - AppDelegate.onAccept(_:_:): CallKit accept hand-off to CallAcceptCoordinator (nonce in lower case)
-//  - AppDelegate.onDecline(_:_:) / onEnd(_:_:) / onTimeOut(_:): CallKit lifecycle
-//  - AppDelegate.didActivate/DeactivateAudioSession(_:): CallKit audio session → Dart bridge
-//  - AppDelegate.providerDidReset(): CallKit system reset → Dart cleanup
 //  - AppDelegate.application(_:didRegisterForRemoteNotificationsWithDeviceToken:): APNs alert token → FirebaseMessaging forward (v215)
 //  - AppDelegate.application(_:didFailToRegisterForRemoteNotificationsWithError:): APNs register failure log (v215)
 //  - AppDelegate.registerFileProtectionChannel(messenger:): snowchat/file_protection (backup exclusion, CompleteUnlessOpen)
@@ -58,25 +60,28 @@
 //  - AppDelegate.registerKeyboardExtensionsChannel(messenger:): snowchat/keyboard_extensions (the switch's value)
 //
 
-import AVFoundation
 import os.log
-import CallKit
 import FirebaseMessaging
 import Flutter
 import UIKit
 import UniformTypeIdentifiers
-import flutter_callkit_incoming
 import flutter_local_notifications
+import flutter_native_callkit
 
 @main
-@objc class AppDelegate: FlutterAppDelegate, FlutterImplicitEngineDelegate, CallkitIncomingAppDelegate {
+@objc class AppDelegate: FlutterAppDelegate, FlutterImplicitEngineDelegate {
 
   /// Phase 10: Apple Translation API bridge
   private var translationBridge: AnyObject?
-  /// Phase E-2 (2026-04-29): PushKit VoIP — wakes the app on incoming call
-  /// when backgrounded/locked. Registered after Flutter engine init so the
-  /// plugin's sharedInstance is available.
-  private var voipPushBridge: VoipPushBridge?
+  /// Decides each VoIP push (BFU, payload) for flutter_native_callkit. The
+  /// plugin holds it strongly too.
+  private let voipPushDelegate = VoipPushDelegate()
+  /// The audio steps and the answered call's background task.
+  private let callHost = CallHostDelegate()
+
+  /// SEC-13: the UserDefaults key under which flutter_callkit_incoming kept
+  /// the VoIP push token (its devicePushTokenVoIP). Nothing reads it any more.
+  private static let forkVoipTokenKey = "DevicePushTokenVoIP"
 
   override func application(
     _ application: UIApplication,
@@ -87,13 +92,22 @@ import flutter_local_notifications
     // conforms to UNUserNotificationCenterDelegate — this line activates it.
     UNUserNotificationCenter.current().delegate = self as UNUserNotificationCenterDelegate
 
-    // 2026-04-29 reverted: starting voipPushBridge here ran BEFORE
-    // GeneratedPluginRegistrant, so SwiftFlutterCallkitIncomingPlugin.sharedInstance
-    // was nil when PKPushRegistry's didUpdate fired → token was silent-dropped
-    // by Optional chaining → DB never received voipPushToken → push gate
-    // disabled for the device. start() is re-deferred to
-    // didInitializeImplicitFlutterEngine (after plugin load). Cold-launch-by-push
-    // race is a separate concern blocked by sandbox unreliability anyway.
+    // SEC-13: the fork's copy of the VoIP token goes (idempotent, every
+    // launch — a no-op once it is gone).
+    UserDefaults.standard.removeObject(forKey: AppDelegate.forkVoipTokenKey)
+
+    // Calls (design §6.1, §6.3). Order matters:
+    //  1. manual audio before anything can make a WebRTC track — the audio
+    //     unit starts only when CallKit's activation reaches CallHostDelegate;
+    //  2. the unlock probe (SC-48) before the first push can be decided;
+    //  3. NativeCallKit.start before this method returns and before the
+    //     engine: it creates the CXProvider and the PKPushRegistry, and PushKit
+    //     delivers a pending push (a cold start for a call) right after. The
+    //     VoIP token and every call event wait in the plugin's queue until
+    //     Dart listens.
+    callHost.prepareAudio()
+    voipPushDelegate.start()
+    NativeCallKit.start(pushDelegate: voipPushDelegate, hostDelegate: callHost)
 
     // v215 (2026-05-03): APNs alert push registration trigger. With the
     // Firebase swizzle off, firebase_messaging.requestPermission alone gets no
@@ -121,14 +135,8 @@ import flutter_local_notifications
       if #available(iOS 18.0, *) {
         translationBridge = TranslationBridge.register(with: messenger)
       }
-      // Phase E-2 v3.1: native VoIP bridge (audio session / reset events,
-      // the PushKit nonce → call id map).
+      // snowchat/voip_native: the reconnect cue.
       VoipNativeBridge.register(with: messenger)
-      // Phase E-2: VoIP PushKit. Must come AFTER GeneratedPluginRegistrant so
-      // SwiftFlutterCallkitIncomingPlugin.sharedInstance is initialized — else
-      // PKPushRegistry's didUpdate silently drops the token (Optional chaining).
-      voipPushBridge = VoipPushBridge()
-      voipPushBridge?.start()
       // At-rest level 1 (2026-11-11): backup exclusion + attachment
       // data-protection class for the Dart storage layer.
       registerFileProtectionChannel(messenger: messenger)
@@ -143,13 +151,9 @@ import flutter_local_notifications
       if #available(iOS 18.0, *) {
         translationBridge = TranslationBridge.register(with: messenger)
       }
-      // Phase E-2 v3.1: mirror the native VoIP bridge in the fallback path
-      // too (audit CM-2 — fallback fires on some launches).
+      // Mirror the reconnect-cue channel in the fallback path too (audit
+      // CM-2 — fallback fires on some launches).
       VoipNativeBridge.register(with: messenger)
-      // Phase E-2: VoIP PushKit fallback path (engineBridge case — actual
-      // code path per field logs). Same plugin-readiness rationale.
-      voipPushBridge = VoipPushBridge()
-      voipPushBridge?.start()
       // At-rest level 1 — mirror in the fallback path (cold launches).
       registerFileProtectionChannel(messenger: messenger)
       // W-18 — mirror in the fallback path (cold launches).
@@ -159,65 +163,6 @@ import flutter_local_notifications
     } else {
       NSLog("[AppDelegate] WARNING: Could not register bridges")
     }
-  }
-
-  // MARK: – CallkitIncomingAppDelegate (Phase E-2 v3.1)
-  //
-  // Plugin's CXAnswerCallAction handler calls onAccept exactly once per accept.
-  // We hand off to CallAcceptCoordinator immediately. Coordinator owns:
-  //   - action.fulfill (must happen ≤5s for iOS — coordinator does it on main)
-  //   - background task (~30s continued execution, the time Dart has to start)
-  //   - 30s watchdog (single-attempt cap, P3 v3.1)
-  // The accept itself (fetching the invite, answering) is Dart's (SC-48).
-  // uuidString is upper case; the nonce is lower case everywhere else (the
-  // server makes it, Dart's pattern takes only that form).
-  func onAccept(_ call: Call, _ action: CXAnswerCallAction) {
-    let nonce = call.uuid.uuidString.lowercased()
-    NSLog("[AppDelegate] onAccept")
-    CallAcceptCoordinator.handleAccept(nonce: nonce, action: action, call: call)
-  }
-
-  func onDecline(_ call: Call, _ action: CXEndCallAction) {
-    NSLog("[AppDelegate] onDecline")
-    VoipPushBridge.forget(nonce: call.uuid.uuidString)
-    action.fulfill()
-  }
-
-  func onEnd(_ call: Call, _ action: CXEndCallAction) {
-    NSLog("[AppDelegate] onEnd")
-    VoipPushBridge.forget(nonce: call.uuid.uuidString)
-    action.fulfill()
-  }
-
-  func onTimeOut(_ call: Call) {
-    let nonce = call.uuid.uuidString.lowercased()
-    NSLog("[AppDelegate] onTimeOut")
-    VoipPushBridge.forget(nonce: nonce)
-    CallAcceptCoordinator.expirePending(nonce: nonce, reason: "ringerTimeout")
-  }
-
-  // Phase 8.2 v2.1 — Audio session CallKit delegation, path B (backup channel).
-  // Path A is SwiftFlutterCallkitIncomingPlugin.sendEvent → Dart EventChannel.
-  // We use VoipNativeBridge MethodChannel as a second source so Dart's CallService
-  // can complete its _audioSessionActivatedCompleter on whichever fires first.
-  // Dual-source ensures cold-launch / hot-restart edges are covered.
-  func didActivateAudioSession(_ audioSession: AVAudioSession) {
-    NSLog("[AppDelegate] didActivateAudioSession sr=\(audioSession.sampleRate)")
-    VoipNativeBridge.notifyAudioSessionActivated(sampleRate: audioSession.sampleRate)
-  }
-
-  func didDeactivateAudioSession(_ audioSession: AVAudioSession) {
-    NSLog("[AppDelegate] didDeactivateAudioSession")
-    VoipNativeBridge.notifyAudioSessionDeactivated()
-  }
-
-  // Phase 8.2 v2.1 — CallKit system reset hook (airplane mode toggle, callservicesd
-  // restart). Triggers Dart-side cleanup of any in-flight call state to avoid
-  // dangling CallService / alias map / Completer leaks.
-  func providerDidReset() {
-    NSLog("[AppDelegate] providerDidReset (system reset) — notifying Dart for cleanup")
-    VoipPushBridge.forgetAll()
-    VoipNativeBridge.notifySystemReset()
   }
 
   // MARK: – APNs alert push registration (v215, 2026-05-03)
@@ -239,8 +184,8 @@ import flutter_local_notifications
     _ application: UIApplication,
     didRegisterForRemoteNotificationsWithDeviceToken deviceToken: Foundation.Data
   ) {
-    // `Foundation.Data` spelled out — `import flutter_callkit_incoming` exposes
-    // its own `Data` class, so an unqualified `Data` is ambiguous.
+    // `Foundation.Data` spelled out — written when a call plugin exported its
+    // own `Data` class; kept so no plugin module's type can make it ambiguous.
     // F-40 (R-06): no part of the token in the log — whether the unified log
     // redacts an interpolated value is not relied on.
     os_log("[AppDelegate] APNs alert token registered", type: .info)

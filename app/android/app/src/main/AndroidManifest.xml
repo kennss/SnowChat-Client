@@ -23,23 +23,19 @@
     <uses-permission android:name="android.permission.RECORD_AUDIO"/>
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS"/>
     <uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30"/>
-    <!-- OngoingCallService (2026-12-17): a call's foreground service of types phoneCall +
-         microphone. Android lets a backgrounded app keep the microphone only through a
-         microphone-type foreground service; without one audioserver silenced the call's capture
-         ("App op 27 missing") a few seconds after the user left the app. phoneCall (needs
-         MANAGE_OWN_CALLS) is the type used when Android refuses the microphone type. Design
-         Documentation/TO-DO/2026-12-17-android-call-mic-background-design.md. -->
-    <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
-    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE"/>
-    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_PHONE_CALL"/>
-    <!-- Android 9+ telecom ConnectionService (Self-Managed, includesCallsInRecents=false does not apply) -->
+    <!-- The call's foreground service (phoneCall + microphone: FOREGROUND_SERVICE,
+         FOREGROUND_SERVICE_MICROPHONE, FOREGROUND_SERVICE_PHONE_CALL) and its permissions come
+         from flutter_native_callkit's manifest (2026-12-19 — it replaced OngoingCallService and the
+         flutter_callkit_incoming fork). RECORD_AUDIO above stays here: the plugin does not
+         declare it, and the microphone type needs it. -->
+    <!-- Self-managed Telecom calls (core-telecom). Also merged from flutter_native_callkit. -->
     <uses-permission android:name="android.permission.MANAGE_OWN_CALLS"/>
     <uses-permission android:name="android.permission.WAKE_LOCK"/>
     <!-- Android 10+ full-screen incoming-call UI over the lock screen. On
          Android 14+ (API 34) this is a user-grantable special permission that is
          DENIED by default for non-default-dialer apps; without it a locked-screen
          call is downgraded to a heads-up notification. The app requests the grant
-         at runtime (CallPermissionHelper). Also merged from the callkit plugin,
+         at runtime (CallPermissionHelper). Also merged from flutter_native_callkit,
          declared here explicitly for clarity. -->
     <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT"/>
     <application
@@ -63,10 +59,11 @@
              So MainActivity is the call host. SC-37 (2026-12-01): it is NOT
              shown over the keyguard by this manifest (no showWhenLocked /
              turnScreenOn — the incoming-call Activities turn the screen on).
-             MainActivity calls setShowWhenLocked itself, only for a call: a
-             user accept proven in this process (KeyguardCallGrant, recorded
-             by the fork's TransparentActivity) or a call Dart reports under
-             way (D15). Dart's app lock covers everything but the call screen
+             MainActivity calls setShowWhenLocked itself, only for a call:
+             while flutter_native_callkit's grant is not none (AcceptGrant —
+             entered by a user Answer in the plugin's non-exported Activities,
+             held while the answered or outgoing call lives (D15), cleared when
+             it ends). Dart's app lock covers everything but the call screen
              while the app is over the keyguard, and a call that ends there
              finishes the Activity (SystemNavigator.pop()).
 
@@ -132,12 +129,15 @@
             </intent-filter>
         </activity>
 
-        <!-- The call's foreground service (see the permissions above). Started only by
-             MainActivity's snowchat/call_service channel; not exported. -->
-        <service
-            android:name=".OngoingCallService"
-            android:exported="false"
-            android:foregroundServiceType="phoneCall|microphone" />
+        <!-- flutter_native_callkit (Docs/PROTOCOL.md §6): the ringback and busy tones are the app's
+             own sounds (res/raw, copies of assets/audio — decision D-23), not the plugin's
+             ToneGenerator defaults. android:resource, so the plugin reads a resource id. -->
+        <meta-data
+            android:name="com.calidalab.nativecallkit.RINGBACK"
+            android:resource="@raw/ringback" />
+        <meta-data
+            android:name="com.calidalab.nativecallkit.BUSY"
+            android:resource="@raw/busy" />
 
         <!-- Don't delete the meta-data below.
              This is used by the Flutter tool to generate GeneratedPluginRegistrant.java -->

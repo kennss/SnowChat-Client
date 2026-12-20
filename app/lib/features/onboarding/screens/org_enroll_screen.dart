@@ -7,12 +7,15 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-12-09
-/// @lastUpdated 2026-12-09 (the organisation keys in force are refreshed when the screen opens — stage 3-5)
+/// @lastUpdated 2026-12-20 (the in-person enrolment marks its new identity as an unfinished sign-up's — SignupPending —
+///              before creating it). Earlier 2026-12-20 (in person, the identity made here is told to the app lock at once — DeviceAccount's
+///              identityPresent, account-switch isolation §4.7, code review F6). Earlier 2026-12-09 (the organisation
+///              keys in force are refreshed when the screen opens — stage 3-5)
 ///
 /// @functions
 ///  - OrgEnrollScreen: the screen; [restore] — after a recovery phrase whose account this server does not know
 ///  - _useInvite(code): check an invite code and keep it
-///  - _startInPerson(): the account key (made now on a new sign-up), shown as a code
+///  - _startInPerson(): the account key (made now on a new sign-up, and told to the app lock), shown as a code
 ///  - _useAnswer(code): check the administrator's answer against this account and keep it
 ///  - initState: an enrolment kept by an earlier visit is offered first ("Continue with it")
 ///
@@ -29,6 +32,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 
+import '../../../app/device_account.dart';
 import '../../../app/providers.dart';
 import '../../../core/org/org_enrollment.dart';
 import '../../../core/org/org_keys_sync.dart';
@@ -36,6 +40,7 @@ import '../../../shared/constants/colors.dart';
 import '../../../shared/constants/sizes.dart';
 import '../../../shared/widgets/toast.dart';
 import '../../contacts/screens/my_qr_screen.dart' show QrScanScreen;
+import '../signup_pending.dart';
 
 class OrgEnrollScreen extends ConsumerStatefulWidget {
   final bool restore;
@@ -125,7 +130,17 @@ class _OrgEnrollScreenState extends ConsumerState<OrgEnrollScreen> {
         if (mounted) setState(() => _busy = false);
         return;
       }
+      // Read before the await: the screen may be gone when it returns.
+      final deviceAccount = ref.read(deviceAccountProvider.notifier);
+      final storage = ref.read(secureStorageProvider);
+      // An unfinished sign-up's identity from here on (SignupPending): a
+      // Create or an enrolment started again takes it up, the onboarding
+      // clears the mark when it finishes.
+      await SignupPending.mark(storage);
       await identity.createIdentity();
+      // §4.7: an identity is on the phone now — with the passcode Set Up
+      // Profile stored, the app locks on return from here on.
+      deviceAccount.setIdentityPresent(true);
     }
     final pub = await identity.getPublicKey();
     if (!mounted) return;

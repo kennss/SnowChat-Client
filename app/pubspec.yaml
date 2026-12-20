@@ -1,7 +1,7 @@
 name: snowchat
 description: E2EE Messenger
 publish_to: 'none'
-version: 1.0.0+1029
+version: 1.0.0+1031
 
 environment:
   sdk: ^3.11.0
@@ -49,7 +49,7 @@ dependencies:
   bip39: ^1.0.6
   ed25519_hd_key: 2.3.0
   # Resolved from Calida Lab's fork — see dependency_overrides below.
-  pinenacl: ^0.6.0
+  pinenacl: ^0.7.0
 
   # Hash (Safety Number SHA-512 iteration; transitive via flutter SDK already)
   crypto: ^3.0.0
@@ -121,18 +121,17 @@ dependencies:
   flutter_webrtc: ^1.4.1           # WebRTC Peer-to-Peer (Spike 검증 완료: iOS 26 + Android 16)
   audio_session: ^0.2.0            # iOS/Android 오디오 세션 관리 (voiceChat 모드)
   vibration: ^3.0.0                # 수신 벨 진동
-  # flutter_callkit_incoming — fork with self-managed Telecom ConnectionService
-  # 실제 구현. upstream 은 PhoneAccount 등록만 하고 addNewIncomingCall + Connection
-  # overrides 가 전부 stub. Samsung Knox 같은 OEM keyguard bypass 목적으로 필요.
-  # Pinned to a fork commit (SC-30, design 2026-12-06-next-app-build §3): the
-  # lock file records it, so every build — the public source included — gets
-  # exactly this commit. Changing the fork: commit and push it, then move ref.
+  # flutter_native_callkit — Calida Lab's own call plugin (CallKit + PushKit on iOS,
+  # Jetpack core-telecom on Android), replacing the flutter_callkit_incoming fork
+  # (design Documentation/TO-DO/2026-12-18-native-callkit-design.md §8).
+  # Pinned to a commit (SC-30): the lock file records it, so every build gets
+  # exactly this commit. Changing the plugin: commit and push it, then move ref.
   # Local experiments: an uncommitted pubspec_overrides.yaml (the release
   # scripts refuse to build with one).
-  flutter_callkit_incoming:
+  flutter_native_callkit:
     git:
-      url: https://github.com/kennss/flutter_callkit_incoming.git
-      ref: a6098951884a40a9e6cbde50cc7f4aa1ad3e0a49
+      url: https://github.com/kennss/flutter_native_callkit.git
+      ref: 902d4b1d76691670355ed43b7e20bda70a1ca3ce
   # iOS PushKit은 네이티브 Swift 직접 통합 (Phase E). pub.dev에 안정 패키지 부재 — MethodChannel 패턴.
   screen_protector: ^1.5.1         # Android FLAG_SECURE + iOS 백그라운드 스냅샷 차단 (flutter_windowmanager 대체 — namespace 이슈로 폐기)
 
@@ -167,19 +166,19 @@ flutter_launcher_icons:
   min_sdk_android: 23
   background_color_ios: "#000000"
 
-# pinenacl 0.6.0 + the _modL fix (Ed25519 signing gave a wrong S for large
-# secret scalars: an Int32List overflow). An override, not a dependency, so
-# ed25519_hd_key (which also depends on pinenacl ^0.6.0) gets the same copy.
-# Calida Lab's fork pinned to a full commit SHA (the release gate
-# scripts/require_pinned_deps.sh allows only this override, pinned and matched
-# in the lock file); upstream (ilap/pinenacl-dart) has had no commits since
-# 2024-08.
+# pinenacl 0.7.0 from pub.dev: upstream (ilap/pinenacl-dart) merged our fixes
+# (PR #25: the _modL Int32List overflow that gave a wrong Ed25519 S for large
+# secret scalars, and crypto_verify_64 comparing all 64 bytes; PR #26:
+# constant-time limb carries and the Salsa20 state without boxing) and
+# released them as 0.7.0 on 2026-12-19 — code identical to the fork tag
+# v0.6.0+calidalab.2 the app used before. An override, not only a dependency,
+# because ed25519_hd_key 2.3.0 requires pinenacl ^0.6.0 (which excludes 0.7.0)
+# and must get the same fixed copy. Exact version: the release gate
+# scripts/require_pinned_deps.sh allows this override only as an exact hosted
+# version that the lock file resolved from pub.dev.
 # Documentation/TO-DO/2026-12-16-pinenacl-verification-results.md
 dependency_overrides:
-  pinenacl:
-    git:
-      url: https://github.com/kennss/pinenacl-dart.git
-      ref: 7bc4e8864ceedd1171961c2f240d1e4c57b6a592 # tag v0.6.0+calidalab.2
+  pinenacl: 0.7.0
 
 flutter:
   uses-material-design: true

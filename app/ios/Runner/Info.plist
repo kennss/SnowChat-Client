@@ -10,7 +10,8 @@
 	<key>FlutterDeepLinkingEnabled</key>
 	<false/>
 	<!-- Disable Firebase Messaging swizzle of remote notification handlers.
-	     iOS PushKit is integrated natively (VoipPushBridge.swift) and FCM is not
+	     iOS PushKit is integrated natively (flutter_native_callkit, decided by
+	     VoipPushDelegate.swift) and FCM is not
 	     used on iOS at all (APNs HTTP/2 direct via ApnsService). Leaving the
 	     swizzle on triggers a recurring `firebase_messaging/apns-token-not-set`
 	     unhandled exception (PushService.initialize) and is suspected of
@@ -21,12 +22,11 @@
 	<!-- 2026-05-08 i18n locale lock (Phase 0) — force English at the OS
 	     level so CallKit's incoming-call banner renders "Accept" /
 	     "Decline" instead of the Korean words for "Accept" / "Decline" that were
-	     showing on Korean-locale devices. The textAccept / textDecline
-	     fields on flutter_callkit_incoming only apply when
-	     isCustomNotification=true; we keep that flag false (Phase E-2,
-	     2026-04-19 — separate Flutter engine boot causes Riverpod
-	     state reset). The only remaining lever is to declare the app
-	     itself as English-only so iOS falls back from Korean.
+	     showing on Korean-locale devices. CallKit's call screen draws those
+	     buttons with system strings in the app's language, and a call plugin
+	     cannot set them; the only lever is to declare the app itself as
+	     English-only so iOS falls back from Korean. (2026-12-19: unchanged by
+	     the move to flutter_native_callkit.)
 	     CFBundleLocalizations advertises supported languages — listing
 	     only "en" makes iOS treat Korean devices the same as English
 	     ones for our process. Documented in
@@ -70,6 +70,30 @@
 	<string>$(FLUTTER_BUILD_NUMBER)</string>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
+	<!-- flutter_native_callkit (design Documentation/TO-DO/2026-12-18-native-callkit-design.md
+	     §6.3, §6.4, §8.1 D-23 / D-24 / D-26), read once at launch:
+	     AnonymousLabel - the CallKit line before the invite is opened (core/call/CLAUDE.md
+	       §2.6.1 anonymous display; the plugin default would be "Snowchat Call").
+	     RingSeconds - how long an incoming call rings (D-4).
+	     PreferredSampleRate / PreferredIOBufferDuration - the call's audio session
+	       preferences, 48 kHz / 5 ms as before (the plugin default buffer is 20 ms).
+	     RingbackSound / BusySound - Runner bundle files, the same tones the app played
+	       from assets/audio before (the plugin's generated tones differ). -->
+	<key>NativeCallKit</key>
+	<dict>
+		<key>AnonymousLabel</key>
+		<string>SnowChat Call</string>
+		<key>RingSeconds</key>
+		<integer>35</integer>
+		<key>PreferredSampleRate</key>
+		<real>48000</real>
+		<key>PreferredIOBufferDuration</key>
+		<real>0.005</real>
+		<key>RingbackSound</key>
+		<string>ringback.wav</string>
+		<key>BusySound</key>
+		<string>busy.wav</string>
+	</dict>
 	<key>NSCameraUsageDescription</key>
 	<string>SnowChat uses the camera to take photos you send in a chat and to scan QR codes for adding a friend or joining a community.</string>
 	<key>NSFaceIDUsageDescription</key>

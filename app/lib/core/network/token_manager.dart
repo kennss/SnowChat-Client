@@ -27,7 +27,20 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-05-03
-/// @lastUpdated 2026-12-11 (QA-5: RefreshDeviceReplaced — a refresh refused with 403 DEVICE_REPLACED clears the snapshot at once and emits deviceReplaced, never expiredHard). Earlier 2026-12-09 (R-08: a login refused after close() is logged out on the server with its own access token —
+/// @lastUpdated 2026-12-20 (the proactive timer fires inside the fresh window: at accessExpAt - min(0.2 × ttl,
+///              _kFreshThreshold - _kProactiveWindowMargin), so its ensureFresh really refreshes. Before, it fired at
+///              0.2 × ttl before expiry — 12 min for the production 1 h token, outside the 5 min window — so
+///              ensureFresh handed back the cached snapshot, nothing was refreshed and the timer was never re-armed;
+///              requests' own pre-flight and the 401 retry were doing all the work. Clock injectable (now:) for tests.)
+///              Earlier 2026-12-19 (device test P4, review round 9: dispose() is terminal like close() for every local
+///              effect — a refresh in flight when the provider container goes (an account-change restart) stores and
+///              clears nothing, arms no timer and emits nothing, so a disposed manager never writes the shared
+///              auth_tokens_v2 slot; unlike close() it ends no session on the server (R9-1). deviceReplacedRefused:
+///              a refresh refused with DEVICE_REPLACED, kept until the next login, so a refusal of the start-up —
+///              before the app listened — is caught up like hardExpired (R9-D1)).
+///              Earlier 2026-12-19 (TokenSnapshot.accountOf: the account (snowchatId claim) an access token was issued to — the
+///              call engine binds what it remembers of a call to it, native CallKit device test review 6, R6-1).
+///              Earlier 2026-12-11 (QA-5: RefreshDeviceReplaced — a refresh refused with 403 DEVICE_REPLACED clears the snapshot at once and emits deviceReplaced, never expiredHard). Earlier 2026-12-09 (R-08: a login refused after close() is logged out on the server with its own access token —
 ///              endRefusedSession). Earlier 2026-12-09 (hardExpired: an expiredHard emitted during start-up, before the app listened, was lost —
 ///              the app had no tokens and never logged in again). Earlier 2026-12-06 (SC-61: close() — terminal for this instance: no refresh, no login, no
 ///              hydrate, no expiredHard, and a refresh already in flight is dropped when it lands; the
@@ -50,16 +63,19 @@
 ///
 /// @functions
 ///  - TokenSnapshot: in-memory immutable JWT pair + exp + version
+///  - TokenSnapshot.accountOf(access): the snowchatId claim of an access token (the account it was issued to), or null
 ///  - TokenEvent: hydrated / login / refreshed / expiredHard / logout broadcast
 ///  - TokenManager.ensureFresh(): mutex-safe refresh entry — the single entry for every caller
 ///  - TokenManager.hydrateFromStorage(): includes the legacy → v2 migration on cold boot
 ///  - TokenManager.setFromLogin(): injects the authenticate() result into the SSoT
 ///  - TokenManager.clear(): wipe + cancel timer after logout / expiredHard
 ///  - TokenManager.hardExpired: an expiredHard happened and no login since (caught up by the app after start-up)
+///  - TokenManager.deviceReplacedRefused: a refresh refused with DEVICE_REPLACED and no login since (caught up by the app)
 ///  - TokenManager.close(): terminal stop for this instance (reset — SC-61); TokenManagerClosed
+///  - TokenManager.dispose(): terminal too (R9-1) — no refresh, store, timer or event; no server request
 ///  - TokenManager.isMainIsolateOwner(): IsolateNameServer guard (blocks BG isolates)
 ///  - TokenManager._decodeExpAt(): exp claim of the JWT payload → DateTime
-///  - TokenManager._scheduleProactive(): Timer at exp - now - 0.2 × ttl
+///  - TokenManager._scheduleProactive(): Timer at exp - min(0.2 × ttl, fresh window - margin), inside the fresh window
 ///  - newRefreshAttemptId(): 16 random bytes as lowercase hex — one per refresh
 ///  - RefreshUpgradeRequired: the server refused this build (426) — rethrown at once, tokens kept
 
@@ -90,9 +106,17 @@ const String _kMainOwnerPort = 'main_token_owner';
 /// only if `accessExpAt - now > 5min`. Below this, force a refresh.
 const Duration _kFreshThreshold = Duration(minutes: 5);
 
-/// Proactive timer fires at `accessExpAt - now - 0.2 × ttl`. For 1h TTL the
-/// scheduling delta is `60 - 12 = 48` minutes after issuance.
+/// The proactive timer fires `min(0.2 × ttl, _kFreshThreshold - _kProactiveWindowMargin)`
+/// before expiry. The cap keeps the firing inside the fresh window, so the
+/// timer's ensureFresh refreshes instead of handing back the cached snapshot
+/// (for the production 1 h token 0.2 × ttl is 12 min, outside the 5 min
+/// window — the timer did nothing until 2026-12-20). 1 h token: fires 4 min
+/// before expiry; a 10 min token: 2 min before.
 const double _kProactiveAdvanceRatio = 0.2;
+
+/// How far inside the fresh window the proactive timer fires — room for a
+/// timer that fires a little early and for clock granularity.
+const Duration _kProactiveWindowMargin = Duration(minutes: 1);
 
 /// Backoff base — 1s, 2s, 4s on attempts 1, 2, 3.
 const Duration _kBackoffUnit = Duration(seconds: 1);
@@ -143,6 +167,24 @@ class TokenSnapshot {
     required this.accessExpAt,
     required this.version,
   });
+
+  /// Review round 6 of the native CallKit device test (R6-1): the account an
+  /// access token was issued to — the `snowchatId` claim the server signs
+  /// into it (server AuthService) — or null when the token cannot be read.
+  /// The call engine compares it with the account its remembered call facts
+  /// belong to. Never logged.
+  static String? accountOf(String accessToken) {
+    try {
+      final parts = accessToken.split('.');
+      if (parts.length != 3) return null;
+      final payload = json.decode(utf8.decode(base64Url.decode(base64Url.normalize(parts[1]))));
+      if (payload is! Map) return null;
+      final account = payload['snowchatId'];
+      return account is String && account.isNotEmpty ? account : null;
+    } catch (_) {
+      return null;
+    }
+  }
 
   /// Decode JWT exp claim from raw access token. JWT format: `header.payload.signature`,
   /// base64url-decoded payload contains `exp` (unix seconds).
@@ -408,9 +450,17 @@ class TokenManager {
     required SecureStorageService storage,
     required RefreshFn refreshFn,
     Future<void> Function(TokenSnapshot refused)? endRefusedSession,
+    DateTime Function()? now,
   })  : _storage = storage,
         _refreshFn = refreshFn,
-        _endRefusedSession = endRefusedSession;
+        _endRefusedSession = endRefusedSession,
+        _now = now ?? _utcNow;
+
+  static DateTime _utcNow() => DateTime.now().toUtc();
+
+  /// The clock every expiry decision reads (UTC). Injected only by tests,
+  /// where fake_async moves timers but not DateTime.now().
+  final DateTime Function() _now;
 
   // ── Sync getters ─────────────────────────────────────────────────────
 
@@ -422,20 +472,34 @@ class TokenManager {
   bool get hasValidToken {
     final s = _current;
     if (s == null) return false;
-    return s.accessExpAt.isAfter(DateTime.now().toUtc());
+    return s.accessExpAt.isAfter(_now());
   }
 
   /// Broadcast stream — listeners survive multiple subscribers.
   Stream<TokenEvent> get events => _events.stream;
 
-  /// True once [close] ran: nothing refreshes, logs in or loads any more.
-  bool get isClosed => _closed;
+  /// True once [close] or [dispose] ran: nothing refreshes, logs in or loads
+  /// any more.
+  bool get isClosed => _terminal;
+
+  /// Review round 9 (R9-1): [close] and [dispose] both end every local effect
+  /// of this instance — no refresh, no store write, no timer, no event. Only
+  /// [close] ends a refused login's session on the server (R-08).
+  bool get _terminal => _closed || _disposed;
 
   /// True from an expiredHard until the next login. The app's expiredHard
   /// listener is registered only once start-up is over; one emitted before
   /// (a refresh refused during start-up) is caught up through this.
   bool get hardExpired => _hardExpired;
   bool _hardExpired = false;
+
+  /// Review round 9 (R9-D1, QA-5): true from a refresh refused with 403
+  /// DEVICE_REPLACED until the next login. The deviceReplaced event of a
+  /// refusal during start-up reaches no listener (the app's handler is made
+  /// after start-up); the handler catches it up through this, as it does
+  /// [hardExpired].
+  bool get deviceReplacedRefused => _deviceReplacedRefused;
+  bool _deviceReplacedRefused = false;
 
   // ── Mutex-safe refresh entry ─────────────────────────────────────────
 
@@ -454,7 +518,8 @@ class TokenManager {
   /// refreshed meanwhile), that one is returned.
   Future<TokenSnapshot> ensureFresh({required String reason, String? rejectedAccess}) {
     // SC-61: a closed manager hands out nothing — no refresh, no expiredHard.
-    if (_closed) return Future.error(TokenManagerClosed('ensureFresh($reason)'));
+    // R9-1: nor does a disposed one.
+    if (_terminal) return Future.error(TokenManagerClosed('ensureFresh($reason)'));
     final s = _current;
     if (s != null && rejectedAccess != null && s.access != rejectedAccess) {
       return Future.value(s);
@@ -462,7 +527,7 @@ class TokenManager {
     final forced = s != null && rejectedAccess != null;
     if (s != null &&
         !forced &&
-        s.accessExpAt.difference(DateTime.now().toUtc()) > _kFreshThreshold) {
+        s.accessExpAt.difference(_now()) > _kFreshThreshold) {
       return Future.value(s);
     }
     if (s == null) {
@@ -507,7 +572,7 @@ class TokenManager {
     final attemptId = newRefreshAttemptId();
     try {
       while (true) {
-        if (_closed) throw TokenManagerClosed('refresh($reason)');
+        if (_terminal) throw TokenManagerClosed('refresh($reason)');
         try {
           final cur = _current;
           if (cur == null) {
@@ -515,8 +580,11 @@ class TokenManager {
           }
           final next = await _refreshFn(cur.refresh, attemptId);
           // SC-61: closed while the request was out — the result is dropped,
-          // never stored (the reset may already have wiped the store).
-          if (_closed) throw TokenManagerClosed('refresh($reason)');
+          // never stored (the reset may already have wiped the store). R9-1:
+          // the same when the provider container was disposed meanwhile —
+          // the next container may already have stored another account's
+          // session in the same slot.
+          if (_terminal) throw TokenManagerClosed('refresh($reason)');
           _current = next;
           await _saveAtomic();
           _scheduleProactive();
@@ -530,8 +598,9 @@ class TokenManager {
           return next;
         } catch (e, st) {
           // SC-61: closed — no retry, no expiredHard, nothing cleared or
-          // emitted (the reset owns what happens next).
-          if (_closed || e is TokenManagerClosed) {
+          // emitted (the reset owns what happens next). R9-1: disposed, the
+          // same (the next container owns the store).
+          if (_terminal || e is TokenManagerClosed) {
             Error.throwWithStackTrace(
                 e is TokenManagerClosed ? e : TokenManagerClosed('refresh($reason)'), st);
           }
@@ -542,14 +611,15 @@ class TokenManager {
           }
           // QA-5: another device took the account — no retry, no expiredHard.
           if (e is RefreshDeviceReplaced) {
+            _deviceReplacedRefused = true;
             if (!_disposed) _events.add(TokenEvent.deviceReplaced());
             await _clearInternal(emitLogout: false);
             Error.throwWithStackTrace(e, st);
           }
           final isTransient = e is RefreshTransientFailure;
           if (isTransient) {
-            transientStartedAt ??= DateTime.now();
-            final elapsed = DateTime.now().difference(transientStartedAt);
+            transientStartedAt ??= _now();
+            final elapsed = _now().difference(transientStartedAt);
             if (kDebugMode) {
               debugPrint(
                   '[TokenManager] refresh transient: ${e.runtimeType} '
@@ -604,11 +674,12 @@ class TokenManager {
   /// (`auth_token` + `auth_refresh_token`) and re-saves as bundled JSON +
   /// deletes legacy slots (one-time migration). Emits `hydrated` on success.
   Future<void> hydrateFromStorage() async {
-    if (_closed) return; // SC-61
+    if (_terminal) return; // SC-61, R9-1
     if (_current != null) return; // idempotent
 
     // Try v2 envelope.
     final raw = await _storage.read(_kStorageKey);
+    if (_terminal) return; // closed or disposed during the read
     if (raw != null && raw.isNotEmpty) {
       try {
         final j = json.decode(raw) as Map<String, dynamic>;
@@ -631,6 +702,7 @@ class TokenManager {
     // build a snapshot and persist as v2 + delete legacy slots.
     final legacyAccess = await _storage.read(_kLegacyAccessKey);
     final legacyRefresh = await _storage.read(_kLegacyRefreshKey);
+    if (_terminal) return; // closed or disposed during the reads
     if (legacyAccess == null ||
         legacyAccess.isEmpty ||
         legacyRefresh == null ||
@@ -677,6 +749,11 @@ class TokenManager {
       if (end != null) unawaited(end(s).catchError((Object _) {}));
       throw const TokenManagerClosed('setFromLogin');
     }
+    // R9-1: a disposed manager stores nothing either, but sends nothing: a
+    // logout sent as the next container signs in would link the two accounts
+    // by its timing. A caller that must end the refused session closes the
+    // manager first (the expiredHard recovery does, app.dart).
+    if (_disposed) throw const TokenManagerClosed('setFromLogin');
     final prev = _current;
     final next = TokenSnapshot(
       access: s.access,
@@ -686,6 +763,7 @@ class TokenManager {
     );
     _current = next;
     _hardExpired = false;
+    _deviceReplacedRefused = false;
     await _saveAtomic();
     _scheduleProactive();
     if (!_disposed) _events.add(TokenEvent.login(next));
@@ -697,7 +775,8 @@ class TokenManager {
   /// cannot raise expiredHard, so nothing logs in again), no login is stored
   /// and nothing is loaded; a refresh already in flight is dropped when it
   /// lands. [clear] still wipes the store. Not undone — the reset restarts
-  /// the app, which makes a new manager.
+  /// the app, which makes a new manager. [dispose] is terminal the same way
+  /// (R9-1).
   void close() {
     _closed = true;
     _proactiveTimer?.cancel();
@@ -713,6 +792,10 @@ class TokenManager {
     _proactiveTimer?.cancel();
     _proactiveTimer = null;
     _current = null;
+    // R9-1: a disposed manager no longer owns the store — the next container
+    // may hold another account's session in the same slot. (A closed one
+    // still wipes it: the reset's clear() after close().)
+    if (_disposed) return;
     try {
       await _storage.delete(_kStorageKey);
     } catch (_) {/* non-fatal */}
@@ -726,8 +809,19 @@ class TokenManager {
     if (emitLogout && !_disposed) _events.add(TokenEvent.logout());
   }
 
-  /// Cleanup — call on Riverpod dispose. Rare in production (KeepAlive) but
-  /// matters for tests + hot-restart.
+  /// Cleanup — call on Riverpod dispose: the provider container goes (an
+  /// account-change restart or Reset App's restart, RestartWidget.restartRoot),
+  /// tests, hot-restart.
+  ///
+  /// Review round 9 (R9-1): terminal, like [close], for every local effect. A
+  /// refresh in flight when the container goes drops its result when it lands
+  /// — nothing stored or cleared, no timer re-armed, no event — and nothing
+  /// refreshes, logs in or loads afterwards ([TokenManagerClosed]). Before, an
+  /// account-change restart disposed the old account's manager without closing
+  /// it: a refresh landing after the new account's login wrote the old
+  /// account's tokens over it in the shared `auth_tokens_v2` slot and re-armed
+  /// a proactive timer that kept refreshing them. Unlike [close], no request
+  /// goes to the server here or for a login refused later (see [setFromLogin]).
   void dispose() {
     if (_disposed) return;
     _disposed = true;
@@ -740,6 +834,7 @@ class TokenManager {
   // ── Internal helpers ─────────────────────────────────────────────────
 
   Future<void> _saveAtomic() async {
+    if (_terminal) return; // SC-61, R9-1: never written once closed or disposed
     final s = _current;
     if (s == null) return;
     final body = json.encode(s.toJson());
@@ -749,23 +844,26 @@ class TokenManager {
     await _storage.write(_kStorageKey, body);
   }
 
-  /// Schedule a proactive refresh at `accessExpAt - now - 0.2 × ttl`. For a
-  /// 1h JWT, that's ~48 minutes after issuance. Never schedules a negative
-  /// delay (if already past the threshold, fires next event-loop tick — but
-  /// the cache check in ensureFresh handles the actual decision).
+  /// Schedule a proactive refresh `min(0.2 × ttl, _kFreshThreshold -
+  /// _kProactiveWindowMargin)` before expiry — always inside the fresh
+  /// window, so the ensureFresh it calls refreshes. For a 1 h JWT that is
+  /// 56 minutes after issuance. Never schedules a negative delay.
   void _scheduleProactive() {
     _proactiveTimer?.cancel();
-    if (_closed) return; // SC-61
+    _proactiveTimer = null;
+    if (_terminal) return; // SC-61, R9-1
     final s = _current;
     if (s == null) return;
-    final now = DateTime.now().toUtc();
+    final now = _now();
     final ttl = s.accessExpAt.difference(now);
     if (ttl.isNegative || ttl.inSeconds <= 0) {
       // Already expired — let the next ensureFresh handle it.
       return;
     }
-    final advanceMs = (ttl.inMilliseconds * _kProactiveAdvanceRatio).round();
-    final fireDelay = ttl - Duration(milliseconds: advanceMs);
+    final byRatio = Duration(milliseconds: (ttl.inMilliseconds * _kProactiveAdvanceRatio).round());
+    final windowCap = _kFreshThreshold - _kProactiveWindowMargin;
+    final advance = byRatio < windowCap ? byRatio : windowCap;
+    final fireDelay = ttl - advance;
     if (fireDelay.isNegative) return;
     _proactiveTimer = Timer(fireDelay, () async {
       // Fire-and-forget. The expiredHard event was already emitted by

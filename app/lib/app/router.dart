@@ -3,7 +3,11 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-03-29
-/// @lastUpdated 2026-12-15 (the main shell asks an account that has not agreed to the Terms of Use in force — once,
+/// @lastUpdated 2026-12-20 (account-switch isolation §4.4: a container restarted after a wipe for a sign-up starts on
+///              /setup-profile, for an organisation enrolment on /org-enroll — no second tap at Welcome, no second terms
+///              question). Earlier 2026-12-19 (device test P4, review round 7: a provider container restarted for another account starts
+///              on the onboarding step it continues — /restore for a restore, /create-identity for a sign-up
+///              (onboardingResumeProvider)). Earlier 2026-12-15 (the main shell asks an account that has not agreed to the Terms of Use in force — once,
 ///              before the start prompts; design 2026-12-15-app-review-1028 §4.3). Earlier 2026-12-15 (in-app AI removed — /ai-chat and /ai-onboarding routes gone). Earlier 2026-12-11 (_CallRouteHost pops at idle only while /call is the top route — after the listener popped it, a second pop took the chat under it; QA-1: the main shell allows the start prompts — explained first to an install that never asked; the restore notice waits for it). Earlier 2026-12-10 (the Communities tab shows a badge: the join requests waiting for this admin and the
 ///              community invitations waiting for this account). Earlier 2026-12-09 (/org-enroll[?restore=true]: joining an
 ///              organisation — OrgEnrollScreen, stage 3-2).
@@ -78,6 +82,7 @@ import '../features/settings/screens/backup_screen.dart';
 import '../features/call/screens/call_screen_for.dart';
 import '../features/security/screens/verify_identity_screen.dart';
 import 'providers.dart';
+import 'app_reset.dart' show OnboardingResumeKind;
 import 'startup_prompts_explainer.dart';
 import '../features/legal/terms_agreement.dart';
 import 'viewing_route_observer.dart';
@@ -91,9 +96,21 @@ final routerProvider = Provider<GoRouter>((ref) {
   final isOnboarded = ref.watch(isOnboardedProvider);
   final requiresPinSetup = ref.watch(requiresPinSetupProvider);
 
+  // Review round 7: a container restarted for another account continues the
+  // onboarding that restarted it (a restore's login, a sign-up's registration).
+  final resume = ref.read(onboardingResumeProvider);
+
   final String initialLocation;
   if (!isOnboarded) {
-    initialLocation = '/welcome';
+    initialLocation = switch (resume?.kind) {
+      OnboardingResumeKind.restore => '/restore',
+      OnboardingResumeKind.signUp => '/create-identity',
+      // Account-switch isolation §4.4: a sign-up or enrolment that erased
+      // another account starts here — the terms were agreed at Welcome.
+      OnboardingResumeKind.startSignUp => '/setup-profile',
+      OnboardingResumeKind.startOrgEnroll => '/org-enroll',
+      null => '/welcome',
+    };
   } else if (requiresPinSetup) {
     // Phase 8.7 round 5: identity exists but no PIN — restore flow skipped
     // setup-profile because the user already existed on the server. Force

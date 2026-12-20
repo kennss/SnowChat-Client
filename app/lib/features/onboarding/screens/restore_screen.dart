@@ -3,7 +3,15 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-03-29
-/// @lastUpdated 2026-12-11 (QA-28: the phrase field turns autocorrect and suggestions off and uses the
+/// @lastUpdated 2026-12-20 (code review F1: the decision and its wipe run on the root ProviderContainer, not this
+///              screen's ref — the wipe's error screen disposes this screen, and its Try again (with the restore's
+///              continuation) must still work). Earlier the same day (account-switch isolation §4.3: the words are compared with this phone's account before
+///              anything is written — checkAccountSwitch; another account's data is erased first (asked when there is
+///              data, Cancel changes nothing) and the restore continues in the restarted app).
+///              Earlier 2026-12-19 (device test P4, review round 7: in a provider container restarted for the restored account
+///              the screen continues the restore by itself (OnboardingNotifier.resumeRestore) and goes on as after the
+///              words; a restore that restarts the container does nothing more here — OnboardingState.restarting).
+///              Earlier 2026-12-11 (QA-28: the phrase field turns autocorrect and suggestions off and uses the
 ///              visible-password keyboard — Gboard turned a right word into another one and a correct phrase
 ///              failed as "Invalid mnemonic"; a word that is not a recovery-phrase word is marked in the preview
 ///              and named before anything is sent, and a checksum failure says to check the order).
@@ -15,7 +23,12 @@
 /// @functions
 ///  - RestoreScreen: identity-restore ConsumerStatefulWidget
 ///  - _RestoreScreenState._phraseProblem(): what is wrong with the words before they are tried (null: nothing)
+///  - _RestoreScreenState._restore(): the words checked, the account-switch decision (§4.3), then the restore
+///  - _RestoreScreenState._resume(): review 7 — the restore handed over by a restart for its account continues
+///  - _RestoreScreenState._afterRestore(stopwatch): where the restore goes on (setup-profile, org-enroll, or /chat)
 library;
+
+import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -29,6 +42,8 @@ import '../../../app/providers.dart';
 import '../../../core/config/server_profile.dart';
 import '../../../core/crypto/key_derivation.dart';
 import '../onboarding_provider.dart';
+import '../../../app/account_switch.dart';
+import '../../../app/app_reset.dart' show OnboardingResumeKind;
 
 class RestoreScreen extends ConsumerStatefulWidget {
   const RestoreScreen({super.key});
@@ -42,11 +57,33 @@ class _RestoreScreenState extends ConsumerState<RestoreScreen> {
   List<String> _words = [];
   String? _validationError;
 
+  /// The account-switch decision is reading the phone (§4.3).
+  bool _checking = false;
+
   bool get _isValidWordCount =>
       _words.length == 12 || _words.length == 24;
 
   // Screen capture protection (audit P1 A-7) is applied app-wide in main.dart
   // — no per-screen wiring needed here.
+
+  @override
+  void initState() {
+    super.initState();
+    // Review round 7: a container restarted for the restored account
+    // continues the restore that restarted it.
+    if (ref.read(onboardingResumeProvider)?.kind == OnboardingResumeKind.restore) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) unawaited(_resume());
+      });
+    }
+  }
+
+  Future<void> _resume() async {
+    final sw = Stopwatch()..start();
+    await ref.read(onboardingProvider.notifier).resumeRestore();
+    if (!mounted) return;
+    await _afterRestore(sw);
+  }
 
   @override
   void dispose() {
@@ -109,14 +146,58 @@ class _RestoreScreenState extends ConsumerState<RestoreScreen> {
       return;
     }
 
+    // Account-switch isolation §4.3: before anything is written (the session
+    // store, the restore mark, the identity), compare the account these words
+    // restore with the account this phone's data belongs to. Another account's
+    // data is erased first — asked when there is data to lose — and the
+    // restore goes on in the restarted app. Cancel changes nothing.
+    setState(() => _checking = true);
+    final AccountGateOutcome outcome;
+    try {
+      outcome = await checkAccountSwitch(
+        // The root container: the wipe's Try again outlives this screen.
+        ProviderScope.containerOf(context, listen: false),
+        intent: AccountSwitchIntent.restore,
+        phrase: _words,
+        confirm: () async {
+          // The question stands alone: no spinner under it. The wipe that
+          // follows "Erase and continue" shows the spinner again.
+          setState(() => _checking = false);
+          final erase = await showAccountSwitchConfirm(context);
+          if (erase && mounted) setState(() => _checking = true);
+          return erase;
+        },
+      );
+    } catch (e) {
+      debugPrint('[Restore] account decision failed (${e.runtimeType})');
+      if (mounted) {
+        setState(() => _checking = false);
+        SnowToast.show(context,
+            message: "This phone's data could not be read. Try again.", type: ToastType.error);
+      }
+      return;
+    }
+    if (!mounted) return;
+    setState(() => _checking = false);
+    if (outcome != AccountGateOutcome.proceed) return;
+
     final notifier = ref.read(onboardingProvider.notifier);
     final restoreSw = Stopwatch()..start();
     debugPrint('[Perf] ▶️ restore button pressed');
     await notifier.restoreIdentity(_words);
     debugPrint('[Perf] ▶️ restoreIdentity returned at '
         '${restoreSw.elapsedMilliseconds}ms');
+    if (!mounted) return;
+    await _afterRestore(restoreSw);
+  }
 
+  /// Where the restore goes on once its login step returned — the words'
+  /// restore or the one a restart handed over. Nothing when the container
+  /// restarts for the restored account (review round 7: it goes on there).
+  Future<void> _afterRestore(Stopwatch restoreSw) async {
+    final notifier = ref.read(onboardingProvider.notifier);
     final state = ref.read(onboardingProvider);
+    if (state.restarting) return;
     if (state.error != null) {
       if (mounted) {
         SnowToast.show(context, message: state.error!, type: ToastType.error);
@@ -171,7 +252,7 @@ class _RestoreScreenState extends ConsumerState<RestoreScreen> {
         title: const Text('Restore Identity'),
       ),
       body: LoadingOverlay(
-        isLoading: state.isLoading,
+        isLoading: state.isLoading || _checking,
         message: 'Restoring identity...',
         child: SafeArea(
           child: Column(
@@ -354,7 +435,7 @@ class _RestoreScreenState extends ConsumerState<RestoreScreen> {
                 child: SizedBox(
                   width: double.infinity,
                   child: ElevatedButton(
-                    onPressed: _isValidWordCount ? _restore : null,
+                    onPressed: _isValidWordCount && !_checking ? _restore : null,
                     style: ElevatedButton.styleFrom(
                       backgroundColor: _isValidWordCount
                           ? SnowColors.primary

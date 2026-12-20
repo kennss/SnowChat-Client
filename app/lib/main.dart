@@ -3,7 +3,10 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-03-29
-/// @lastUpdated 2026-12-15 (removeRetiredAiFiles() at start — the in-app AI's downloaded model and downloader records leave a device upgraded from a build that had it). Earlier 2026-12-11 (QA-19: MainIsolateProbe.start() — debug and profile builds report what holds the main
+/// @lastUpdated 2026-12-20 (RootContainerScope under the root ProviderScope: work that outlives a restart — the account
+///              wipe's Try again — resolves the root container current when it runs; code re-review R2-2). Earlier
+///              2026-12-19 (the FCM background isolate reports calls through flutter_native_callkit — VoipPushHandler
+///              never throws; design Documentation/TO-DO/2026-12-18-native-callkit-design.md §8). Earlier 2026-12-15 (removeRetiredAiFiles() at start — the in-app AI's downloaded model and downloader records leave a device upgraded from a build that had it). Earlier 2026-12-11 (QA-19: MainIsolateProbe.start() — debug and profile builds report what holds the main
 ///              isolate). Earlier 2026-12-09 (F-15: a call_cancel push ends a window only through VoipPushHandler.handleCancel — id and nonce).
 ///              Earlier 2026-12-01 (SC-08 / D4: debugPrint is silent in release builds at both entry points; the FCM
 ///              background isolate's diagnostic _bgLog and its listener are gone, and a push's data is never logged;
@@ -48,6 +51,7 @@ import 'package:screen_protector/screen_protector.dart';
 import 'app/app.dart';
 import 'app/deeplink_handler.dart';
 import 'app/restart_widget.dart';
+import 'app/root_container.dart';
 import 'core/call/voip_push_handler.dart';
 import 'core/network/api_endpoints.dart';
 import 'core/network/client_build.dart' show assertReleaseDownloadInfo;
@@ -98,6 +102,7 @@ Future<void> _firebaseBackgroundHandler(RemoteMessage message) async {
   // Phase I (Phase 8.2 §25): FCM Voice Push — show CallKit incoming UI even
   // when the app is killed/backgrounded. Zero plaintext metadata leak, anonymous display.
   if (type == 'incoming_call') {
+    // Never throws: a refused report is logged by its error code inside.
     await VoipPushHandler.handleIncomingCall(message.data);
     return;
   }
@@ -105,14 +110,14 @@ Future<void> _firebaseBackgroundHandler(RemoteMessage message) async {
   // Server (callHandler.ts reuse-branch) fires this FCM data-only when a caller
   // cancels and the callee process is dead. Dismiss the Telecom Connection
   // raised by the original 'incoming_call' push so the phone stops ringing
-  // immediately instead of waiting for the plugin's 30s ringer auto-timeout.
+  // immediately instead of waiting for the plugin's ring time to run out.
   // The missed-call system message inserts later when the user opens SnowChat
   // and the queued call_end envelope (Fix C) surfaces via socket reconnect →
   // CallSignaling.injectEnvelope → _onIncoming → CallService fallback.
   //
-  // BG isolate can call FlutterCallkitIncoming.endCall directly — the plugin's
-  // Android implementation routes through Telecom regardless of main engine
-  // presence. iOS does not reach this branch (Apple PushKit only delivers
+  // BG isolate can end the call through the plugin directly
+  // (NativeCallKit.endCall) — its Android implementation routes through
+  // Telecom regardless of main engine presence. iOS does not reach this branch (Apple PushKit only delivers
   // 'incoming_call' type pushes; we never send 'call_cancel' to iOS).
   // F-15 (R-07): only the window this device raised for the push's nonce
   // ends — VoipPushHandler.handleCancel checks the id and the nonce.
@@ -230,7 +235,9 @@ void main() async {
   runApp(
     const RestartWidget(
       child: ProviderScope(
-        child: SnowChatApp(),
+        child: RootContainerScope(
+          child: SnowChatApp(),
+        ),
       ),
     ),
   );

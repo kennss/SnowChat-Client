@@ -534,15 +534,6 @@ packages:
     description: flutter
     source: sdk
     version: "0.0.0"
-  flutter_callkit_incoming:
-    dependency: "direct main"
-    description:
-      path: "."
-      ref: a6098951884a40a9e6cbde50cc7f4aa1ad3e0a49
-      resolved-ref: a6098951884a40a9e6cbde50cc7f4aa1ad3e0a49
-      url: "https://github.com/kennss/flutter_callkit_incoming.git"
-    source: git
-    version: "3.0.0"
   flutter_driver:
     dependency: transitive
     description: flutter
@@ -636,6 +627,15 @@ packages:
       url: "https://pub.dev"
     source: hosted
     version: "8.0.0"
+  flutter_native_callkit:
+    dependency: "direct main"
+    description:
+      path: "."
+      ref: "902d4b1d76691670355ed43b7e20bda70a1ca3ce"
+      resolved-ref: "902d4b1d76691670355ed43b7e20bda70a1ca3ce"
+      url: "https://github.com/kennss/flutter_native_callkit.git"
+    source: git
+    version: "0.1.0"
   flutter_plugin_android_lifecycle:
     dependency: transitive
     description:
@@ -1179,12 +1179,11 @@ packages:
   pinenacl:
     dependency: "direct main"
     description:
-      path: "."
-      ref: "7bc4e8864ceedd1171961c2f240d1e4c57b6a592"
-      resolved-ref: "7bc4e8864ceedd1171961c2f240d1e4c57b6a592"
-      url: "https://github.com/kennss/pinenacl-dart.git"
-    source: git
-    version: "0.6.0+calidalab.2"
+      name: pinenacl
+      sha256: "75c313c8887b91e993e055740c865a25486db38e701aef9887a752a1ea2a19af"
+      url: "https://pub.dev"
+    source: hosted
+    version: "0.7.0"
   platform:
     dependency: transitive
     description:
@@ -1767,4 +1766,4 @@ packages:
     version: "2.2.4"
 sdks:
   dart: ">=3.13.0 <4.0.0"
-  flutter: ">=3.38.4"
+  flutter: ">=3.47.0"

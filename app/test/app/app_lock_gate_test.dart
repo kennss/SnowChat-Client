@@ -16,7 +16,9 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-12-01
-/// @lastUpdated 2026-12-17 (the CallService fake gives reconnectingEvents). Earlier 2026-12-14 (DR-3: the in-app incoming screen stays off the lock when the passcode is required).
+/// @lastUpdated 2026-12-20 (a call provider that fails to build draws nothing above the lock: the keypad takes the
+///              passcode and the lock opens — before, an ErrorWidget took the touches; the same with the real idle
+///              stand-in UnavailableCallService). Earlier 2026-12-17 (the CallService fake gives reconnectingEvents). Earlier 2026-12-14 (DR-3: the in-app incoming screen stays off the lock when the passcode is required).
 ///              Earlier 2026-12-13 (the lock screen draws only its background until the passcode kind is read: the prompt is
 ///              looked for after that read, the first frame checks that the app underneath is covered). Earlier 2026-12-09 (a link tapped again opens again — app_links hands each system delivery on once
 ///              per engine; the re-created Activity's old link is dropped in MainActivity). Earlier 2026-12-01 (the CallService fake has an empty unboundEnds — SC-36)
@@ -40,6 +42,7 @@ import 'package:snowchat/app/router.dart';
 import 'package:snowchat/app/startup_waiting_screen.dart';
 import 'package:snowchat/app/viewing_route_observer.dart';
 import 'package:snowchat/core/call/call_service.dart';
+import 'package:snowchat/core/call/unavailable_call_service.dart';
 import 'package:snowchat/core/notifications/push_service.dart';
 import 'package:snowchat/core/security/app_lock.dart';
 import 'package:snowchat/core/security/passcode.dart';
@@ -181,6 +184,7 @@ class _Harness {
     WidgetTester tester, {
     bool hasPasscode = true,
     bool onboarded = true,
+    CallNotifier Function()? callNotifier,
   }) async {
     final push = _Push();
     final dao = _Dao();
@@ -212,7 +216,7 @@ class _Harness {
       passcodeStoreProvider.overrideWithValue(_Store()),
       pushServiceProvider.overrideWithValue(push),
       routerProvider.overrideWithValue(router),
-      callProvider.overrideWith((ref) => CallNotifier(callService: _NoCalls())),
+      callProvider.overrideWith((ref) => (callNotifier ?? () => CallNotifier(callService: _NoCalls()))()),
     ]);
     addTearDown(container.dispose);
     container.read(isOnboardedProvider.notifier).state = onboarded;
@@ -254,6 +258,25 @@ class _RingingInApp extends CallNotifier {
 }
 
 void main() {
+  testWidgets('a call provider that fails to build does not block the lock: the passcode opens it', (tester) async {
+    final h = await _Harness.pump(tester,
+        callNotifier: () => throw StateError('VoIP not initialized — SealedSender service unavailable'));
+    expect(h.lock.state.locked, isTrue);
+    await h.typePasscode(tester);
+    expect(h.lock.state.locked, isFalse);
+    expect(find.text('CHATS'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('no session: the idle stand-in (UnavailableCallService) builds and the passcode opens the lock',
+      (tester) async {
+    final h = await _Harness.pump(tester, callNotifier: () => CallNotifier(callService: UnavailableCallService()));
+    expect(h.lock.state.locked, isTrue);
+    await h.typePasscode(tester);
+    expect(h.lock.state.locked, isFalse);
+    expect(find.text('CHATS'), findsOneWidget);
+  });
+
   testWidgets('DR-3: the passcode is required — the in-app incoming screen is not drawn over the lock',
       (tester) async {
     const ringing = CallState(

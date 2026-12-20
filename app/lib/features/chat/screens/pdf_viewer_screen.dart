@@ -8,7 +8,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-05-11
-/// @lastUpdated 2026-11-29 (SC-22: the share copy is a ShareTempFiles copy — own folder, attachment
+/// @lastUpdated 2026-12-20 (the close and share buttons are in an opaque app bar above the document, the file name its title — white icons drawn over a white page could not be seen; openDocument test seam). Earlier 2026-11-29 (SC-22: the share copy is a ShareTempFiles copy — own folder, attachment
 ///              protection class, deleted when the share returns)
 ///
 /// @functions
@@ -41,7 +41,12 @@ class PdfViewerScreen extends StatefulWidget {
     this.message,
     required this.pdfPath,
     required this.fileName,
+    @visibleForTesting this.openDocument,
   });
+
+  /// Opens the document at a path; null = [PdfDocument.openFile]. A test
+  /// passes its own so no platform plugin is needed.
+  final Future<PdfDocument> Function(String path)? openDocument;
 
   @override
   State<PdfViewerScreen> createState() => _PdfViewerScreenState();
@@ -54,7 +59,7 @@ class _PdfViewerScreenState extends State<PdfViewerScreen> {
   void initState() {
     super.initState();
     _controller = PdfControllerPinch(
-      document: PdfDocument.openFile(widget.pdfPath),
+      document: (widget.openDocument ?? PdfDocument.openFile)(widget.pdfPath),
     );
   }
 
@@ -101,78 +106,43 @@ class _PdfViewerScreenState extends State<PdfViewerScreen> {
 
   @override
   Widget build(BuildContext context) {
+    // The controls sit in an opaque bar above the document, never on top of
+    // it: a PDF page is usually white, and white icons drawn over it could
+    // not be seen (2026-12-20, iPad — the close button was there but
+    // invisible, so the viewer looked like it had no way out).
     return Scaffold(
       backgroundColor: Colors.black,
-      body: Stack(
-        children: [
-          Positioned.fill(
-            child: PdfViewPinch(
-              controller: _controller,
-              backgroundDecoration: const BoxDecoration(color: Colors.black),
+      appBar: AppBar(
+        backgroundColor: Colors.black,
+        foregroundColor: Colors.white,
+        elevation: 0,
+        scrolledUnderElevation: 0,
+        leading: IconButton(
+          icon: const Icon(Icons.close_rounded, size: 28),
+          tooltip: 'Close',
+          onPressed: () => Navigator.of(context).pop(),
+        ),
+        title: Text(
+          widget.fileName,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: const TextStyle(color: Colors.white, fontSize: 15),
+        ),
+        actions: [
+          // Tier 1 disappearing protection: hide Share when the backing
+          // message has an expiry. Save → permanent copy would defeat the
+          // TTL promise.
+          if (widget.message?.expiresAt == null)
+            IconButton(
+              icon: const Icon(Icons.ios_share_rounded, size: 24),
+              tooltip: 'Share / Save',
+              onPressed: _share,
             ),
-          ),
-
-          // Top bar — close + (conditional) share
-          Positioned(
-            top: 0,
-            left: 0,
-            right: 0,
-            child: SafeArea(
-              child: Container(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 8,
-                  vertical: 4,
-                ),
-                child: Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [
-                    IconButton(
-                      icon: const Icon(
-                        Icons.close_rounded,
-                        color: Colors.white,
-                        size: 28,
-                      ),
-                      onPressed: () => Navigator.of(context).pop(),
-                    ),
-                    // Tier 1 disappearing protection: hide Share when the
-                    // backing message has an expiry. Save → permanent copy
-                    // would defeat the TTL promise.
-                    if (widget.message?.expiresAt == null)
-                      IconButton(
-                        icon: const Icon(
-                          Icons.ios_share_rounded,
-                          color: Colors.white,
-                          size: 24,
-                        ),
-                        tooltip: 'Share / Save',
-                        onPressed: _share,
-                      ),
-                  ],
-                ),
-              ),
-            ),
-          ),
-
-          // File name caption
-          Positioned(
-            bottom: 0,
-            left: 0,
-            right: 0,
-            child: SafeArea(
-              child: Container(
-                padding: const EdgeInsets.all(16),
-                child: Text(
-                  widget.fileName,
-                  textAlign: TextAlign.center,
-                  style: const TextStyle(
-                    color: Colors.white70,
-                    fontSize: 13,
-                  ),
-                ),
-              ),
-            ),
-          ),
         ],
+      ),
+      body: PdfViewPinch(
+        controller: _controller,
+        backgroundDecoration: const BoxDecoration(color: Colors.black),
       ),
     );
   }

@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  flutter_native_callkit string overrides (Docs/PROTOCOL.md §6; decision D-24, 2026-12-19): the names
+  the app showed before the plugin replaced flutter_callkit_incoming. The anonymous label is the call's
+  name in Telecom and in the call notifications (never a person's name, design §7.6). English only
+  (build.gradle.kts resourceConfigurations "en").
+-->
+<resources>
+    <string name="nck_anonymous_label">SnowChat Call</string>
+    <string name="nck_channel_incoming">SnowChat Calls</string>
+</resources>

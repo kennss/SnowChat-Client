@@ -8,8 +8,10 @@
 
 /* Begin PBXBuildFile section */
 		09BD12B52F9197400052354A /* TranslationBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = 09BD12B42F9197400052354A /* TranslationBridge.swift */; };
-		09BD12B92F92E2900052354A /* VoipPushBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = 09BD12B82F92E2900052354A /* VoipPushBridge.swift */; };
-		09BD12C12FA51A000052354A /* CallAcceptCoordinator.swift in Sources */ = {isa = PBXBuildFile; fileRef = 09BD12C02FA51A000052354A /* CallAcceptCoordinator.swift */; };
+		09BD12D12FB61A000052354A /* VoipPushDelegate.swift in Sources */ = {isa = PBXBuildFile; fileRef = 09BD12D02FB61A000052354A /* VoipPushDelegate.swift */; };
+		09BD12D32FB61A000052354A /* CallHostDelegate.swift in Sources */ = {isa = PBXBuildFile; fileRef = 09BD12D22FB61A000052354A /* CallHostDelegate.swift */; };
+		09BD12D52FB61A000052354A /* ringback.wav in Resources */ = {isa = PBXBuildFile; fileRef = 09BD12D42FB61A000052354A /* ringback.wav */; };
+		09BD12D72FB61A000052354A /* busy.wav in Resources */ = {isa = PBXBuildFile; fileRef = 09BD12D62FB61A000052354A /* busy.wav */; };
 		09BD12C72FA51A000052354A /* VoipNativeBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = 09BD12C62FA51A000052354A /* VoipNativeBridge.swift */; };
 		09EBE1D42F8E4BC900B09185 /* GoogleService-Info.plist in Resources */ = {isa = PBXBuildFile; fileRef = 09EBE1D32F8E4BC900B09185 /* GoogleService-Info.plist */; };
 		F4AEDF4370E5FC96BC6FDAB3 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = 3E977B9A6DFD7925EEC89F96 /* PrivacyInfo.xcprivacy */; };
@@ -50,8 +52,10 @@
 
 /* Begin PBXFileReference section */
 		09BD12B42F9197400052354A /* TranslationBridge.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TranslationBridge.swift; sourceTree = "<group>"; };
-		09BD12B82F92E2900052354A /* VoipPushBridge.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VoipPushBridge.swift; sourceTree = "<group>"; };
-		09BD12C02FA51A000052354A /* CallAcceptCoordinator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CallAcceptCoordinator.swift; sourceTree = "<group>"; };
+		09BD12D02FB61A000052354A /* VoipPushDelegate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VoipPushDelegate.swift; sourceTree = "<group>"; };
+		09BD12D22FB61A000052354A /* CallHostDelegate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CallHostDelegate.swift; sourceTree = "<group>"; };
+		09BD12D42FB61A000052354A /* ringback.wav */ = {isa = PBXFileReference; lastKnownFileType = audio.wav; path = ringback.wav; sourceTree = "<group>"; };
+		09BD12D62FB61A000052354A /* busy.wav */ = {isa = PBXFileReference; lastKnownFileType = audio.wav; path = busy.wav; sourceTree = "<group>"; };
 		09BD12C62FA51A000052354A /* VoipNativeBridge.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VoipNativeBridge.swift; sourceTree = "<group>"; };
 		09C8F6092FA1447600BFC634 /* Runner.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = Runner.entitlements; sourceTree = "<group>"; };
 		09C8F60A2FA1447600BFC635 /* RunnerRelease.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = RunnerRelease.entitlements; sourceTree = "<group>"; };
@@ -181,9 +185,11 @@
 				74858FAE1ED2DC5600515810 /* AppDelegate.swift */,
 				7884E8672EC3CC0400C636F2 /* SceneDelegate.swift */,
 				09BD12B42F9197400052354A /* TranslationBridge.swift */,
-				09BD12B82F92E2900052354A /* VoipPushBridge.swift */,
-				09BD12C02FA51A000052354A /* CallAcceptCoordinator.swift */,
+				09BD12D02FB61A000052354A /* VoipPushDelegate.swift */,
+				09BD12D22FB61A000052354A /* CallHostDelegate.swift */,
 				09BD12C62FA51A000052354A /* VoipNativeBridge.swift */,
+				09BD12D42FB61A000052354A /* ringback.wav */,
+				09BD12D62FB61A000052354A /* busy.wav */,
 				74858FAD1ED2DC5600515810 /* Runner-Bridging-Header.h */,
 			);
 			path = Runner;
@@ -291,6 +297,8 @@
 				F4AEDF4370E5FC96BC6FDAB3 /* PrivacyInfo.xcprivacy in Resources */,
 				97C146FE1CF9000F007C117D /* Assets.xcassets in Resources */,
 				97C146FC1CF9000F007C117D /* Main.storyboard in Resources */,
+				09BD12D52FB61A000052354A /* ringback.wav in Resources */,
+				09BD12D72FB61A000052354A /* busy.wav in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -424,8 +432,8 @@
 				74858FAF1ED2DC5600515810 /* AppDelegate.swift in Sources */,
 				1498D2341E8E89220040F4C2 /* GeneratedPluginRegistrant.m in Sources */,
 				09BD12B52F9197400052354A /* TranslationBridge.swift in Sources */,
-				09BD12B92F92E2900052354A /* VoipPushBridge.swift in Sources */,
-				09BD12C12FA51A000052354A /* CallAcceptCoordinator.swift in Sources */,
+				09BD12D12FB61A000052354A /* VoipPushDelegate.swift in Sources */,
+				09BD12D32FB61A000052354A /* CallHostDelegate.swift in Sources */,
 				09BD12C72FA51A000052354A /* VoipNativeBridge.swift in Sources */,
 				7884E8682EC3CC0700C636F2 /* SceneDelegate.swift in Sources */,
 			);
@@ -548,6 +556,7 @@
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
 				GENERATE_INFOPLIST_FILE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 16.6;
 				MARKETING_VERSION = 1.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.snowchat.snowchat.RunnerTests;
 				PRODUCT_NAME = "$(TARGET_NAME)";
@@ -566,6 +575,7 @@
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
 				GENERATE_INFOPLIST_FILE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 16.6;
 				MARKETING_VERSION = 1.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.snowchat.snowchat.RunnerTests;
 				PRODUCT_NAME = "$(TARGET_NAME)";
@@ -582,6 +592,7 @@
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
 				GENERATE_INFOPLIST_FILE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 16.6;
 				MARKETING_VERSION = 1.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.snowchat.snowchat.RunnerTests;
 				PRODUCT_NAME = "$(TARGET_NAME)";

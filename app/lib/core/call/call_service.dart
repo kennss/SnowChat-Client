@@ -2,11 +2,44 @@
 /// @description WebRTC P2P PeerConnection management + CallSignaling integration (Phase 8.2 §3.3)
 ///              DTLS-SRTP voice call + Sealed Sender signaling + Always Relay option.
 ///              Zero-Trace §23: explicit wipe of all fields on termination.
-///              Phase J (§26): caller-side ringback tone + busy tone playback management.
+///              Phase J (§26): caller-side ringback and busy tone, played by the plugin on the system call.
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-04-17
-/// @lastUpdated 2026-12-17 (Android: the call's foreground service — phoneCall + microphone, core/call/call_foreground.dart —
+/// @lastUpdated 2026-12-19 (device test P4, background end: every call_end in flight is held by the facade under its
+///              call id until it settled — CallKitManager.holdEnd, registered before the call's record ends; every
+///              acknowledgement of that record's end waits for it, the cleanup still does not (review round 3: the
+///              registry moved from here — endSendSettled — to the facade, the one place that acknowledges ends).
+///              Earlier: the system call through flutter_native_callkit
+///              — design
+///              Documentation/TO-DO/2026-12-18-native-callkit-design.md §8, §8.1: no audio_session or audioplayers
+///              any more — iOS never activates the audio session itself (the fallback, the ringtone, the ringback's and
+///              the cleanup's setActive are gone, D-2 / D-3), the ringback and the busy tone are the plugin's
+///              (CallKitManager.playTone; D-25: the busy tone plays on the live record, which ends after it —
+///              CallServiceEvent.systemEndDelay); no Helper.setSpeakerphoneOn and no speaker state here (the route is
+///              the system call's — CallNotifier.toggleSpeaker); Android: flutter_webrtc's audioswitch is told to leave
+///              mode / focus / route to Telecom at start and before each getUserMedia (configureCallAudio), the
+///              outgoing call starts its system call before the microphone (both platforms; a refusal folds the
+///              call, D-17); reportConnecting / reportConnected; the answer is acknowledged at acceptCall; the
+///              iOS audio-activation wait is per call id (CallKitManager.audioSessionActivated); every end carries
+///              its system end cause (CallServiceEvent.endCause, §8.1 table); incomingRingTimeout 65 → 40 s (the
+///              plugin rings 35 s); the Android call foreground service hooks and wireNativeBridge are gone (the
+///              plugin's call service and events replace them). P4 review: declineCall answers the automatic
+///              reasons (timeout, busy) only to a vouched caller (isAutomaticEndReason — CallNotifier's pending
+///              path uses the same rule and the same vouch reader, isVouchedPeer); a busy decline (the plugin holds
+///              another call, M-1) ends quietly; endCall(reason) — D-22: a reset of a call under way tells the peer
+///              'failed'; the busy tone's live record of the call before (D-25) is ended before a new outgoing call
+///              starts (L-4, _endBusyTone); the per-activation timers are kept and cancelled in dispose (L-5).
+///              P4 review round 2: every call this device ended is remembered as recently ended here
+///              (_cleanup — the caller's own outgoing id too, R2-4): a late call_end for it adds no missed-call row
+///              (_handleUnboundEnd) and a late copy of its invite does not ring; rememberEndedElsewhere — the pending
+///              path's end of a call it never bound, whose late invite is dropped without a second call_end.
+///              Earlier 2026-12-18 (a new call starts unmuted on its default route — _openCallScope resets the mute and
+///              speaker a tap on the ended screen of the call before could leave, audit F5-01, design
+///              Documentation/TO-DO/2026-12-18-native-callkit-design.md §8. Also setMuted: the mute the call should have, kept with no microphone yet and put on the
+///              track when the microphone opens — CallNotifier sets it from the iOS CallKit mute, the source of truth
+///              on a call with a CallKit window (design Documentation/TO-DO/2026-12-18-ios-callkit-mute-sync-design.md);
+///              toggleMute is setMuted(!isMuted)). Earlier 2026-12-17 (Android: the call's foreground service — phoneCall + microphone, core/call/call_foreground.dart —
 ///              is asked for once the call has opened the microphone and let go in _cleanup; without it Android
 ///              silenced the call's microphone a few seconds after the user left the app and the peer heard nothing
 ///              (design Documentation/TO-DO/2026-12-17-android-call-mic-background-design.md). getUserMedia is
@@ -188,16 +221,21 @@
 ///  - CallService.startCall(): start outgoing call (call_invite + rtc_offer)
 ///  - CallService.handleIncomingInvite(): prepare to accept incoming invite
 ///  - CallService.acceptCall(): accept (call_answer) — rtc_answer is automatic after offer received
-///  - CallService.endCall(): terminate + cleanup
-///  - CallService._sendCallEndUnawaited(): call_end without waiting for the ack
+///  - CallService.endCall(reason): terminate + cleanup ('ended'; 'failed' after a system reset, D-22)
+///  - CallService.declineCall(reason) / isAutomaticEndReason(reason) / isVouchedPeer(snowId): decline a ringing call
+///    (one call_end per call); an automatic reason (timeout, busy) tells only a vouched caller (SC-43)
+///  - CallService.rememberEndedElsewhere(callId): a call whose end the pending path handled — its late invite is dropped
+///  - CallService._endBusyTone(): end the busy tone's live record of the call before (D-25) ahead of a new call (L-4)
+///  - CallService._sendCallEndUnawaited(): call_end without waiting for the ack, held by the facade until it settled
 ///  - CallService._sendCallSignal(peer, callId, type, payload, setup): a signal of one call — waits for the
 ///    connection within the call's signal window, stops when the call is gone
 ///  - CallService._sendAnswer(...): the rtc_answer, outside the remote event queue; the first one that cannot be
 ///    sent ends the call
-///  - CallService._openCallScope() / _startSignalWindow() / _goneFor(callId) / _ensureSameCall(callId): the
+///  - CallService._openCallScope() (also resets mute and speaker — F5-01) / _startSignalWindow() / _goneFor(callId) / _ensureSameCall(callId): the
 ///    current call's gone signal and signal window
 ///  - CallService._scheduleIncomingTimeout() / _cancelIncomingTimeout(): callee ring timeout
-///  - CallService.toggleMute() / toggleSpeaker()
+///  - CallService.setMuted(muted): the call's mute — every local audio track, and the microphone opened later
+///  - CallService.toggleMute()
 ///  - CallService._enqueueRemoteEvent() / remoteEventsSettled(): one remote event at a time
 ///  - CallService._dispatchRemoteEvent(): the binding rules (bound peer / unbound) — SC-36
 ///  - CallService._bufferOffer() / _takeOfferSlot(): per-sender offer buffer before the invite binds
@@ -224,29 +262,21 @@
 ///  - CallService._armIceGather() / _waitForIceGatherAndGetLocalSdp(): one gathering round per SDP sent
 ///  - CallService._restartIceSettle(): ends the round iceGatherSettle after the last candidate once a relay one is in
 ///  - CallService._candidateKind() / _logGatheredCandidates(): gathering diagnostics (kind, transport, server URL — no address)
-///  - CallService._askCallForeground() / _releaseCallForeground(): Android — the call's foreground service
-///    (phoneCall + microphone) while the call holds the microphone
+///  - CallService._androidCallAudio() / _applyCallAudio(): Android — audioswitch leaves mode, focus and route to Telecom
+///  - CallService._awaitAudioActivation(callId) / _onAudioSessionActivated(callId): iOS — CallKit's activation of that call
 ///  - CallService._startMediaDiag() / _readMediaDiag(): debug/profile — audio packets, energy and selected pair every 2 s
 ///  - CallService._iceDiag() / _logSelectedPair(): offer/answer step and selected-pair diagnostics (states, ICE credential
 ///    change, candidate kinds — no address, no credential value)
 ///  - CallService.attachCallForTest(): test seam — a call on a peer connection from peerConnectionFactory
 ///  - CallService.bufferedOfferOf(sender): test seam — the offer buffered for a sender
 ///  - CallService._cleanup(): memory wipe (§23.4.5) + assert verification
-///  - CallService._startRingback() / _stopRingback() / _playBusyTone() (Phase J §26)
-///  - CallService._startRingtone() / _stopRingtone() (v212, iOS FG fallback)
+///  - CallService._startRingback() / _stopRingback(): the plugin's ringback (Phase J §26, D-2); the busy tone in _handleRemoteEnd (D-25)
 
 import 'dart:async';
 import 'dart:collection' show Queue;
-import 'dart:io' show Platform;
 import 'dart:math';
 
-import 'package:audio_session/audio_session.dart';
-// audioplayers conflicts with audio_session on the `AVAudioSessionCategory` name,
-// so import only the needed symbols via `show` (Phase J §26).
-import 'package:audioplayers/audioplayers.dart'
-    show AudioPlayer, AssetSource, ReleaseMode;
 import 'package:flutter/foundation.dart';
-import 'package:flutter/widgets.dart' show WidgetsBinding, AppLifecycleState;
 import 'package:flutter_webrtc/flutter_webrtc.dart';
 
 import '../permissions/microphone_permission.dart' show microphoneGranted;
@@ -273,6 +303,8 @@ class CallServiceEvent {
     this.remoteDisplayName,
     this.endedReason,
     this.error,
+    this.endCause = CallEndCause.endedByApp,
+    this.systemEndDelay = Duration.zero,
   });
 
   final CallServiceStatus status;
@@ -287,6 +319,14 @@ class CallServiceEvent {
   /// End reason on `ended`: `ended` | `declined` | `busy` | `timeout` | `failed` | `permission_denied` | `offline`
   final String? endedReason;
   final String? error;
+
+  /// On `ended`: why the call's system record ends (design 2026-12-18 §8.1
+  /// cause table) — CallNotifier ends the call's windows with it.
+  final CallEndCause endCause;
+
+  /// On `ended`: how long the call's system record stays up after the app's
+  /// call is over — the busy tone plays on the live record first (D-25).
+  final Duration systemEndDelay;
 }
 
 /// SAS (Short Authentication String) computation-complete event.
@@ -358,13 +398,11 @@ class CallService {
     Future<bool> Function(String snowId)? isVouched,
     Future<List<SystemCallWindow>> Function()? systemCallWindows,
     Future<String?> Function()? ownOrgProof,
-    Future<bool> Function()? startCallForeground,
-    Future<void> Function()? stopCallForeground,
     Future<MediaStream> Function(Map<String, dynamic> constraints)? getUserMedia,
+    Future<void> Function()? configureCallAudio,
   })  : _peerName = peerName,
-        _startCallForeground = startCallForeground,
-        _stopCallForeground = stopCallForeground,
         _getUserMedia = getUserMedia ?? navigator.mediaDevices.getUserMedia,
+        _configureCallAudio = configureCallAudio ?? _androidCallAudio,
         _ownOrgProof = ownOrgProof,
         _signalingConnected = signalingConnected,
         _playReconnectCue = playReconnectCue,
@@ -378,12 +416,13 @@ class CallService {
         _peerFingerprintKey = peerFingerprintKey {
     _signalingSub = _signaling.onSignalingEvent.listen(_enqueueRemoteEvent);
     _signalingConnectionSub = signalingConnectionChanges?.listen(_onSignalingConnection);
-    // v2.5 (2026-05-03): _subscribeToAudioSessionEvents removed. The previous
-    // design registered a setMethodCallHandler on `snowchat/voip_native`,
-    // colliding with VoipNativeBridge's handler — whichever provider
-    // initialized last won, silently dropping the other side. Audio session
-    // events now arrive via `wireNativeBridge`, called from
-    // callServiceProvider with the bridge's broadcast streams.
+    // iOS: CallKit activated a call's audio session (the plugin's
+    // AudioActivated, through CallKitManager — its only listener).
+    _audioActivatedSub = callKit?.audioSessionActivated.listen(_onAudioSessionActivated);
+    // Android (design §7.5): flutter_webrtc's audioswitch leaves the mode,
+    // the focus and the route to Telecom — once per engine at start, and again
+    // before each getUserMedia.
+    unawaited(_applyCallAudio());
   }
 
   final CallSignaling _signaling;
@@ -402,19 +441,38 @@ class CallService {
   /// leaves the call's audio session alone). Null (tests): no cue.
   final Future<void> Function()? _playReconnectCue;
 
-  /// The call's foreground service on Android (core/call/call_foreground.dart —
-  /// types phoneCall + microphone): asked for once the call has opened the
-  /// microphone, let go in [_cleanup]. Without it Android silenced the call's
-  /// microphone a few seconds after the user left the app (design
-  /// 2026-12-17-android-call-mic-background-design). Null (tests): none.
-  final Future<bool> Function()? _startCallForeground;
-  final Future<void> Function()? _stopCallForeground;
-
-  /// The service was asked for this call (so [_cleanup] lets it go).
-  bool _foregroundAsked = false;
-
   /// Opens the microphone: flutter_webrtc's getUserMedia, or a fake in tests.
   final Future<MediaStream> Function(Map<String, dynamic> constraints) _getUserMedia;
+
+  /// Android: hands the call's audio mode, focus and route to Telecom
+  /// ([_androidCallAudio]); a fake in tests.
+  final Future<void> Function() _configureCallAudio;
+
+  // defaultTargetPlatform (not dart:io Platform) so tests can run either
+  // branch; in an app build it is the real platform.
+  static bool get _isIOS => !kIsWeb && defaultTargetPlatform == TargetPlatform.iOS;
+  static bool get _isAndroid => !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
+
+  /// Design §7.5 (P5-01, F5-09): flutter_webrtc's audioswitch picks no route
+  /// in NORMAL mode and with manageAudioFocus false touches neither the mode
+  /// nor the focus — Telecom is then the only owner of the mode and the route
+  /// on every Android version. The media opens only inside a Telecom call.
+  static Future<void> _androidCallAudio() async {
+    if (!_isAndroid) return;
+    await Helper.setAndroidAudioConfiguration(AndroidAudioConfiguration(
+      manageAudioFocus: false,
+      androidAudioMode: AndroidAudioMode.normal,
+      forceHandleAudioRouting: false,
+    ));
+  }
+
+  Future<void> _applyCallAudio() async {
+    try {
+      await _configureCallAudio();
+    } catch (e) {
+      debugPrint('[CallService] call audio configuration failed (${e.runtimeType})');
+    }
+  }
 
   bool get _signalingUp => _signalingConnected?.call() ?? true;
 
@@ -448,39 +506,26 @@ class CallService {
   /// SC-36: the system call windows on screen, read from the plugin each time
   /// (CallKitManager.systemCallWindows). Null (tests without CallKit): none.
   final Future<List<SystemCallWindow>> Function()? _systemCallWindows;
-  // v204 (2026-05-03): outbound CallKit registration. Null on Android (uses
-  // ConnectionService Self-Managed via the same plugin internally) and in
-  // tests. When non-null, startCall on iOS triggers CXStartCallAction so
-  // CallKit owns the audio session activation — same path as acceptCall.
+
+  /// The system call of each call (flutter_native_callkit through
+  /// CallKitManager): the outgoing report, the progress, the tones. Null in
+  /// tests that do not look at it.
   final CallKitManager? _callKit;
 
-  // Phase 8.2 v2.2 — Audio session CallKit delegation (iOS only).
-  //
-  // Apple WWDC 2018 pattern: we never call AVAudioSession.setActive(true)
-  // ourselves. CallKit grants ClientPriority=PhoneCall, calls setActive(true)
-  // internally, then fires provider:didActivate:. Only after that callback do
-  // we start the WebRTC peer connection.
-  //
-  // Two arrival paths to keep the Completer robust:
-  //   primary — CallKitManager broadcasts audioSessionActivated after the
-  //             plugin emits ACTION_CALL_TOGGLE_AUDIO_SESSION. CallNotifier
-  //             forwards via notifyAudioSessionActivatedFromCallKit.
-  //   backup  — AppDelegate.didActivateAudioSession → VoipNativeBridge →
-  //             MethodChannel 'snowchat/voip_native' (audioSessionActivated).
-  // Idempotent via Completer.isCompleted; whichever lands first wins.
-  Completer<void>? _audioSessionActivatedCompleter;
-  // v2.5: replaces _audioSessionListenerRegistered. Subscriptions to the
-  // VoipNativeBridge broadcast streams are wired via wireNativeBridge from
-  // callServiceProvider. Null when not yet wired or after dispose.
-  StreamSubscription<void>? _bridgeAudioActivatedSub;
-  StreamSubscription<void>? _bridgeAudioDeactivatedSub;
-  StreamSubscription<void>? _bridgeSystemResetSub;
+  /// iOS (Apple's CallKit pattern): the app never activates the audio session
+  /// itself — CallKit does, the plugin reports it (AudioActivated, per call
+  /// id) and the Runner hands it to WebRTC (design §6.3). The call's setup
+  /// waits up to [audioActivationWait] for its own call's activation
+  /// ([_awaitAudioActivation]); an activation that came first is kept here.
+  /// Call ids of the calls this process knows, memory only; one goes when
+  /// its call is cleaned up.
+  final Set<String> _audioActivatedIds = <String>{};
+  final Map<String, Timer> _audioActivatedExpiry = {};
+  final Map<String, Completer<void>> _audioActivationWaiters = {};
+  StreamSubscription<String>? _audioActivatedSub;
 
-  // Monitoring metrics (24h rolling counter, daily report).
-  // Pass criterion: all of them < 1% of total call accepts (§5 acceptance).
-  int _diagAudioPriorityRaceCount = 0;        // v200 -12983 swallow trigger
-  int _diagAudioSessionTimeoutCount = 0;      // 2s Completer timeout
-  int _diagFailOpenAcceptCount = 0;           // Completer null (diagnosing a leftover race A)
+  /// iOS: the longest a call's setup waits for CallKit's audio activation.
+  static const Duration audioActivationWait = Duration(seconds: 2);
 
   late final StreamSubscription<CallSignalingEvent> _signalingSub;
   // sync: true — see CallSignaling._eventController. Mirroring on this side so
@@ -519,7 +564,6 @@ class CallService {
   String? _remoteDisplayName;
   bool _alwaysRelay = false;
   bool _muted = false;
-  bool _speakerOn = false;
   // [Trickle ICE off] Created in _createPeerConnection and awaited by _waitForIceGather().
   // Nulled in _cleanup(). Concurrent calls are blocked by policy (§9.3), so no race.
   Completer<void>? _iceGatheringCompleter;
@@ -688,15 +732,14 @@ class CallService {
 
   /// Callee side: how long an incoming call may ring before this device gives
   /// up on its own (declineCall reason 'timeout' — the caller is told, and the
-  /// missed-call message is inserted). The system UI has its own 60 s ringer
-  /// timeout (CallKitManager.showIncoming, the iOS PushKit report), but it
-  /// only exists when that UI was raised: an invite that came over the socket
-  /// with no CallKit window (VoIP push not delivered) rang the in-app ringtone
-  /// forever, and so did one whose caller's call_end never arrived. This timer
-  /// ends the ring either way. It is a backstop, 5 s past the system timeout,
-  /// so that when the system UI is up its own timeout ends the call first and
-  /// the two never decline the same call at once.
-  static const Duration incomingRingTimeout = Duration(seconds: 65);
+  /// missed-call message is inserted). The plugin ends a ringing system call
+  /// after its ring time (35 s, design D-4 — CallKitAction.timeout), but only
+  /// a call it holds: an invite with no system record (the report refused)
+  /// would ring forever, and so would one whose caller's call_end never
+  /// arrived. This timer ends the ring either way. It is a backstop, 5 s past
+  /// the plugin's ring time, so that the plugin's end comes first and the two
+  /// never decline the same call at once.
+  static const Duration incomingRingTimeout = Duration(seconds: 40);
 
   /// How long the signals that set a call up (invite, offer, answer) may
   /// wait for a connection, counted once per call from the accept (callee) or
@@ -723,6 +766,12 @@ class CallService {
 
   /// A call was bound (`_callId` set): its gone signal starts.
   void _openCallScope() {
+    // A Mute tapped on the ended screen of the call before (the call screen
+    // stays ~3 s on `ended`, after _cleanup) must not carry into this call:
+    // its microphone would open muted while the button shows Mute off (audit
+    // 2026-12-18 F5-01). Every call starts unmuted; its route is the system
+    // call's (the plugin record starts on the default route).
+    _muted = false;
     final previous = _callGone;
     if (previous != null && !previous.isCompleted) previous.complete();
     _callGone = Completer<void>();
@@ -803,15 +852,39 @@ class CallService {
   // structure because cap is 32; a per-entry Timer is fine.
   final Map<String, Timer> _recentlyEndedExpirers = <String, Timer>{};
 
-  void _markRecentlyEnded(String callId) {
+  // P4 review round 2: the recently ended calls whose end the peer has had
+  // already — sent from here (call_end), received from it, or decided under
+  // the vouch rule (nothing goes to an unvouched caller). A late copy of
+  // such a call's invite is dropped without the anti-replay reply: one
+  // call_end per call. Same lifetime as [_recentlyEndedCallIds].
+  final Set<String> _recentlyEndedTold = <String>{};
+
+  // P4 review round 2 (R2-4): the recently ended calls this service held and
+  // ended (_cleanup) — incoming, and the caller's own outgoing call. A late
+  // call_end for one of them adds no missed-call row: the end was handled
+  // here. Same lifetime as [_recentlyEndedCallIds].
+  final Set<String> _recentlyEndedHere = <String>{};
+
+  void _markRecentlyEnded(String callId, {bool told = false, bool here = false}) {
     if (callId.isEmpty) return;
     _recentlyEndedCallIds.add(callId);
+    if (told) _recentlyEndedTold.add(callId);
+    if (here) _recentlyEndedHere.add(callId);
     _recentlyEndedExpirers[callId]?.cancel();
     _recentlyEndedExpirers[callId] = Timer(_recentlyEndedTtl, () {
       _recentlyEndedCallIds.remove(callId);
+      _recentlyEndedTold.remove(callId);
+      _recentlyEndedHere.remove(callId);
       _recentlyEndedExpirers.remove(callId);
     });
   }
+
+  /// P4 review round 2 (N-2): CallNotifier's pending path ended the call
+  /// [callId] it never bound (a system window declined, timed out or reset
+  /// before its invite was read here) and answered its caller under the
+  /// rules — a copy of its invite that comes later (the socket, the 1:1
+  /// queue) does not ring and gets no second call_end.
+  void rememberEndedElsewhere(String callId) => _markRecentlyEnded(callId, told: true);
 
   bool _isRecentlyEnded(String? callId) {
     if (callId == null || callId.isEmpty) return false;
@@ -847,23 +920,28 @@ class CallService {
   // bound record (a reinstall) before the first SDP arrives.
   Future<Uint8List?>? _peerKey;
 
-  // Phase J (Phase 8.2 §26): caller-side ringback / busy tone playback management.
-  // Ringback is caller side only — callee uses the CallKit system ring on Android.
-  // Busy tone plays for 2s on end reason 'busy', then auto-dismisses.
-  AudioPlayer? _ringbackPlayer;
-  AudioPlayer? _busyPlayer;
-  // v212 (2026-05-03): iOS FG-only in-app ringtone fallback. Constructed
-  // only on handleIncomingInvite when lifecycle.resumed && Platform.isIOS;
-  // disposed on acceptCall, ICE Connected, and _cleanup. BG/Lock leaves
-  // ringtone responsibility to PushKit/CallKit (v207 unchanged).
-  AudioPlayer? _ringtonePlayer;
+  // Phase J (Phase 8.2 §26), D-2 / D-25 (design 2026-12-18): the caller's
+  // ringback and busy tone are the plugin's (CallKitManager.playTone) — it
+  // plays them on the live system call without touching the audio session.
+  /// The call whose ringback the plugin was asked to play (null: none).
+  String? _ringbackCallId;
+
+  /// D-25: how long the busy tone plays on the live call before its system
+  /// record ends (the app's call is over at once).
+  static const Duration busyToneDuration = Duration(seconds: 3);
+
+  /// D-25 / L-4: the call whose system record is kept up for its busy tone
+  /// (the app's call is over), until [busyToneDuration] passed — a new
+  /// outgoing call ends that record first, or the plugin (one call at a time)
+  /// would refuse the new one as busy. Memory only, never past the tone.
+  String? _busyToneCallId;
+  Timer? _busyToneTimer;
 
   CallServiceStatus get status => _status;
   String? get callId => _callId;
   String? get remoteSnowchatId => _remoteSnowchatId;
   String? get remoteDisplayName => _remoteDisplayName;
   bool get isMuted => _muted;
-  bool get isSpeakerOn => _speakerOn;
 
   /// SC-43 §2.5-1: [snowId] is the bound peer of the call this device is in
   /// (outgoing, connecting or active — a call that only rings does not
@@ -917,10 +995,14 @@ class CallService {
       // microphone on until its 30 s timeout while the screen went back to idle
       // without a word, and a second call meanwhile was refused as "already in
       // progress". The callee is told only when the invite had left.
-      final reason = await microphoneGranted() ? 'failed' : 'permission_denied';
+      // D-17: a system call that could not start is a failed call, whatever
+      // the microphone's permission.
+      final reason = e is _SystemCallRefused || await microphoneGranted()
+          ? 'failed'
+          : 'permission_denied';
       debugPrint('[CallService] startCall failed (${e.runtimeType}) — ending ($reason)');
       if (_startInviteSent) _sendCallEndUnawaited(reason);
-      await _cleanup(endedReason: reason);
+      await _cleanup(endedReason: reason, cause: CallEndCause.failed);
     }
   }
 
@@ -983,74 +1065,28 @@ class CallService {
     // — zero impact on the normal path.
     _scheduleOutgoingTimeout();
 
-    // v205 (2026-05-03): pre-warm WebRTC + RTCAudioSession singleton BEFORE
-    // CallKit fires didActivate. Acquiring the local stream first triggers
-    // WebRTC.initialize → RTCPeerConnectionFactory → audioDeviceModule → which
-    // creates [RTCAudioSession sharedInstance] and registers it as observer
-    // for AVAudioSessionInterruptionNotification. After that, CallKit's
-    // provider:didActivate posts the fake interruption notification (via
-    // sendDefaultAudioInterruptionNotificationToStartAudioResource at
-    // SwiftFlutterCallkitIncomingPlugin:952) and the singleton is in place
-    // to react → AURemoteIO constructs → mic capture + output routing both
-    // come up. Without this pre-warm the v204 outbound path consistently
-    // ended with zero AURemoteIO traces in the system log even though
-    // CallKit's didActivate fired and ClientPriority=PhoneCall was granted —
-    // because the singleton wasn't created until _acquireLocalStream ran
-    // ~100ms LATER, by which point the notification had already evaporated
-    // with no observer.
-    //
-    // v204 (2026-05-03): outbound audio session via CallKit on iOS.
-    // Pre-v204 path called _configureAudioSession() then setActive(true)
-    // directly. AVAudioSession activated technically (no error), but iOS
-    // didn't grant ClientPriority=PhoneCall to the session because CallKit
-    // wasn't driving it. AURemoteIO ran in a degraded mode where mic capture
-    // and output routing silently failed — caller and callee both heard zero
-    // audio even though WebRTC reported Connected. Symptom matched the
-    // user-reported "iPhone→Galaxy screens are in sync but silent both ways" pattern.
-    //
-    // Fix: CallKit.startOutgoing → CXStartCallAction →
-    // provider:didActivate:audioSession: → ClientPriority=PhoneCall →
-    // AURemoteIO gets full mic/output routing. Same Completer<void> pathway
-    // as acceptCall (L398). On Android, _configureAudioSession is sufficient
-    // (ConnectionService runs in Self-Managed mode and the plugin handles
-    // the audio focus internally).
-    if (Platform.isIOS && _callKit != null) {
-      // v205: acquire mic FIRST so WebRTC's RTCAudioSession singleton exists
-      // before CallKit's didActivate posts the fake interruption notification.
-      // ensureAudioSession (called transitively from getUserMedia → getUserAudio)
-      // sets the AVAudioSession category to playAndRecord but does NOT call
-      // setActive — so the session is "ready, idle" until CallKit takes over.
-      // Mic LED blips on briefly before the CallKit window appears, but the
-      // user is the one initiating the call so the UX trade is acceptable.
-      await _acquireLocalStream();
-      prepareAudioSessionAwaiter();
-      try {
-        await _callKit.startOutgoing(
-          callId: _callId!,
-          calleeName: systemCallName,
-        );
-      } catch (e) {
-        // CallKit start failure shouldn't block the call — fall back to
-        // direct audio session config so the user still has a chance.
-        debugPrint('[CallService] startOutgoing failed (${e.runtimeType}: $e) '
-            '— falling back to manual audio session');
-        await _configureAudioSession();
+    // Design 2026-12-18 §6.4 / §7.5 (D-17): the system call first, then the
+    // microphone. On Android the media opens only inside a Telecom call (the
+    // call's mode and route are Telecom's); on iOS CallKit activates the audio
+    // session (CXStartCallAction → didActivate) and the app never does. A
+    // system call that cannot start folds the call: the old fallback (the app
+    // activating the session itself, v204) left both sides silent — no
+    // PhoneCall priority without CallKit.
+    final ckm = _callKit;
+    if (ckm != null) {
+      // L-4: the call before may still hold the plugin's one record for its
+      // busy tone (D-25) — it is over: its tone stops and its record ends now,
+      // or this start would be refused as busy and fold as "Call failed".
+      await _endBusyTone();
+      _ensureSameCall(callId, 'busy tone end');
+      if (!await ckm.startOutgoing(callId: callId, calleeName: systemCallName)) {
+        throw const _SystemCallRefused();
       }
-      final completer = _audioSessionActivatedCompleter;
-      if (completer != null && !completer.isCompleted) {
-        try {
-          await completer.future.timeout(const Duration(seconds: 2));
-          debugPrint('[CallService] startCall audio session activated by CallKit');
-        } on TimeoutException {
-          _diagAudioSessionTimeoutCount++;
-          debugPrint('[CallService] startCall audio session TIMEOUT — '
-              'proceeding (v200 swallow protected)');
-        }
-      }
-    } else {
-      await _configureAudioSession();
-      await _acquireLocalStream();
+      _ensureSameCall(callId, 'system call start');
+      await _awaitAudioActivation(callId);
+      _ensureSameCall(callId, 'audio activation');
     }
+    await _acquireLocalStream();
 
     final iceServers = await _turnManager.getIceServers();
     await _createPeerConnection(iceServers: iceServers, relay: alwaysRelay);
@@ -1126,9 +1162,10 @@ class CallService {
     // §2.2: outgoing → connecting on the answer). It used to go `connecting` here, right after
     // its own offer, and the screen showed a call under way while the other phone still rang.
 
-    // Phase J (§26): ringback — caller hears the "ring" tone until callee answers / ICE completes.
-    // For the callee, CallKit owns the system ring → no overlap.
-    unawaited(_startRingback());
+    // Phase J (§26): ringback — the caller hears it until the callee answers and the
+    // media connects. The plugin plays it on the live system call (iOS: once CallKit
+    // activated the session); the callee's ring is the system's.
+    _startRingback();
   }
 
   /// [Trickle ICE off] Start waiting for a new round of candidate gathering —
@@ -1439,6 +1476,8 @@ class CallService {
     // (the call's peer is already wiped — core/call/CLAUDE.md §5.2).
     if (_isRecentlyEnded(callId)) {
       debugPrint('[CallService] invite for a call that already ended — rejected');
+      // Round 2: the peer has had this call's end already — no second one.
+      if (_recentlyEndedTold.contains(callId)) return;
       unawaited(_replyEndIfKnown(
         callerSnowchatId,
         callId,
@@ -1477,34 +1516,8 @@ class CallService {
     _keepOfferSlotOnly(callerSnowchatId);
     _emit(CallServiceStatus.incoming);
     _scheduleIncomingTimeout(callId);
-    // v207 (2026-05-03) — receiver-side ringtone deleted on both platforms.
-    // CallKit (iOS, via PushKit Phase E-2 v3.1) and ConnectionService Self-
-    // Managed (Android) own the system ringtone now. Our Dart-side ringtone
-    // was temporary code from before Phase E-2, and it did not pair with v206's iOS-always-push,
-    // causing a regression: in a BG process cold-launched by PushKit,
-    // _configureAudioSessionForRingtone → audio_session.setActive(true) was
-    // called without ownership before CallKit accept → OSStatus 560557684
-    // (insufficient priority) throw → unhandled inside unawaited block →
-    // Dart isolate cascades cleanup(ended) → state=incoming → straight to ended →
-    // CallKit UI disappears (user matrix: "BG, call after 3 s → does not show").
-    //
-    // The right way: remove our own ringtone call entirely. After Phase E-2 v3.1 verification (2026-
-    // 05-02 memory project_voip_pushkit_blocked.md) every iOS user is
-    // registered with a PushKit token, so zero regression risk. acceptCall's audio session
-    // setup flow is unchanged (CallKit accept → didActivate → completer await).
-    //
-    // v212 (2026-05-03): ringtone revived for iOS FG only. The FG banner of PushKit CallKit
-    // does not reliably play the system ringtone (user matrix: "FG
-    // incoming screen OK but no ring"). The lifecycle.resumed gate avoids the BG cold-
-    // launch OSStatus 560557684 race (FG, so audio session ownership is
-    // possible). No explicit audio_session setup — as long as audioplayers' default category
-    // (SoloAmbient/Ambient) only respects the silent switch, speaker output is fine.
-    if (!kIsWeb && Platform.isIOS) {
-      final lifecycle = WidgetsBinding.instance.lifecycleState;
-      if (lifecycle == AppLifecycleState.resumed) {
-        unawaited(_startRingtone());
-      }
-    }
+    // The callee's ring is the system's (the plugin's CallKit / Telecom call —
+    // design 2026-12-18 D-3): the app plays no ringtone of its own.
   }
 
   /// Invoked when the user taps accept. Prepares PeerConnection and sends rtc_answer.
@@ -1533,49 +1546,18 @@ class CallService {
     if (_status != CallServiceStatus.incoming) {
       throw StateError('No incoming call to accept');
     }
-    // v212: stop in-app ringtone before audio session reconfig.
-    unawaited(_stopRingtone());
     _cancelIncomingTimeout();
     _alwaysRelay = _alwaysRelay || localAlwaysRelay;
-
-    // Phase 8.2 v2.1 — Audio session CallKit delegation.
-    //
-    // Before: await _configureAudioSession();
-    //   → calls AVAudioSession.setActive(true) directly → CallKit ActivationContext has
-    //     not granted PhoneCall priority yet → callservicesd refuses the Ringtone interrupt →
-    //     -12983 → audio activate fail → first accept ignored ("tap twice" UX bug).
-    //
-    // After: AVAudioSession category/mode is set up 100% natively (CXProviderDelegate.
-    //   provider:performAnswerCallAction:). We wait for CallKit's didActivate
-    //   callback, then start the WebRTC peer connection.
-    //
-    // FAIL-OPEN PATH (intentional contract):
-    //   _audioSessionActivatedCompleter == null happens in two cases:
-    //   (a) Leftover race A (alias mismatch) — CallNotifier's stale guard
-    //       blocked before prepareAudioSessionAwaiter() was called. Reached here through
-    //       another path of the Dart state machine (e.g. a direct acceptCall call from
-    //       the in-app IncomingCallScreen).
-    //   (b) A caller-path variant of acceptCall (none today, but for future compat).
-    //   → Both cases proceed immediately. When flutter_webrtc activates RTCAudioSession
-    //     natively, the v200 swallow protects it by catching -12983. The call connects.
-    //   → How often this path happens is monitored with the _diagFailOpenAcceptCount metric.
-    if (Platform.isIOS) {
-      final completer = _audioSessionActivatedCompleter;
-      if (completer != null && !completer.isCompleted) {
-        try {
-          await completer.future.timeout(const Duration(seconds: 2));
-          debugPrint('[CallService] audio session activated by CallKit '
-              '(${sw.elapsedMilliseconds}ms)');
-        } on TimeoutException {
-          _diagAudioSessionTimeoutCount++;
-          debugPrint('[CallService] audio session activate TIMEOUT — proceeding '
-              '(v200 swallow protected)');
-        }
-      } else {
-        _diagFailOpenAcceptCount++;
-        debugPrint('[CallService] acceptCall fail-open (no completer) — '
-            'relying on flutter_webrtc native + v200 swallow');
-      }
+    final acceptedId = _callId;
+    if (acceptedId != null) {
+      // Design §8.1: the app took the call's answer — the plugin stops
+      // replaying it to a new engine.
+      unawaited(_callKit?.acknowledgeAnswered(acceptedId));
+      // iOS: CallKit activates the call's audio session after the answer
+      // (the system UI's, or CallKitManager.answer from the app's screen); the
+      // media waits for it (design §6.3), at most [audioActivationWait].
+      await _awaitAudioActivation(acceptedId);
+      _ensureSameCall(acceptedId, 'audio activation');
     }
     debugPrint('[CallService] acceptCall audioSession ${sw.elapsedMilliseconds}ms');
     try {
@@ -1642,56 +1624,89 @@ class CallService {
   /// user vouched for, as for a timed-out window whose invite was never read
   /// (CallNotifier.declinePendingVoipCall). The caller gives up on its own
   /// after 30 s anyway. A user's decline is always answered.
+  ///
+  /// P4 review M-1: 'busy' — the plugin holds another call and made no record
+  /// for this one: the caller hears busy under the rule of an invite that
+  /// arrives during a call (a vouched caller only — the call holding the
+  /// plugin is not this one) and nothing else is kept (no record, no
+  /// missed-call row — CallNotifier).
+  ///
+  /// One decline per call: of two declines of the same call (two end paths
+  /// of one ringing call — P4 review round 2, N-2) the second finds the call
+  /// ended after its vouch read and sends nothing (_cleanup wipes the call id
+  /// before its first await).
+  ///
+  /// The call_end is not awaited; it is held by the facade
+  /// (CallKitManager.holdEnd) before the cleanup ends the call's record, so
+  /// the record's end is acknowledged only once it settled (device test P4).
   Future<void> declineCall({String reason = 'declined'}) async {
     final peer = _remoteSnowchatId;
     final callId = _callId;
     if (peer == null || callId == null) return;
-    final answer = reason != 'timeout' || await _vouched(peer);
+    final answer = !isAutomaticEndReason(reason) || await _vouched(peer);
     // The vouch read awaited: the call may have ended meanwhile.
     if (_callId != callId) return;
     // Not awaited (2026-12-15): with no connection the call_end may wait,
     // and the call must not stay "incoming" meanwhile (a new call would get
     // busy).
     if (answer) _sendCallEndUnawaited(reason);
-    await _cleanup(endedReason: reason);
+    await _cleanup(endedReason: reason, cause: switch (reason) {
+      'declined' => CallEndCause.declinedByUser,
+      'timeout' => CallEndCause.unanswered,
+      // No record of this call in the plugin: nothing to end.
+      'busy' => CallEndCause.endedByApp,
+      _ => CallEndCause.failed,
+    });
   }
+
+  /// SC-43 §2.5-6: an end no user asked for here — the ring ran out
+  /// ('timeout', also a system reset of a call that only rang, D-22) or the
+  /// device holds another call ('busy'). Its call_end tells the caller this
+  /// device got the call, so it goes only to a caller this user vouched for.
+  /// Every other reason (the user's decline, a failure of an answered call)
+  /// is always told.
+  static bool isAutomaticEndReason(String reason) => reason == 'timeout' || reason == 'busy';
+
+  /// SC-43: whether this user vouched for [snowId] — the reader every
+  /// automatic call_end goes through (a failed read is no).
+  Future<bool> isVouchedPeer(String snowId) => _vouched(snowId);
 
   // ---------------------------------------------------------------------------
   // Mid-call controls
   // ---------------------------------------------------------------------------
 
-  /// End call (user pressed the end button).
-  Future<void> endCall() async {
+  /// End call (user pressed the end button: [reason] 'ended'). D-22: the
+  /// system's call service reset the call's record — the call cannot go on
+  /// and the peer is told 'failed'. The call_end is held by the facade before
+  /// the cleanup ends the call's record (CallKitManager.holdEnd).
+  Future<void> endCall({String reason = 'ended'}) async {
     debugPrint('[CallService] endCall ENTER status=$_status');
     // Fire-and-forget signaling — so _cleanup isn't tied to socket ack timeout.
     // If the peer is offline / socket asleep, ack may not arrive for up to 30s, forcing
     // the user to wait 30s for the 'ended → idle' transition. Ignore end-signal failures —
     // the peer self-terminates on ICE timeout.
-    _sendCallEndUnawaited('ended');
+    _sendCallEndUnawaited(reason);
     final sw = Stopwatch()..start();
-    await _cleanup(endedReason: 'ended');
+    await _cleanup(
+      endedReason: reason,
+      cause: reason == 'failed' ? CallEndCause.failed : CallEndCause.endedByApp,
+    );
     debugPrint('[CallService] endCall cleanup ${sw.elapsedMilliseconds}ms');
   }
 
-  void toggleMute() {
-    final audioTrack = _localStream?.getAudioTracks().firstOrNull;
-    debugPrint('[CallService] toggleMute audioTrack=${audioTrack != null} '
-        'currentMuted=$_muted');
-    if (audioTrack == null) return;
-    _muted = !_muted;
-    audioTrack.enabled = !_muted;
-    debugPrint('[CallService] toggleMute applied newMuted=$_muted '
-        'trackEnabled=${audioTrack.enabled}');
+  /// The call's mute: every local audio track now, and the microphone when it
+  /// opens later (_acquireLocalStream) — an iOS CallKit mute can come before
+  /// the accepted call has its microphone. Reset by _cleanup.
+  void setMuted(bool muted) {
+    _muted = muted;
+    final tracks = _localStream?.getAudioTracks() ?? const <MediaStreamTrack>[];
+    for (final track in tracks) {
+      track.enabled = !muted;
+    }
+    debugPrint('[CallService] mute=$muted tracks=${tracks.length}');
   }
 
-  Future<void> toggleSpeaker() async {
-    _speakerOn = !_speakerOn;
-    final track = _localStream?.getAudioTracks().firstOrNull;
-    // flutter_webrtc 1.x: Helper.setSpeakerphoneOn is deprecated — route is decided via audio_session
-    if (track != null) {
-      await Helper.setSpeakerphoneOn(_speakerOn);
-    }
-  }
+  void toggleMute() => setMuted(!_muted);
 
   // ---------------------------------------------------------------------------
   // Remote signaling event dispatch
@@ -1987,8 +2002,13 @@ class CallService {
     ];
     // The missed-call row is separate from the window match: a window the
     // caller's cancel push already closed still gets its row when the
-    // sender is someone this user vouched for.
-    final missed = matched.isNotEmpty || await _vouched(sender);
+    // sender is someone this user vouched for. P4 review round 2 (R2-4): not
+    // for a call this device ended already — its end was handled here (the
+    // caller's own outgoing call, whose callee's late automatic call_end is
+    // no missed call; an incoming call declined or missed here, whose row is
+    // there already or was never wanted). Its windows still close.
+    final endedHere = _recentlyEndedHere.contains(callId);
+    final missed = !endedHere && (matched.isNotEmpty || await _vouched(sender));
     // Both reads awaited: a call bound meanwhile takes the bound rules.
     final peer = _remoteSnowchatId;
     if (peer != null) {
@@ -2187,7 +2207,7 @@ class CallService {
     if (_callId != callId) return;
     debugPrint('[CallService] rtc_answer not sent (${result.errorCode}) — ending the call');
     _sendCallEndUnawaited('failed');
-    await _cleanup(endedReason: 'failed');
+    await _cleanup(endedReason: 'failed', cause: CallEndCause.failed);
   }
 
   Future<void> _handleRemoteAnswer(CallSignalingEvent event) async {
@@ -2238,8 +2258,13 @@ class CallService {
     }
     _cancelOutgoingTimeout();
     // QA-12: the recipient answered — the caller is connecting now (it stayed
-    // outgoing while the other phone rang).
-    if (_status == CallServiceStatus.outgoing) _emit(CallServiceStatus.connecting);
+    // outgoing while the other phone rang). iOS: CallKit's outgoing call
+    // starts connecting too (the plugin ignores it on Android).
+    if (_status == CallServiceStatus.outgoing) {
+      _emit(CallServiceStatus.connecting);
+      final connectingId = _callId;
+      if (connectingId != null) unawaited(_callKit?.reportConnecting(connectingId));
+    }
     _iceDiag('answer in', remoteSdp: sdp);
     await _pc!.setRemoteDescription(RTCSessionDescription(sdp, 'answer'));
     _remoteIceUfrag = _sdpUfrag(sdp);
@@ -2288,7 +2313,7 @@ class CallService {
   Future<void> _endOnLocalSigningFailed(String? callId) async {
     if (callId == null || _callId != callId) return;
     _sendCallEndUnawaited('failed');
-    await _cleanup(endedReason: 'failed');
+    await _cleanup(endedReason: 'failed', cause: CallEndCause.failed);
   }
 
   /// SC-10: whether the DTLS fingerprint of a received [sdp] may be used —
@@ -2323,7 +2348,7 @@ class CallService {
     if (callId == null || _callId != callId) return;
     debugPrint('[CallService] DTLS fingerprint signature refused — ending call');
     _sendCallEndUnawaited('failed');
-    await _cleanup(endedReason: 'failed');
+    await _cleanup(endedReason: 'failed', cause: CallEndCause.failed);
   }
 
   /// Once both local/remote fingerprints are obtained, compute the 4-digit SAS and emit on stream.
@@ -2366,7 +2391,32 @@ class CallService {
     // Record the call id before cleanup wipes it so the anti-replay set
     // covers a late resend of the same call's signals.
     _markRecentlyEnded(current);
-    await _cleanup(endedReason: reason);
+    if (reason == 'busy') {
+      // D-25: the busy tone plays on the live system call — the plugin plays
+      // tones only for a live record — and the record ends once it has played
+      // (CallServiceEvent.systemEndDelay). The app's call ends now: the
+      // microphone and the connection go at once.
+      final ckm = _callKit;
+      if (ckm != null) {
+        _stopRingback();
+        unawaited(ckm.playTone(current, CallKitTone.busy));
+        // L-4: the record is live for the tone — a new outgoing call meanwhile
+        // ends it first (_endBusyTone).
+        _busyToneTimer?.cancel();
+        _busyToneCallId = current.toLowerCase();
+        _busyToneTimer = Timer(busyToneDuration, () {
+          _busyToneTimer = null;
+          _busyToneCallId = null;
+        });
+      }
+      await _cleanup(
+        endedReason: reason,
+        cause: CallEndCause.remoteEnded,
+        systemEndDelay: ckm == null ? Duration.zero : busyToneDuration,
+      );
+      return;
+    }
+    await _cleanup(endedReason: reason, cause: CallEndCause.remoteEnded);
   }
 
   // ---------------------------------------------------------------------------
@@ -2470,18 +2520,17 @@ class CallService {
       debugPrint('[CallService] iceConnectionState=$state');
       if (state == RTCIceConnectionState.RTCIceConnectionStateConnected ||
           state == RTCIceConnectionState.RTCIceConnectionStateCompleted) {
-        // Phase J (§26): WebRTC starts bidirectional voice streaming — stop ringback/ringtone immediately.
-        unawaited(_stopRingback());
-        unawaited(_stopRingtone());
-        // [Android speaker default fix — 2026-04-21]
-        unawaited(() async {
-          if (!kIsWeb && Platform.isAndroid) {
-            try {
-              await Helper.setSpeakerphoneOn(false);
-            } catch (_) {/* ignore fallback */}
-          }
-          _speakerOn = false;
-        }());
+        // Phase J (§26): WebRTC starts bidirectional voice streaming — the ringback stops.
+        _stopRingback();
+        // The media is connected: the system call becomes active (iOS
+        // connectedAt, Android setActive — design §5), once per call: a
+        // reconnect is not reported again. The route stays the system call's
+        // (the earpiece by default, S-5 ④): the app no longer forces it
+        // (flutter_webrtc's own speakerphone switch is not Telecom's).
+        final connectedId = _callId;
+        if (connectedId != null && !_everConnected) {
+          unawaited(_callKit?.reportConnected(connectedId));
+        }
         // ICE reconnection succeeded — reset restart counter / preemptive timer.
         _disconnectedTimer?.cancel();
         _disconnectedTimer = null;
@@ -2563,7 +2612,7 @@ class CallService {
         // (CallKit, ConnectionService or the in-app ringtone) went on after
         // this side had given up.
         _sendCallEndUnawaited('timeout');
-        unawaited(_cleanup(endedReason: 'timeout'));
+        unawaited(_cleanup(endedReason: 'timeout', cause: CallEndCause.unanswered));
       }
     });
   }
@@ -2578,11 +2627,20 @@ class CallService {
   /// local teardown is never tied to the socket (an asleep peer's ack can take
   /// up to 30 s). A failed send is ignored: the peer's own ring timeout
   /// ([incomingRingTimeout]) or ICE timeout ends its side.
+  ///
+  /// The send is held by the facade under its call id until it settled (sent,
+  /// refused, failed, or its connection wait — CallSignaling.defaultConnectWait,
+  /// not tied to the call's scope, §3.3.2 — gave up): CallKitManager.holdEnd,
+  /// registered here, synchronously, before the caller's cleanup ends the
+  /// call's record — every acknowledgement of that record's end waits for it
+  /// (device test P4: an acknowledged end lets iOS suspend a backgrounded app
+  /// before the call_end left). The ids are read now, before the cleanup
+  /// wipes them.
   void _sendCallEndUnawaited(String reason) {
     final cid = _callId;
     final peer = _remoteSnowchatId;
     if (cid == null || peer == null) return;
-    unawaited(() async {
+    final send = () async {
       try {
         await _signaling.sendSealedSignaling(
           recipientSnowchatId: peer,
@@ -2592,7 +2650,8 @@ class CallService {
       } catch (_) {
         // ignore — see the doc comment
       }
-    }());
+    }();
+    _callKit?.holdEnd(cid, send);
   }
 
   /// Start the callee-side ring timeout for [callId] (see
@@ -2615,6 +2674,9 @@ class CallService {
   }
 
   Future<void> _acquireLocalStream() async {
+    // Design §7.5: right before getUserMedia, so audioswitch is in NORMAL /
+    // no-focus mode whatever ran since the engine started.
+    await _applyCallAudio();
     final stream = await _getUserMedia({
       'audio': true,
       'video': false,
@@ -2633,79 +2695,11 @@ class CallService {
       throw const _CallCancelledException('local stream acquired after cleanup');
     }
     _localStream = stream;
-    _askCallForeground();
-  }
-
-  /// Android keeps a backgrounded app's microphone only through a foreground
-  /// service of type microphone: ask for the call's service now that the call
-  /// holds the microphone. Never waited for and never fatal — the call goes on
-  /// either way (with the app in the foreground nothing is silenced).
-  void _askCallForeground() {
-    final start = _startCallForeground;
-    if (start == null || _foregroundAsked) return;
-    _foregroundAsked = true;
-    unawaited(() async {
-      try {
-        if (!await start()) {
-          debugPrint('[CallService] call foreground service waits for the app to be visible');
-        }
-      } catch (e) {
-        debugPrint('[CallService] call foreground service not started (${e.runtimeType})');
+    // A mute set before the microphone opened (setMuted) holds for it too.
+    if (_muted) {
+      for (final track in stream.getAudioTracks()) {
+        track.enabled = false;
       }
-    }());
-  }
-
-  /// The call is over: let the service go (sent after the start — platform
-  /// messages keep their order).
-  void _releaseCallForeground() {
-    if (!_foregroundAsked) return;
-    _foregroundAsked = false;
-    final stop = _stopCallForeground;
-    if (stop == null) return;
-    unawaited(() async {
-      try {
-        await stop();
-      } catch (e) {
-        debugPrint('[CallService] call foreground service not stopped (${e.runtimeType})');
-      }
-    }());
-  }
-
-  Future<void> _configureAudioSession() async {
-    final session = await AudioSession.instance;
-    await session.configure(const AudioSessionConfiguration(
-      avAudioSessionCategory: AVAudioSessionCategory.playAndRecord,
-      avAudioSessionCategoryOptions:
-          AVAudioSessionCategoryOptions.allowBluetooth,
-      avAudioSessionMode: AVAudioSessionMode.voiceChat,
-      androidAudioAttributes: AndroidAudioAttributes(
-        contentType: AndroidAudioContentType.speech,
-        usage: AndroidAudioUsage.voiceCommunication,
-      ),
-      androidAudioFocusGainType:
-          AndroidAudioFocusGainType.gainTransientExclusive,
-    ));
-    // v200: setActive on iOS can throw "Insufficient priority" (-12983) during
-    // the CallKit accept handoff window — callservicesd's Ringtone session
-    // hasn't fully released and wins the priority contest. CallKit subsequently
-    // activates the session for us via provider:didActivateAudioSession: once
-    // the Ringtone tears down, so swallowing the throw is safe. Without this
-    // guard the exception propagates: acceptCall → acceptPendingVoipCall*
-    // catch → endCall(nonce) — dismissing the call the user just answered
-    // (the chronic "swiped to answer and it died" pattern, intermittent ~50%).
-    // Mirrors the existing tolerance pattern in _startRingback (≈line 944).
-    try {
-      await session.setActive(true);
-    } catch (e) {
-      // Phase 8.2 v2.1 — Conditional preservation. After CallKit delegation
-      // the -12983 should drop to ~0% for incoming calls (acceptCall no longer
-      // calls _configureAudioSession). Outgoing path (startCall L221) and
-      // ringtone path (handleIncomingInvite L347) still call this. We monitor
-      // the count; sustained > 1% means delegation is incomplete somewhere.
-      _diagAudioPriorityRaceCount++;
-      debugPrint('[CallService] _configureAudioSession setActive ignored '
-          '(${e.runtimeType}) — CallKit owns activation via didActivateAudioSession '
-          '(metric=$_diagAudioPriorityRaceCount)');
     }
   }
 
@@ -3190,7 +3184,7 @@ class CallService {
     if (_callId == null) return;
     debugPrint('[CallService] ICE recovery exhausted — ending call');
     _sendCallEndUnawaited('failed');
-    await _cleanup(endedReason: 'failed');
+    await _cleanup(endedReason: 'failed', cause: CallEndCause.failed);
   }
 
   /// Test seam: a call in progress on a peer connection from
@@ -3217,7 +3211,11 @@ class CallService {
   // Cleanup + memory wipe (§23.4.5)
   // ---------------------------------------------------------------------------
 
-  Future<void> _cleanup({String? endedReason}) async {
+  Future<void> _cleanup({
+    String? endedReason,
+    CallEndCause cause = CallEndCause.endedByApp,
+    Duration systemEndDelay = Duration.zero,
+  }) async {
     debugPrint('[CallService] _cleanup ENTER reason=$endedReason');
     final sw = Stopwatch()..start();
 
@@ -3230,20 +3228,26 @@ class CallService {
     final capturedRemoteSnow = _remoteSnowchatId;
     final capturedRemoteName = _remoteDisplayName;
 
-    // Phase J (§26): stop ringback/ringtone immediately. If end reason is busy, play busy tone for 2s
-    // then dispose via its own timer — _cleanup itself does not block.
-    unawaited(_stopRingback());
-    unawaited(_stopRingtone());
-    if (endedReason == 'busy') {
-      unawaited(_playBusyTone());
+    // P4 review round 2 (R2-4): the call is remembered as ended here —
+    // incoming and the caller's own outgoing call alike. A late call_end for
+    // it (the callee's automatic timeout after this caller gave up) adds no
+    // missed-call row, and a late copy of its invite does not ring again (the
+    // anti-replay rule of handleIncomingInvite answers it).
+    if (capturedCallId != null) _markRecentlyEnded(capturedCallId, here: true);
+
+    // Phase J (§26): the ringback stops now. A busy end (D-25) asked the plugin
+    // for the busy tone before this; it plays until the record ends.
+    _stopRingback();
+    if (capturedCallId != null) {
+      _audioActivatedIds.remove(capturedCallId);
+      final waiter = _audioActivationWaiters.remove(capturedCallId);
+      if (waiter != null && !waiter.isCompleted) waiter.complete();
     }
 
     _mediaDiagTimer?.cancel();
     _mediaDiagTimer = null;
     _mediaDiagPair = null;
     _mediaDiagLast.clear();
-    // The call's foreground service (Android) goes with the microphone.
-    _releaseCallForeground();
     // Cleanup ICE restart retry timer + reset counter (2026-04-21).
     _disconnectedTimer?.cancel();
     _disconnectedTimer = null;
@@ -3316,7 +3320,6 @@ class CallService {
     _remoteDisplayName = null;
     _alwaysRelay = false;
     _muted = false;
-    _speakerOn = false;
     _localFingerprint = null;
     if (_iceGatheringCompleter != null &&
         !_iceGatheringCompleter!.isCompleted) {
@@ -3332,19 +3335,11 @@ class CallService {
     _remoteIceUfrag = null;
     _clearOfferBuffer();
     _peerKey = null;
-    _ringbackPlayer = null;
+    _ringbackCallId = null;
     debugPrint('[CallService] _cleanup wiped ${sw.elapsedMilliseconds}ms');
-
-    // audio session also fire-and-forget + timeout — on iOS setActive(false) sometimes drags
-    // due to routing negotiation with other audio clients.
-    unawaited(() async {
-      try {
-        final session = await AudioSession.instance;
-        await session.setActive(false).timeout(const Duration(seconds: 2));
-      } catch (_) {
-        // ignore — next call will re-configure via _configureAudioSession.
-      }
-    }());
+    // The audio session is the system call's: CallKit / Telecom release it
+    // when CallNotifier ends the call's record after this (design §6.3) — the
+    // app never deactivates it itself.
 
     // Phase 8.2 §28.5(a) — clear envelope dedup cache so the next call's first
     // envelope (theoretically same hash) is not silent-dropped.
@@ -3357,6 +3352,8 @@ class CallService {
     _emit(
       CallServiceStatus.ended,
       endedReason: endedReason,
+      endCause: cause,
+      systemEndDelay: systemEndDelay,
       overrideCallId: capturedCallId,
       overrideRemoteSnowchatId: capturedRemoteSnow,
       overrideRemoteDisplayName: capturedRemoteName,
@@ -3366,8 +3363,8 @@ class CallService {
     assert(_pc == null);
     assert(_callId == null);
     assert(_remoteSnowchatId == null);
-    // Phase J: ringback must always be null. busy is allowed during 2s playback (UX SFX).
-    assert(_ringbackPlayer == null);
+    // Phase J: no ringback outlives its call.
+    assert(_ringbackCallId == null);
 
     _status = CallServiceStatus.idle;
     debugPrint('[CallService] _cleanup EXIT ${sw.elapsedMilliseconds}ms');
@@ -3376,6 +3373,8 @@ class CallService {
   void _emit(
     CallServiceStatus status, {
     String? endedReason,
+    CallEndCause endCause = CallEndCause.endedByApp,
+    Duration systemEndDelay = Duration.zero,
     String? overrideCallId,
     String? overrideRemoteSnowchatId,
     String? overrideRemoteDisplayName,
@@ -3415,6 +3414,8 @@ class CallService {
       remoteSnowchatId: overrideRemoteSnowchatId ?? _remoteSnowchatId,
       remoteDisplayName: overrideRemoteDisplayName ?? _remoteDisplayName,
       endedReason: endedReason,
+      endCause: endCause,
+      systemEndDelay: systemEndDelay,
     ));
   }
 
@@ -3447,232 +3448,75 @@ class CallService {
   }
 
   // ---------------------------------------------------------------------------
-  // Phase J (Phase 8.2 §26): ringback / busy tone playback
+  // Phase J (Phase 8.2 §26): ringback — the plugin's tone (design 2026-12-18 D-2)
   // ---------------------------------------------------------------------------
 
-  /// Caller-side ringback tone loop playback. Caller only — for the callee CallKit owns the
-  /// system ring. Plays throughout connecting/outgoing and is stopped by `_stopRingback`
-  /// when entering `active`. Asset is a synthesized sine wave (425 Hz Korean standard,
-  /// 1s on/2s off, royalty-free).
-  ///
-  /// Playback session: keeps the `voiceChat` category — WebRTC takes over the session
-  /// automatically when entering `active`. We don't reconfigure audio focus here.
-  Future<void> _startRingback() async {
-    // Late-call guard (2026-04-21) — startCall's unawaited call may late-fire after cleanup,
-    // causing ringback to keep playing even after busy tone ends. Prevents that bug.
-    // _callId is set early in startCall and wiped to null in _cleanup, providing a stable
-    // terminal check.
-    if (_callId == null) {
-      debugPrint('[CallService] _startRingback skipped — _callId null (late-fire after cleanup)');
-      return;
-    }
-    if (_ringbackPlayer != null) return; // already playing
-    try {
-      final player = AudioPlayer();
-      _ringbackPlayer = player;
-      // Phase E-2 §26.5 dynamic-audit fix — defensive guard.
-      // startCall already configures the audio session, but if that failed
-      // silently, this ensures ringback still plays into an active session.
-      try {
-        final session = await AudioSession.instance;
-        await session.setActive(true);
-      } catch (_) {
-        // Ignore — fall through to play; AudioPlayer may still work.
-      }
-      await player.setReleaseMode(ReleaseMode.loop);
-      await player.play(AssetSource('audio/ringback.wav'));
-    } catch (e, st) {
-      // Playback failure is a UX degrade but the call itself continues — zero policy impact.
-      debugPrint('[CallService] ringback start failed: ${e.runtimeType} — $e');
-      debugPrint(st.toString());
-      _ringbackPlayer = null;
-    }
+  /// Caller-side ringback, played by the plugin on the live system call
+  /// (CallKitManager.playTone — iOS: once CallKit activated the session; the
+  /// app's own sound, D-23). Until the media connects or the call ends.
+  void _startRingback() {
+    final callId = _callId;
+    final ckm = _callKit;
+    // Late-call guard (2026-04-21): a start that fires after the cleanup plays nothing.
+    if (callId == null || ckm == null || _ringbackCallId == callId) return;
+    _ringbackCallId = callId;
+    unawaited(ckm.playTone(callId, CallKitTone.ringback));
   }
 
-  /// Stop the ringback loop + dispose AudioPlayer. Safe across multiple calls (idempotent).
-  Future<void> _stopRingback() async {
-    final player = _ringbackPlayer;
-    _ringbackPlayer = null;
-    if (player == null) return;
-    try {
-      await player.stop();
-    } catch (_) {}
-    try {
-      await player.dispose();
-    } catch (_) {}
+  /// Stop the ringback (idempotent; an ended call is no error).
+  void _stopRingback() {
+    final callId = _ringbackCallId;
+    _ringbackCallId = null;
+    if (callId == null) return;
+    unawaited(_callKit?.stopTone(callId));
   }
 
-  /// v212 (2026-05-03): iOS FG-only in-app ringtone. Caller-gated by
-  /// handleIncomingInvite (lifecycle.resumed && Platform.isIOS) so BG
-  /// cold-launch never reaches here — that's where audio session priority
-  /// race triggers OSStatus 560557684 (Phase E-2 hardening). FG path is
-  /// safe because the app is active and owns the audio session by default.
-  /// Reuses the ringback asset (425Hz tone, 1s on / 2s off) — distinct
-  /// dedicated ringtone .wav is an optional future improvement.
-  Future<void> _startRingtone() async {
-    if (_callId == null) return; // late-fire guard (mirrors _startRingback)
-    if (_ringtonePlayer != null) return;
-    try {
-      // v213 (2026-05-03): explicit audio session setup. Missing in v212 →
-      // fixes the regression where audioplayers played silently on the default category
-      // (SoloAmbient). CLAUDE.md §2.7 warns about exactly this: "iOS silences
-      // audioplayers in an undefined session category". Playback category +
-      // setActive(true) gives normal ringtone output. Respects the silent switch (iOS
-      // standard ringtone behavior). FG, so no priority race (avoiding the BG cold-launch
-      // OSStatus 560557684 is the job of handleIncomingInvite's lifecycle
-      // gate).
-      try {
-        final session = await AudioSession.instance;
-        await session.configure(const AudioSessionConfiguration(
-          avAudioSessionCategory: AVAudioSessionCategory.playback,
-          avAudioSessionCategoryOptions:
-              AVAudioSessionCategoryOptions.duckOthers,
-        ));
-        await session.setActive(true);
-      } catch (e) {
-        debugPrint('[CallService] _startRingtone audio session setup failed: '
-            '$e — continuing with AudioPlayer default');
-      }
-
-      final player = AudioPlayer();
-      _ringtonePlayer = player;
-      await player.setReleaseMode(ReleaseMode.loop);
-      await player.play(AssetSource('audio/ringback.wav'));
-    } catch (e) {
-      debugPrint('[CallService] _startRingtone failed: $e');
-      _ringtonePlayer = null;
-    }
+  /// L-4: end the busy tone's live record of the call before (D-25), if any:
+  /// the tone stops and the record ends as the app's end — the call it
+  /// belonged to is over already.
+  Future<void> _endBusyTone() async {
+    final id = _busyToneCallId;
+    _busyToneCallId = null;
+    _busyToneTimer?.cancel();
+    _busyToneTimer = null;
+    final ckm = _callKit;
+    if (id == null || ckm == null) return;
+    await ckm.stopTone(id);
+    await ckm.endCall(id);
   }
 
-  /// Stop the in-app ringtone loop + dispose. Idempotent.
-  Future<void> _stopRingtone() async {
-    final p = _ringtonePlayer;
-    _ringtonePlayer = null;
-    if (p == null) return;
-    try {
-      await p.stop();
-    } catch (_) {}
-    try {
-      await p.dispose();
-    } catch (_) {}
-  }
-
-  /// On end reason 'busy', play for 3s then auto-dispose. fire-and-forget so it doesn't
-  /// block `_cleanup`. Fits within CallNotifier's 3s `ended → idle` delay.
-  Future<void> _playBusyTone() async {
-    if (_busyPlayer != null) {
-      debugPrint('[CallService] _playBusyTone skipped (already playing)');
-      return;
-    }
-    debugPrint('[CallService] _playBusyTone ENTER');
-    try {
-      final player = AudioPlayer();
-      _busyPlayer = player;
-      await player.play(AssetSource('audio/busy.wav'));
-      debugPrint('[CallService] _playBusyTone play dispatched');
-      // Stop after 3s — busy.wav is a 2s cushion loop. Generous timing for caller UX.
-      Future<void>.delayed(const Duration(seconds: 3), () async {
-        try {
-          await player.stop();
-        } catch (_) {}
-        try {
-          await player.dispose();
-        } catch (_) {}
-        if (identical(_busyPlayer, player)) {
-          _busyPlayer = null;
-        }
-        debugPrint('[CallService] _playBusyTone disposed');
-      });
-    } catch (e) {
-      debugPrint('[CallService] _playBusyTone failed: ${e.runtimeType}: $e');
-      _busyPlayer = null;
-    }
-  }
-
-  // Phase 8.2 v2.2 — Audio session CallKit delegation event subscription.
-  //
-  // Single primary path: CallKitManager broadcasts `audioSessionActivated`
-  // when the plugin emits ACTION_CALL_TOGGLE_AUDIO_SESSION (isActivate=true).
-  // CallNotifier wires CallKitManager.audioSessionActivated → this service
-  // via `notifyAudioSessionActivatedFromCallKit`.
-  //
-  // Backup path: AppDelegate's CallkitIncomingAppDelegate hooks call
-  // VoipNativeBridge → broadcast streams (this method's subscriptions). Used
-  // only if the plugin's sendEvent sink was nil at fire time (e.g. PushKit
-  // cold launch before isolate ready). Both paths are idempotent via the
-  // Completer.isCompleted guard.
-  //
-  // Why path A (direct EventChannel subscribe) was removed:
-  // EventChannel.receiveBroadcastStream() invokes native onListen on every
-  // call. EventCallbackHandler.onListen overwrites its eventSink each time, so
-  // having two subscribers (CallKitManager + CallService) caused the second
-  // listener to silently kill the first sink — first ACCEPT tap dropped → user
-  // forced to tap twice. CallKitManager owns the EventChannel exclusively now.
-  //
-  // v2.5 (2026-05-03): the old `_subscribeToAudioSessionEvents` registered a
-  // `setMethodCallHandler` directly on `snowchat/voip_native`, colliding with
-  // VoipNativeBridge's handler — whichever ran last won, silently dropping
-  // the other side's MethodCalls. Bridge now owns the channel exclusively
-  // and exposes audio session events as broadcast streams; this method
-  // subscribes from `callServiceProvider`. Idempotent — re-wiring re-uses
-  // the existing subs (cancels first), so a hot-restart-style re-init is safe.
-  void wireNativeBridge({
-    required Stream<void> audioSessionActivated,
-    required Stream<void> audioSessionDeactivated,
-    required Stream<void> systemReset,
-  }) {
-    if (!Platform.isIOS) return;             // Android: no CallKit delegation
-    _bridgeAudioActivatedSub?.cancel();
-    _bridgeAudioDeactivatedSub?.cancel();
-    _bridgeSystemResetSub?.cancel();
-    _bridgeAudioActivatedSub = audioSessionActivated.listen((_) {
-      _onAudioSessionActivated(source: 'native_bridge');
+  /// iOS: CallKit activated the audio session of [callId] (the plugin's
+  /// AudioActivated). Only that call's setup goes on.
+  void _onAudioSessionActivated(String callId) {
+    if (!_isIOS) return;
+    _audioActivatedIds.add(callId);
+    // Kept for a call this process has not bound yet (an answer on a cold
+    // start); one that never binds goes after the ring time. One timer per
+    // id, cancelled in dispose (L-5).
+    _audioActivatedExpiry.remove(callId)?.cancel();
+    _audioActivatedExpiry[callId] = Timer(incomingRingTimeout, () {
+      _audioActivatedExpiry.remove(callId);
+      if (_callId != callId) _audioActivatedIds.remove(callId);
     });
-    _bridgeAudioDeactivatedSub = audioSessionDeactivated.listen((_) {
-      // Observation only — cleanup is driven by endCall/decline, not by
-      // audio lifecycle. Used for telemetry.
-      debugPrint('[CallService] didDeactivateAudioSession (observation)');
-    });
-    _bridgeSystemResetSub = systemReset.listen((_) async {
-      debugPrint('[CallService] providerDidReset → cleanup');
-      await _cleanup(endedReason: 'system_reset');
-    });
-    // Replay invocation moved to CallKitManager.replayPendingFromBackground;
-    // CallNotifier triggers it once the ckm.events listener is attached.
+    final waiter = _audioActivationWaiters.remove(callId);
+    if (waiter != null && !waiter.isCompleted) waiter.complete();
   }
 
-  /// Public entry from CallNotifier when CallKitManager broadcasts an audio
-  /// session activation. Idempotent via the Completer.isCompleted guard, so
-  /// it's safe even if the backup MethodChannel path fires the same event.
-  void notifyAudioSessionActivatedFromCallKit() {
-    _onAudioSessionActivated(source: 'callkit_manager');
-  }
-
-  /// Idempotent — multiple paths may fire within ~5ms; first one completes
-  /// the Completer, subsequent calls are no-ops.
-  void _onAudioSessionActivated({required String source}) {
-    final completer = _audioSessionActivatedCompleter;
-    if (completer != null && !completer.isCompleted) {
-      debugPrint('[CallService] didActivateAudioSession received via $source → completing');
-      completer.complete();
+  /// iOS: wait for CallKit's audio activation of [callId] — at once when it
+  /// came already, else at most [audioActivationWait] (the media then goes on;
+  /// the Runner hands a later activation to WebRTC itself). Android: none.
+  Future<void> _awaitAudioActivation(String callId) async {
+    if (!_isIOS || _callKit == null) return;
+    if (_audioActivatedIds.contains(callId)) return;
+    final waiter = _audioActivationWaiters.putIfAbsent(callId, Completer<void>.new);
+    try {
+      await waiter.future.timeout(audioActivationWait);
+    } on TimeoutException {
+      debugPrint('[CallService] audio activation not seen within ${audioActivationWait.inSeconds}s — going on');
+    } finally {
+      if (identical(_audioActivationWaiters[callId], waiter)) _audioActivationWaiters.remove(callId);
     }
   }
-
-  /// Public API for CallNotifier — create the Completer at the moment
-  /// `actionCallAccept` is received (BEFORE `acceptCall` is invoked). This
-  /// avoids the race where CallKit fires `didActivate` between accept event
-  /// and `acceptCall` entry — without the Completer being created yet.
-  void prepareAudioSessionAwaiter() {
-    if (!Platform.isIOS) return;
-    _audioSessionActivatedCompleter = Completer<void>();
-  }
-
-  /// Diagnostic snapshot for daily backend report.
-  Map<String, int> get diagMetrics => {
-        'audio_priority_race': _diagAudioPriorityRaceCount,
-        'audio_session_timeout': _diagAudioSessionTimeoutCount,
-        'fail_open_accept': _diagFailOpenAcceptCount,
-      };
 
   Future<void> dispose() async {
     _cancelIncomingTimeout();
@@ -3681,14 +3525,8 @@ class CallService {
     await _signalingSub.cancel();
     await _signalingConnectionSub?.cancel();
     _signalingConnectionSub = null;
-    // v2.5: cancel bridge subscriptions instead of detaching the channel
-    // handler — the channel is owned by VoipNativeBridge and dies with it.
-    await _bridgeAudioActivatedSub?.cancel();
-    await _bridgeAudioDeactivatedSub?.cancel();
-    await _bridgeSystemResetSub?.cancel();
-    _bridgeAudioActivatedSub = null;
-    _bridgeAudioDeactivatedSub = null;
-    _bridgeSystemResetSub = null;
+    await _audioActivatedSub?.cancel();
+    _audioActivatedSub = null;
     // Fix B revised (2026-05-06) — release anti-replay timers.
     _recentlyEndedSweepTimer?.cancel();
     _recentlyEndedSweepTimer = null;
@@ -3697,24 +3535,36 @@ class CallService {
     }
     _recentlyEndedExpirers.clear();
     _recentlyEndedCallIds.clear();
+    _recentlyEndedTold.clear();
+    _recentlyEndedHere.clear();
     _remoteQueue.clear();
     await _eventController.close();
     await _sasController.close();
     await _unboundEndController.close();
     await _reconnectingController.close();
     await _cleanup();
-    // Phase J: also fully clean up any pending busy tone player.
-    final busy = _busyPlayer;
-    _busyPlayer = null;
-    if (busy != null) {
-      try {
-        await busy.stop();
-      } catch (_) {}
-      try {
-        await busy.dispose();
-      } catch (_) {}
+    for (final w in _audioActivationWaiters.values) {
+      if (!w.isCompleted) w.complete();
     }
+    _audioActivationWaiters.clear();
+    _audioActivatedIds.clear();
+    for (final t in _audioActivatedExpiry.values) {
+      t.cancel();
+    }
+    _audioActivatedExpiry.clear();
+    _busyToneTimer?.cancel();
+    _busyToneTimer = null;
+    _busyToneCallId = null;
   }
+}
+
+/// D-17: the plugin could not start the outgoing system call — the call is
+/// folded (failed).
+class _SystemCallRefused implements Exception {
+  const _SystemCallRefused();
+
+  @override
+  String toString() => '_SystemCallRefused';
 }
 
 /// 2026-05-04 fix: state race audit. If, during the async chain of startCall / acceptCall

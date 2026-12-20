@@ -3,7 +3,8 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-03-30
-/// @lastUpdated 2026-12-17 (clearNotificationShade() cancels the message notifications only —
+/// @lastUpdated 2026-12-20 (registerFcmToken logs the token's length only — no prefix of it; a failure by type only —
+///              design Documentation/TO-DO/2026-12-19-account-switch-isolation-design.md §3.6). Earlier 2026-12-17 (clearNotificationShade() cancels the message notifications only —
 ///              NotificationService.cancelMessageNotifications; the package-wide cancelAll took a ringing call's
 ///              notification and the call could not be answered). Earlier 2026-12-01 (comments translated to English). Earlier 2026-12-01 (SC-41: no ai_task_completed branch — the AI task relay is gone). Earlier 2026-12-01 (clearNotificationShade(): also run when the app lock opens — the
 ///              notifications posted while the lock covered the app are cleared then, SC-37).
@@ -182,10 +183,11 @@ class PushService with WidgetsBindingObserver {
           'platform': Platform.isIOS ? 'ios' : 'android',
         },
       );
-      debugPrint(
-          '[PushService] FCM token registered: ${token.substring(0, 20)}...');
+      // Never any part of the token (design 2026-12-19-account-switch-isolation
+      // §3.6) — its length only, as VoipPushService does.
+      debugPrint('[PushService] FCM token registered (len=${token.length})');
     } catch (e) {
-      debugPrint('[PushService] Failed to register FCM token: $e');
+      debugPrint('[PushService] Failed to register FCM token (${e.runtimeType})');
     }
   }
 

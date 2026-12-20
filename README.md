@@ -8,7 +8,7 @@
 
 E2EE messaging · Encrypted groups · Voice calls — one mobile app.
 
-[![Download APK](https://img.shields.io/badge/Download-Android%20APK%20v1.0.0%2B1029-00D2FF?style=for-the-badge&logo=android)](https://github.com/kennss/SnowChat-Client/releases/download/v1.0.0%2B1029/snowchat-arm64-v8a.apk)
+[![Download APK](https://img.shields.io/badge/Download-Android%20APK%20v1.0.0%2B1031-00D2FF?style=for-the-badge&logo=android)](https://github.com/kennss/SnowChat-Client/releases/download/v1.0.0%2B1031/snowchat-arm64-v8a.apk)
 
 [![License: AGPL-3.0](https://img.shields.io/badge/License-AGPL--3.0-green.svg)](LICENSE)
 [![Flutter](https://img.shields.io/badge/Flutter-3.x-02569B.svg?logo=flutter)](https://flutter.dev)
@@ -27,7 +27,7 @@ SnowChat is an end-to-end encrypted messenger for one-to-one chats, groups and v
 
 ### Android
 
-**[⬇️ snowchat-arm64-v8a.apk (v1.0.0+1029)](https://github.com/kennss/SnowChat-Client/releases/download/v1.0.0%2B1029/snowchat-arm64-v8a.apk)**
+**[⬇️ snowchat-arm64-v8a.apk (v1.0.0+1031)](https://github.com/kennss/SnowChat-Client/releases/download/v1.0.0%2B1031/snowchat-arm64-v8a.apk)**
 
 Side-load on Android 7.0 or later (arm64). Enable "Install from unknown sources" before opening the APK. Or grab the latest from the [Releases](https://github.com/kennss/SnowChat-Client/releases) page.
 
@@ -55,7 +55,7 @@ To verify **reply quotes**: long-press any message → Reply → send. The new m
 - Long-press a message from someone else → **Report**: pick a reason and the messages to include. The report carries only those messages and does not say who sent it. The chat menu has **Block contact** and **Report** too.
 
 ### 4. Test the VoIP voice call
-- From a 1:1 conversation, tap the 📞 phone icon. Both peers can receive on locked screen (CallKit on iOS, Telecom ConnectionService on Android). Decline / accept / end-call all work cold-launch.
+- From a 1:1 conversation, tap the 📞 phone icon. Both peers can receive on locked screen (CallKit on iOS, Android Telecom through Jetpack core-telecom), with Calida Lab's [flutter_native_callkit](https://github.com/kennss/flutter_native_callkit). Decline / accept / end-call all work cold-launch.
 
 ### What's *not* in this build
 - App Store iOS distribution — TestFlight beta only (public link above).
@@ -87,7 +87,7 @@ To verify **reply quotes**: long-press any message → Reply → send. The new m
 
 ### 📞 Voice Calls (VoIP)
 - WebRTC P2P, Sealed Sender signaling over Socket.IO; each call's DTLS fingerprint is signed and checked against the peer's account-bound identity key.
-- iOS CallKit + Android ConnectionService. No call history anywhere — the app, the server, or the iPhone's Phone app Recents.
+- iOS CallKit + Android Telecom (Jetpack core-telecom), through [flutter_native_callkit](https://github.com/kennss/flutter_native_callkit). No call history anywhere — the app, the server, or the iPhone's Phone app Recents.
 - Cloudflare Realtime TURN, FCM Voice Push.
 
 ### 🌐 On-Device Translation
@@ -112,7 +112,7 @@ SnowChat IDs are **not phone numbers, not emails**. They are derived from the ac
 | Mobile | Flutter 3.x · Dart · Riverpod · GoRouter · drift (SQLCipher-encrypted SQLite) · `flutter_secure_storage` |
 | E2EE | Pure Dart Signal Protocol · pinenacl · X25519 / Ed25519 / XSalsa20-Poly1305 / HMAC-SHA256 |
 | Native crypto | Rust (`native/snowchat_zkgroup`): libsignal `zkgroup` · Argon2id (RustCrypto `argon2`) · `dart:ffi` |
-| VoIP | WebRTC · Socket.IO · CallKit · ConnectionService · Cloudflare TURN · FCM |
+| VoIP | WebRTC · Socket.IO · CallKit · Jetpack core-telecom (flutter_native_callkit) · Cloudflare TURN · FCM |
 | Translation | Apple Translation · ML Kit (on the phone) |
 
 The backend (Node.js · Express · Socket.IO · Prisma · PostgreSQL) is plaintext-blind by design — it relays ciphertext only — and its source is kept private for now. The E2EE security surface is fully open here.
@@ -134,9 +134,6 @@ The backend (Node.js · Express · Socket.IO · Prisma · PostgreSQL) is plainte
 ```bash
 git clone https://github.com/kennss/SnowChat-Client.git
 cd SnowChat-Client
-# CallKit / ConnectionService fork the app depends on by path
-git clone https://github.com/kennss/flutter_callkit_incoming.git external/flutter_callkit_incoming
-git -C external/flutter_callkit_incoming checkout 4b15e14
 cd app
 
 flutter pub get
@@ -177,7 +174,7 @@ flutter build apk --release --split-per-abi --target-platform android-arm64 \
 
 - ✅ E2EE messenger — Pure Dart Signal Protocol, internal audits (latest: 2026-11-22, build 1001)
 - ✅ Encrypted groups — group protocol v2 (signed membership log, zkgroup-hidden membership, sealed group sends)
-- ✅ VoIP — WebRTC + CallKit / ConnectionService
+- ✅ VoIP — WebRTC + CallKit / Jetpack core-telecom
 - ✅ Block and report — reports carry only the messages the reporter picks
 - ✅ iOS external TestFlight review passed — build 1028; current build 1029
 - 🟡 Public beta — from build 1001

@@ -7,7 +7,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-12-01
-/// @lastUpdated 2026-12-19 (review round 7, dynamic R7-2 — merged from call_signaling_review7_test.dart: a signal goes
+/// @lastUpdated 2026-12-22 (P-19, P-11: device failures are retried; a signal for another account is dropped). Earlier 2026-12-19 (review round 7, dynamic R7-2 — merged from call_signaling_review7_test.dart: a signal goes
 ///              only for the account it was started for (CallSignaling actingAccount) — a call_end waiting for the
 ///              connection is not sealed or emitted when another account (or none) acts once it connects, and still
 ///              goes when the same account's session was rebuilt; the send fakes of call_signaling_ack_test.dart as
@@ -28,7 +28,9 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:fake_async/fake_async.dart';
+import 'package:flutter/services.dart' show PlatformException;
 import 'package:flutter_test/flutter_test.dart';
+import 'package:snowchat/core/crypto/signal_state_store.dart' show SignalNotReady, SignalStoreUnavailable;
 import 'package:pinenacl/ed25519.dart' as ed;
 import 'package:snowchat/core/call/call_signaling.dart';
 import 'package:snowchat/core/crypto/sealed_sender.dart';
@@ -80,10 +82,14 @@ class _Sessions extends Fake implements SignalSessionManager {
   }) async {
     final gate = decryptGate;
     if (gate != null) await gate.future;
+    decrypts++;
+    if (failures.isNotEmpty) throw failures.removeAt(0);
     final out = plaintext;
     if (out != null) return out;
     throw failWith;
   }
+
+  int decrypts = 0;
 
   /// What the decrypt throws (when [plaintext] is null).
   Object failWith = StateError('ratchet out of step');
@@ -93,6 +99,12 @@ class _Sessions extends Fake implements SignalSessionManager {
 
   /// Holds every decrypt until completed, when set (review round 6).
   Completer<void>? decryptGate;
+
+  /// Thrown by the next decrypts, in order, before anything else.
+  final failures = <Object>[];
+
+  @override
+  Future<OwnAddress> ownAddress() async => (snowId: me.snowId, deviceId: me.deviceId);
 
   @override
   Future<bool> recoverAfterFailedDecrypt(String snowId, {bool knownPeer = false}) async {
@@ -144,6 +156,10 @@ class _SendSessions extends Fake implements SignalSessionManager {
   _SendSessions(this.signal);
 
   @override
+  Future<OwnAddress> ownAddress() async =>
+      (snowId: 'snow11111111111111111111111111111111', deviceId: '11111111-1111-4111-8111-111111111111');
+
+  @override
   final SignalProtocolService signal;
 
   final refreshed = <String>[];
@@ -184,7 +200,7 @@ class _SendCertificates extends Fake implements SenderCertificateManager {
   Future<SenderCertificate> getCertificate() async => certificate;
 
   @override
-  Future<SenderCertificate> certificateFor(Uint8List identityPublicKey) async => certificate;
+  Future<SenderCertificate> certificateFor(Uint8List identityPublicKey, OwnAddress own) async => certificate;
 }
 
 /// No answer at all to that send (an ack lost on a dead socket).
@@ -351,6 +367,68 @@ void main() {
     expect(sessions.asked.single, bob.identityKey, reason: "the certificate's key reached the catch");
     expect(sessions.recoveries, isEmpty);
     expect(sessions.sendsTo, isEmpty);
+  });
+
+  group('this device fails (design 2026-12-22-audit-fixes-design §3.5)', () {
+    Uint8List invite({String? to}) => Uint8List.fromList(
+        utf8.encode(jsonEncode({'type': 'call_invite', 'data': {'callId': 'c1'}, 'timestamp': '', 'to': ?to})));
+
+    test('the signal is tried again and read: no recovery, no record in between', () async {
+      sessions
+        ..failures.addAll([const SignalNotReady(), PlatformException(code: 'keychain')])
+        ..plaintext = invite(to: me.snowId)
+        ..resetRuns = true;
+      final read = <CallSignalingEvent>[];
+      signaling.onSignalingEvent.listen(read.add);
+      await signaling.injectEnvelope(fromBob());
+      expect(read.single.type, 'call_invite');
+      expect(sessions.recoveries, isEmpty);
+      expect(sessions.asked, isEmpty);
+      expect(sessions.sendsTo, isEmpty);
+    });
+
+    test('a failure after it was opened: the plaintext is kept, the ratchet is not asked again', () async {
+      sessions.plaintext = invite();
+      var failing = 1;
+      final other = CallSignaling(
+        sessionManager: sessions,
+        sealedSenderService: sealed,
+        senderCertificateManager: _Certificates(),
+        socketManager: _Socket(),
+        isBlocked: (_) async => failing-- > 0 ? throw const SignalStoreUnavailable('disk') : false,
+      );
+      addTearDown(other.dispose);
+      final read = <CallSignalingEvent>[];
+      other.onSignalingEvent.listen(read.add);
+      await other.injectEnvelope(fromBob());
+      expect(read, hasLength(1));
+      expect(sessions.decrypts, 1);
+    });
+
+    test('a signal from the 1:1 queue throws it: the queue keeps the row', () async {
+      sessions
+        ..failures.add(const SignalNotReady())
+        ..plaintext = invite();
+      final envelope = fromBob();
+      final now = DateTime.now();
+      await expectLater(signaling.injectEnvelope(envelope, queuedAt: now), throwsA(isA<SignalNotReady>()));
+      final read = <CallSignalingEvent>[];
+      signaling.onSignalingEvent.listen(read.add);
+      await signaling.injectEnvelope(envelope, queuedAt: now);
+      expect(read, hasLength(1), reason: 'the second attempt is not taken for a copy');
+    });
+
+    test('P-11: a signal for another account is dropped, with no recovery', () async {
+      sessions
+        ..plaintext = invite(to: bob.snowId)
+        ..resetRuns = true;
+      final read = <CallSignalingEvent>[];
+      signaling.onSignalingEvent.listen(read.add);
+      await signaling.injectEnvelope(fromBob());
+      expect(read, isEmpty);
+      expect(await signaling.parseEnvelope(fromBob()), isNull);
+      expect(sessions.recoveries, isEmpty);
+    });
   });
 
   test('the same envelope again: consumed, not handled twice', () async {

@@ -9,7 +9,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-12-20
-/// @lastUpdated 2026-12-20 (code re-review R2-1 / N2 / N3: the erase of a store that cannot list its keys saves the
+/// @lastUpdated 2026-12-22 (the session store of builds up to 1031 goes with its temporary files). Earlier 2026-12-20 (code re-review R2-1 / N2 / N3: the erase of a store that cannot list its keys saves the
 ///              device-level values to a file first (savedDeviceKeysFileName, written to a temporary name and renamed),
 ///              and deletes the file only after the marker and those values were written back and read back; the
 ///              secure-storage step restores what the file holds (keys that are absent) before it erases, and
@@ -67,14 +67,16 @@ import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
 import '../crypto/identity_manager.dart';
+import '../crypto/old_signal_store.dart';
 import 'database_key_manager.dart';
 import 'encrypted_database.dart';
 import 'local_file_protection.dart';
 import 'secure_storage.dart';
 import 'secure_storage_keys.dart';
 
-/// The Signal session store (SignalSessionManager._sessionStorePath).
-const String sessionStoreFileName = 'signal_session_store.bin';
+/// The Signal session store of builds up to 1031 (OldSignalStore); the state
+/// is in the database since.
+const String sessionStoreFileName = OldSignalStore.fileName;
 
 /// In the documents directory: the device-level secure-storage values an
 /// erase of a store that cannot list its keys keeps while the store is empty
@@ -246,9 +248,7 @@ class AccountStorageWipe {
     if (attachments.existsSync() && attachments.listSync(followLinks: false).isNotEmpty) {
       left.add('attachments');
     }
-    if (File(p.join(docs.path, sessionStoreFileName)).existsSync()) {
-      left.add('session store');
-    }
+    if (await _sessionStore().hasFiles()) left.add('session store');
     // Device-level values not yet put back are part of the secure-storage step.
     if (await _accountKeysLeft() || File(p.join(docs.path, savedDeviceKeysFileName)).existsSync()) {
       left.add('secure storage');
@@ -294,11 +294,13 @@ class AccountStorageWipe {
     if (failures > 0) throw FileSystemException('$failures attachment(s) not deleted');
   }
 
-  Future<void> _deleteSessionStore() async {
-    final docs = await _documentsDirectory();
-    final file = File(p.join(docs.path, sessionStoreFileName));
-    if (file.existsSync()) file.deleteSync();
-  }
+  /// The old session store with its temporary files (a write that was cut off).
+  OldSignalStore _sessionStore() => OldSignalStore(
+        path: () async => p.join((await _documentsDirectory()).path, sessionStoreFileName),
+        identityPrivateKey: () async => null,
+      );
+
+  Future<void> _deleteSessionStore() => _sessionStore().deleteFiles();
 
   /// Step 7. First the device-level values an earlier erase saved and did not
   /// put back ([_restoreSavedDeviceKeys]). Then every key but the device-level

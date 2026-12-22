@@ -3,7 +3,12 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-03-29
-/// @lastUpdated 2026-12-20 (stopForAccountWipe(): the account wipe stops this manager for good before the identity is
+/// @lastUpdated 2026-12-22 (design 2026-12-22-audit-fixes-design §2-§5, §7: the Signal layer writes its own state — no store
+///              file, no debounced or retried save, no SessionStore; ready is a signal of its own, before any server
+///              check, and a failed start is tried again; every way of ending the sessions with a peer archives them all
+///              (P-03, P-04); prekey uploads answer their batch, and one without an answer is sent again; a reset or a
+///              refill the server asks for runs once in ten minutes; the proof of the account's epoch floor (P-06);
+///              no exception text in a log line). Earlier 2026-12-20 (stopForAccountWipe(): the account wipe stops this manager for good before the identity is
 ///              deleted — no session-store save, no prekey upload, no new Signal identity; a running upload is waited
 ///              for — design Documentation/TO-DO/2026-12-19-account-switch-isolation-design.md §4.4 step 3).
 ///              Earlier 2026-12-15 (replaceSignalIdentity() — W-20 D1: the server refused our identity key at login because another
@@ -27,8 +32,9 @@
 ///
 /// @functions
 ///  - SignalSessionManager: Signal session management class
-///  - SignalSessionManager.initialize(): Restore session store and replenish prekeys
-///  - SignalSessionManager._scheduleSaveRetry(): R-06 — retry a failed session-store write with backoff
+///  - SignalSessionManager.initialize(): make the Signal layer ready, then check this device's keys on the server
+///  - SignalSessionManager.whenReady / isInitialized / wake(): the ready signal, and trying again now
+///  - SignalSessionManager.identityUpdateRefused: the server keeps refusing this device's binding (settings)
 ///  - SignalSessionManager.getDeviceId(): Get/create local device ID
 ///  - SignalSessionManager.uploadPreKeys(): Upload identity key, signed prekey, one-time prekeys to the server
 ///  - SignalSessionManager.handlePreKeysLow(): Replenish when prekeys are low
@@ -44,33 +50,33 @@
 ///  - SignalSessionManager.refreshLocalIdentityBinding(): Mint/reuse our binding and install it for type-2 embedding
 ///  - SignalSessionManager.selfCheckIdentityBinding(): Compare server binding state with ours, PUT when missing/stale
 ///  - SignalSessionManager.archiveAndResetSession(): Archive session, then re-establish X3DH + notify peer over the sealed sessionResetNotifier (Phase 10 Mechanism 0 + P1-A)
-///  - SignalSessionManager.archivePeerSessions(): Archive the sessions with a peer that lost its own; nothing is fetched or sent
+///  - SignalSessionManager.archivePeerSessions(): Archive the sessions with a peer; nothing is fetched or sent
+///  - SignalSessionManager.deleteSessionForPeer(): the same, for a deleted chat
 ///  - SignalSessionManager.resetSession(): Backward-compat wrapper for archiveAndResetSession
 ///  - SignalSessionManager.resetSessionData(): Reset all E2EE session data (on app reset/onboarding)
 ///  - SignalSessionManager.stopForAccountWipe(): stop saves and uploads for good before an account wipe
 ///  - SignalSessionManager.replaceSignalIdentity(): Make a new Signal identity when another account holds ours (W-20 D1)
-///  - SignalSessionManager.dispose(): Persist session state and release resources
+///  - SignalSessionManager.dispose(): Release resources
 
 import 'dart:async';
 import 'dart:convert';
-import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:dio/dio.dart' show DioException;
 import 'package:flutter/foundation.dart';
-import 'package:path_provider/path_provider.dart';
 
+import '../errors/device_failure.dart';
 import '../network/account_not_found.dart';
 import '../network/api_client.dart';
 import '../network/api_endpoints.dart';
 import '../storage/secure_storage.dart';
-import 'hkdf.dart' show hkdfDerive;
 import 'identity_admission.dart';
 import 'identity_binding.dart';
 import 'identity_binding_exception.dart';
 import 'identity_manager.dart';
-import 'session_store.dart';
+import 'sender_certificate_manager.dart' show OwnAddress;
 import 'signal_protocol_service.dart';
+import 'signal_state_store.dart' show SignalNotReady;
 import 'double_ratchet.dart' show DuplicateMessageException;
 import 'verified_identity_store.dart';
 import '../diagnostics/log_ref.dart';
@@ -79,7 +85,7 @@ import '../diagnostics/log_ref.dart';
 /// the SnowChat API server, and local secure storage.
 ///
 /// Responsibilities:
-/// - Initialize / restore session store on app start
+/// - Make the Signal layer ready on app start
 /// - Upload pre-keys to the server and replenish when low
 /// - Establish sessions on-demand by fetching pre-key bundles
 /// - Encrypt / decrypt messages (delegates to [SignalProtocolService])
@@ -91,7 +97,6 @@ class SignalSessionManager {
   final ApiClient _apiClient;
   final SecureStorageService _secureStorage;
   final IdentityManager _identityManager;
-  final SessionStore _sessionStore;
 
   /// B-2: verified identity store (owned by the Signal layer).
   VerifiedIdentityStore get _identityStore => _signal.identityStore;
@@ -129,19 +134,39 @@ class SignalSessionManager {
   /// Reuses AuthService's device_id (UUID) to match server UserDevice record.
   static const _deviceIdKey = 'device_id';
 
-  /// Secure-storage key: the peers whose sessions are to be archived
-  /// (archivePeerSessions) and have not been written to the session store
-  /// yet. A JSON list of snowIds; empty or absent when nothing waits.
+  /// Secure-storage key of builds up to 1031: the peers whose sessions were to
+  /// be archived when the store was not loaded yet. Applied and removed.
   static const _pendingArchivesKey = 'signal_pending_peer_archives';
 
-  /// Serializes the changes of the pending archives (read, change, write).
-  Future<void> _pendingLock = Future<void>.value();
-
-  /// Where the session store file is (tests pass their own place).
-  final Future<String> Function()? _storePathOverride;
+  /// Secure-storage key: when the server last refused this device's binding
+  /// for its epoch although it was signed anew (ms).
+  static const _bindingRefusedAtKey = 'identity_binding_refused_at';
 
   bool _initialized = false;
+
+  /// The Signal layer can encrypt and decrypt.
   bool get isInitialized => _initialized;
+
+  Completer<void> _ready = Completer<void>();
+
+  /// Completes when [isInitialized] is true. The queues and the calls wait for
+  /// it: before it, no failure says anything about a message.
+  Future<void> get whenReady => _ready.future;
+
+  Future<void>? _starting;
+  bool _serverChecked = false;
+  Timer? _retryTimer;
+  int _retryAttempt = 0;
+  bool _disposed = false;
+
+  /// Set by [stopForAccountWipe]: this account's Signal state is being erased —
+  /// no prekey upload, no new Signal identity from here on.
+  bool _wiping = false;
+
+  /// A start that failed is tried again after this long: 2 s doubling, at most
+  /// a minute.
+  final Duration Function(int attempt) _retryBackoff;
+  static Duration _defaultRetryBackoff(int attempt) => Duration(seconds: attempt < 5 ? 2 << attempt : 60);
 
   /// Cache of recipient snowchatId → actual device ID (from server prekey bundle).
   final Map<String, String> _recipientDeviceIds = {};
@@ -163,221 +188,174 @@ class SignalSessionManager {
   /// Minimum interval between session resets for the same peer.
   static const Duration _resetCooldown = Duration(minutes: 5);
 
-  // ---------------------------------------------------------------------------
-  // Phase 8.2 VoIP — debounced session-store snapshot (2026-04-19)
-  //
-  // `_signal.saveSessionStore(path)` dumps every peer's session into the file
-  // wholesale + SecretBox-encrypts it (measured 100~350ms, per ratchet step).
-  // Call signaling bursts encrypt + decrypt within a short window — the main
-  // thread gets blocked 100~350ms × N times each, inducing ANR.
-  //
-  // Per-peer ratchet state is saved immediately by
-  // `_sessionStore.saveSessionState()` (10~30ms), so ratchet integrity is
-  // preserved. The whole-store snapshot is safe to **debounce**: even if the
-  // process is killed within 200ms, the next ensureSession auto-recovers the
-  // archived session. Graceful shutdown (`dispose()`) forces an immediate
-  // flush.
-  //
-  // Scope: encrypt / decrypt (high-frequency only). Startup, prekey upload,
-  // session reset, group SKDM, dispose, etc. keep immediate save — a
-  // conservative start.
-  Timer? _saveStoreDebouncer;
-  static const Duration _saveStoreDebounceWindow = Duration(milliseconds: 200);
-
-  void _scheduleSaveSessionStore() {
-    _saveStoreDebouncer?.cancel();
-    _saveStoreDebouncer = Timer(_saveStoreDebounceWindow, () {
-      _saveStoreDebouncer = null;
-      _saveSessionStore().catchError((Object e) {
-        debugPrint('[SignalSessionManager] debounced save failed: $e');
-        return false;
-      });
-    });
-  }
-
-  // ---------------------------------------------------------------------------
-  // R-06 (2026-12-10): a failed session-store write is retried.
-  //
-  // A write can fail (disk full, a file-protection window, a rename race). The
-  // in-memory store is then newer than the file, and before this nothing wrote
-  // it again until the next decrypt or forget happened to schedule a save — a
-  // crash in between lost the opened journal, the retained base keys and
-  // archived sessions on disk. Now every failed write with a store key
-  // installed schedules one retry with exponential backoff (1 s doubling, at
-  // most 60 s) until a write succeeds; any successful write cancels it. A
-  // failure without a store key is an ordering error (the key comes from
-  // initialize()) and is not retried — the first save after the key is set
-  // writes the whole store anyway.
-  final Duration Function(int attempt) _saveRetryBackoff;
-  Timer? _saveRetryTimer;
-  int _saveRetryAttempt = 0;
-  bool _disposed = false;
-
-  /// Set by [stopForAccountWipe]: this account's Signal state is being erased —
-  /// no save, no prekey upload, no new Signal identity from here on.
-  bool _wiping = false;
-
-  static Duration _defaultSaveRetryBackoff(int attempt) {
-    final seconds = 1 << (attempt < 6 ? attempt : 6); // 1, 2, 4 … 64
-    return Duration(seconds: seconds > 60 ? 60 : seconds);
-  }
-
-  void _scheduleSaveRetry() {
-    if (_disposed || _saveRetryTimer != null) return;
-    final delay = _saveRetryBackoff(_saveRetryAttempt);
-    _saveRetryAttempt++;
-    _saveRetryTimer = Timer(delay, () {
-      _saveRetryTimer = null;
-      _saveSessionStore().catchError((Object e) {
-        debugPrint('[SignalSessionManager] save retry failed: $e');
-        if (_signal.hasStoreEncryptionKey) _scheduleSaveRetry();
-        return false;
-      });
-    });
-  }
-
-  /// Whether a failed session-store write is waiting for its retry (tests).
-  @visibleForTesting
-  bool get hasPendingSaveRetry => _saveRetryTimer != null;
-
-  Future<void> _flushSaveSessionStore() async {
-    if (_saveStoreDebouncer != null) {
-      _saveStoreDebouncer!.cancel();
-      _saveStoreDebouncer = null;
-      await _saveSessionStore();
-    }
-  }
-
   SignalSessionManager({
     required SignalProtocolService signalService,
     required ApiClient apiClient,
     required SecureStorageService secureStorage,
     required IdentityManager identityManager,
-    required SessionStore sessionStore,
-    Future<String> Function()? sessionStorePath,
-    Duration Function(int attempt)? saveRetryBackoff,
-  })  : _storePathOverride = sessionStorePath,
-        _saveRetryBackoff = saveRetryBackoff ?? _defaultSaveRetryBackoff,
+    Duration Function(int attempt)? retryBackoff,
+  })  : _retryBackoff = retryBackoff ?? _defaultRetryBackoff,
         _signal = signalService,
         _apiClient = apiClient,
         _secureStorage = secureStorage,
-        _identityManager = identityManager,
-        _sessionStore = sessionStore;
+        _identityManager = identityManager;
 
   // ---------------------------------------------------------------------------
   // Initialization
   // ---------------------------------------------------------------------------
 
-  /// Initialize the session manager.
-  /// - Loads persisted session store from disk
-  /// - Restores session states from local DB
-  /// - Checks remaining pre-keys on the server
-  /// - Uploads new pre-keys if needed
+  /// Make the Signal layer ready — the state from the database, the identity
+  /// from secure storage; nothing here needs the server — then check this
+  /// device's keys on the server, once. Failing checks are not fatal: the next
+  /// connect runs them again.
+  ///
+  /// Throws [SignalNotReady] when the device could not be read; it is then
+  /// tried again on its own ([wake] tries at once).
   Future<void> initialize() async {
-    if (_initialized) return;
-
-    try {
-      // Derive store encryption key from identity private key in secure storage
-      // This ensures the session store file is encrypted at rest
-      await _setupStoreEncryptionKey();
-
-      // Restore session store from secure storage path
-      final storePath = await _sessionStorePath();
-      await _signal.loadSessionStore(storePath);
-      // Archives asked for before the store was loaded apply to it now.
-      await _applyPendingArchives();
-
-      // Load persisted session states from local DB
-      await _sessionStore.initialize();
-
-      // Check if identity key in session store matches secure storage.
-      // If different (key was regenerated), sessions are stale → clear them.
-      final storedPubKey = await _identityManager.getSignalPublicKey();
-      if (storedPubKey != null && _signal.hasIdentityKey) {
-        final sessionPubKey = _signal.identityPublicKey;
-        if (sessionPubKey != null && !_bytesEqual(storedPubKey, sessionPubKey)) {
-          debugPrint('[SignalSessionManager] Identity key changed — clearing stale sessions');
-          _signal.clearAllSessions();
-          _recipientDeviceIds.clear();
-          await _deleteSessionStore();
-        }
+    if (_wiping || _disposed) return;
+    if (!_initialized) {
+      final running = _starting ??= _start();
+      try {
+        await running;
+      } finally {
+        if (identical(_starting, running)) _starting = null;
       }
-
-      // Ensure local identity key exists in both secure storage AND signal service.
-      // Also check that Ed25519 signing seed is stored (added in Phase 5).
-      final hasIdentity = await _identityManager.hasSignalIdentity();
-      final hasSigningSeed = await _identityManager.getSignalSigningSeed() != null;
-      if (!hasIdentity || !hasSigningSeed) {
-        // Fresh install OR upgrade from pre-Phase5 build → full key generation + upload.
-        // Clear ALL existing sessions — they used old keys and are now invalid.
-        _signal.clearAllSessions();
-        _recipientDeviceIds.clear();
-        // Also delete session store file to prevent loadSessionStore from restoring
-        await _deleteSessionStore();
-        debugPrint('[SignalSessionManager] Missing identity or signing seed '
-            '— cleared sessions + store file, generating and uploading pre-keys');
-        try {
-          await uploadPreKeys();
-        } catch (e) {
-          debugPrint('[SignalSessionManager] PreKey upload failed (will retry): $e');
-        }
-      } else {
-        // Restore all identity keys from secure storage into SignalProtocolService
-        if (!_signal.hasIdentityKey) {
-          await _restoreIdentityKeyToSignal();
-        }
-        // B-2: install our binding (local only) so type-2 messages carry it
-        // even if the self-check below cannot reach the server.
-        try {
-          await refreshLocalIdentityBinding();
-        } catch (e) {
-          debugPrint('[SignalSessionManager] local binding not ready: '
-              '${e.runtimeType}');
-        }
-        try {
-          await checkPreKeyCount();
-        } catch (e) {
-          debugPrint('[SignalSessionManager] PreKey count check failed: $e');
-        }
-
-        // SPK self-heal (2026-08-05): reconcile the LOCAL signed-prekey private
-        // store against the signed prekey the server advertises. Runs AFTER
-        // checkPreKeyCount so its low-count / !hasEd25519 uploads settle
-        // first (they may already have re-uploaded). A healthy account whose
-        // local store holds the advertised pubkey is a strict no-op here — no
-        // SPK rotation, so no regression of the "rotate every restart breaks
-        // in-flight X3DH" class. Fixes existing devices whose local store was
-        // lost/torn while the server still advertises their SPK.
-        try {
-          await reconcileSignedPreKey();
-        } catch (e) {
-          debugPrint('[SignalSessionManager] SPK reconcile failed: $e');
-        }
-        // SC-38 §1.3-4: weekly signed prekey rotation + retirement.
-        try {
-          await rotateSignedPreKeyIfDue();
-        } catch (e) {
-          debugPrint('[SignalSessionManager] SPK rotation failed: ${e.runtimeType}');
-        }
-
-        // Identity key sync is handled by _buildDeviceInfo() in auth_service.dart
-        // which sends the real identity key during authenticate().
-        // No separate sync needed here — _syncIdentityKeyToServer() was removed
-        // because it rotated the signed prekey on every restart, causing
-        // X3DH handshake failures for new sessions.
-      }
-
-      // Mark initialized if we have local identity (server sync can happen later)
-      if (_signal.hasIdentityKey && _signal.signingKeySeed != null) {
-        _initialized = true;
-        debugPrint('[SignalSessionManager] Initialized successfully');
-      } else {
-        debugPrint('[SignalSessionManager] Initialization incomplete: '
-            'hasIdentity=${_signal.hasIdentityKey}, hasSeed=${_signal.signingKeySeed != null}');
-      }
-    } catch (e) {
-      debugPrint('[SignalSessionManager] Initialization FAILED: $e');
     }
+    if (_serverChecked) return;
+    final running = _checking ??= _checkServer();
+    try {
+      _serverChecked = await running;
+    } finally {
+      if (identical(_checking, running)) _checking = null;
+    }
+  }
+
+  Future<bool>? _checking;
+
+  /// The socket connected: the checks no server answered yet, else the prekey
+  /// count alone.
+  Future<void> connected() => _serverChecked ? checkPreKeyCount() : initialize();
+
+  /// Try now what waits for its next attempt: the app came to the front, the
+  /// socket connected.
+  void wake() {
+    if (_initialized || _retryTimer == null) return;
+    _retryTimer?.cancel();
+    _retryTimer = null;
+    unawaited(_retryStart());
+  }
+
+  Future<void> _retryStart() async {
+    try {
+      await initialize();
+    } on SignalNotReady {
+      // The next attempt is on its way.
+    }
+  }
+
+  Future<void> _start() async {
+    try {
+      await _signal.load();
+      await _ensureLocalIdentity();
+      await _applyOldPendingArchives();
+    } catch (e) {
+      debugPrint('[SignalSessionManager] not ready: ${errorLabel(e)}');
+      if (!_disposed && !_wiping && _retryTimer == null) {
+        _retryTimer = Timer(_retryBackoff(_retryAttempt++), () {
+          _retryTimer = null;
+          unawaited(_retryStart());
+        });
+      }
+      throw e is SignalNotReady ? e : SignalNotReady(e);
+    }
+    if (_wiping) throw const SignalNotReady();
+    _retryTimer?.cancel();
+    _retryTimer = null;
+    _retryAttempt = 0;
+    _markReady();
+    debugPrint('[SignalSessionManager] ready');
+  }
+
+  void _markReady() {
+    _initialized = true;
+    if (!_ready.isCompleted) _ready.complete();
+  }
+
+  void _markNotReady() {
+    _initialized = false;
+    _serverChecked = false;
+    _ownAddress = null;
+    if (_ready.isCompleted) _ready = Completer<void>();
+  }
+
+  /// The Signal identity in memory: from secure storage, else — a fresh
+  /// install — a new one. The state in the store belongs to it from here on.
+  Future<void> _ensureLocalIdentity() async {
+    if (!_signal.hasIdentityKey) await _restoreIdentityKeyToSignal();
+    if (_wiping) throw const SignalNotReady(); // never a new identity for an account being erased (§4.4)
+    if (!_signal.hasIdentityKey) await _identityManager.generateSignalIdentityKey();
+    // The Ed25519 seed alone can be missing (an install from before it was
+    // stored): only it is made — the X25519 key and the sessions stay.
+    if (_signal.signingKeySeed == null) {
+      _signal.generateSigningKeyIfMissing();
+      try {
+        await _identityManager.saveSigningSeed(_signal.signingKeySeed!, _signal.verifyKey!);
+      } catch (_) {
+        _signal.forgetUnstoredIdentity(); // read again by the next attempt
+        rethrow;
+      }
+    }
+    if (await _signal.bindIdentity(_signal.identityPublicKey!)) {
+      debugPrint('[SignalSessionManager] the stored state was of another identity — cleared');
+      _recipientDeviceIds.clear();
+    }
+    // B-2: install our binding (local only) so type-2 messages carry it
+    // even if the server cannot be reached.
+    try {
+      await refreshLocalIdentityBinding();
+    } catch (e) {
+      if (isDeviceFailure(e)) rethrow;
+      debugPrint('[SignalSessionManager] local binding not ready: ${errorLabel(e)}');
+    }
+  }
+
+  /// Returns whether the server answered; if not, the next connect checks again.
+  Future<bool> _checkServer() async {
+    final answered = await _checkCount();
+    // The identity is here and no prekey is: the database was lost, or this is
+    // a fresh install. What the server hands out opens nothing — replaced now.
+    if (!_signal.hasAnySignedPreKey) {
+      try {
+        await uploadPreKeys();
+      } catch (e) {
+        debugPrint('[SignalSessionManager] prekey upload failed (will retry): ${errorLabel(e)}');
+        return false;
+      }
+    }
+    // SPK self-heal (2026-08-05): after checkPreKeyCount, whose uploads may
+    // already have re-armed. A healthy account is a strict no-op here — no SPK
+    // rotation, so no regression of the "rotate every restart breaks in-flight
+    // X3DH" class.
+    await reconcileSignedPreKey();
+    // SC-38 §1.3-4: weekly signed prekey rotation + retirement.
+    try {
+      await rotateSignedPreKeyIfDue();
+    } catch (e) {
+      debugPrint('[SignalSessionManager] SPK rotation failed: ${errorLabel(e)}');
+    }
+    return answered;
+  }
+
+  OwnAddress? _ownAddress;
+
+  /// This account and device. Throws [SignalNotReady] before they exist.
+  Future<OwnAddress> ownAddress() async {
+    final known = _ownAddress;
+    if (known != null) return known;
+    final snowId = await _identityManager.getSnowChatId();
+    final deviceId = await _secureStorage.read('device_id');
+    if (snowId == null || deviceId == null) throw const SignalNotReady();
+    return _ownAddress = (snowId: snowId, deviceId: deviceId);
   }
 
   /// Get the local device ID (shared with AuthService).
@@ -412,8 +390,8 @@ class SignalSessionManager {
   ///                   oneTimePreKeys: [{ keyId, publicKey(b64) }] }
   ///
   /// Returns true when the keys reached the server, false when nothing was
-  /// sent because this device is not ready (no identity binding yet, or the
-  /// private keys could not be saved first — INV-2). Network failures throw.
+  /// sent because this device is not ready (no identity binding yet). Network
+  /// failures throw, and so does a store that could not be written (INV-2).
   /// Sign-up must not go on with false (QA-26): the account would have no
   /// keys; the other callers try again on the next connect.
   Future<bool> uploadPreKeys() async {
@@ -424,8 +402,15 @@ class SignalSessionManager {
       debugPrint('[SignalSessionManager] uploadPreKeys merged with in-flight upload');
       return inFlight;
     }
-    final future = _doUploadPreKeys();
-    _uploadPreKeysInFlight = future;
+    return _upload();
+  }
+
+  /// One upload at a time: two would make two signed prekeys and leave the
+  /// server advertising one of them by chance (INV-1).
+  Future<bool> _upload({bool oneTimePreKeys = true}) async {
+    final running = _uploadPreKeysInFlight;
+    if (running != null) return running;
+    final future = _uploadPreKeysInFlight = _doUploadPreKeys(oneTimePreKeys: oneTimePreKeys);
     try {
       return await future;
     } finally {
@@ -433,185 +418,101 @@ class SignalSessionManager {
     }
   }
 
-  Future<bool> _doUploadPreKeys() async {
-    final _sw = Stopwatch()..start();
-
-    // P1-4 (2026-04-18): defensively ensure the session store encryption key
-    // is set BEFORE any _saveSessionStore() call. Without this, a restore-flow
-    // path (onboarding `restoreIdentity` → background `_uploadPreKeysWithRetry`
-    // → `uploadPreKeys()`) reaches the `await _saveSessionStore()` line below
-    // before `initialize()` has run — and would persist PLAINTEXT session
-    // material to disk on first install (signal_protocol_service.dart L1081
-    // falls back to `writeAsString(jsonEncode(store))` when the key is null).
-    //
-    // Below we call `_setupStoreEncryptionKey()` first; if it still cannot
-    // derive a key (no identity private key in secure storage yet) we
-    // skip the save inside _saveSessionStore via the new
-    // `_signal.hasStoreEncryptionKey` precondition we add immediately
-    // before each save in this method.
-    if (!_signal.hasStoreEncryptionKey) {
-      await _setupStoreEncryptionKey();
-      debugPrint('[Perf]   _setupStoreEncryptionKey (ensure pre-save): '
-          '${_sw.elapsedMilliseconds}ms');
-      _sw.reset();
-    }
-
-    // Ensure Signal identity key + Ed25519 signing seed exist in both
-    // secure storage AND signal service. If ANY piece is missing, regenerate all.
-    final hasSignalKey = await _identityManager.hasSignalIdentity();
-    debugPrint('[Perf]   hasSignalIdentity (read): ${_sw.elapsedMilliseconds}ms');
-    _sw.reset();
-
-    if (!hasSignalKey) {
-      await _identityManager.generateSignalIdentityKey();
-      debugPrint('[Perf]   generateSignalIdentityKey (keygen + 5 writes): ${_sw.elapsedMilliseconds}ms');
-      _sw.reset();
-    } else if (!_signal.hasIdentityKey) {
-      await _restoreIdentityKeyToSignal();
-      if (!_signal.hasIdentityKey) {
-        await _identityManager.generateSignalIdentityKey();
-      }
-      debugPrint('[Perf]   restore/regenerate SignalIdentityKey: ${_sw.elapsedMilliseconds}ms');
-      _sw.reset();
-    }
-
-    // Ed25519 signing seed is required for signed prekey generation.
-    // If missing (e.g. upgraded from pre-Phase5 build), generate ONLY the
-    // signing seed — do NOT regenerate the X25519 identity key (which would
-    // invalidate existing sessions and server-stored keys).
-    if (_signal.signingKeySeed == null) {
-      debugPrint('[SignalSessionManager] Signing seed missing — generating Ed25519 only');
-      _signal.generateSigningKeyIfMissing();
-      // Persist the new signing seed to secure storage
-      if (_signal.signingKeySeed != null) {
-        await _identityManager.saveSigningSeed(
-          _signal.signingKeySeed!,
-          _signal.verifyKey!,
-        );
-      }
-      debugPrint('[Perf]   signingSeed gen + 2 writes: ${_sw.elapsedMilliseconds}ms');
-      _sw.reset();
-    }
-
-    final signedPreKeyId = await _nextSignedPreKeyId();
-    debugPrint('[Perf]   nextSignedPreKeyId (read): ${_sw.elapsedMilliseconds}ms');
-    _sw.reset();
-
-    final signedPreKey = await _signal.generateSignedPreKey(signedPreKeyId);
-    debugPrint('[Perf]   generateSignedPreKey: ${_sw.elapsedMilliseconds}ms');
-    _sw.reset();
-
-    final preKeyStartId = await _nextPreKeyId();
-    debugPrint('[Perf]   nextPreKeyId (read): ${_sw.elapsedMilliseconds}ms');
-    _sw.reset();
-
-    final oneTimePreKeys = await _signal.generateOneTimePreKeys(
-      preKeyStartId,
-      preKeyBatchSize,
-    );
-    debugPrint('[Perf]   generateOneTimePreKeys ($preKeyBatchSize x X25519): ${_sw.elapsedMilliseconds}ms');
-    _sw.reset();
-
-    // Persist the next IDs
-    await _secureStorage.write(
-      _nextSignedPreKeyIdKey,
-      (signedPreKeyId + 1).toString(),
-    );
-    await _secureStorage.write(
-      _nextPreKeyIdKey,
-      (preKeyStartId + preKeyBatchSize).toString(),
-    );
-    debugPrint('[Perf]   2 PreKey ID writes: ${_sw.elapsedMilliseconds}ms');
-    _sw.reset();
-
-    // Get the X25519 identity public key to include in upload
-    final identityPublicKey = await _identityManager.getSignalPublicKey();
-    debugPrint('[Perf]   getSignalPublicKey (read): ${_sw.elapsedMilliseconds}ms');
-    _sw.reset();
+  Future<bool> _doUploadPreKeys({bool oneTimePreKeys = true}) async {
+    await _signal.load();
+    await _ensureLocalIdentity();
 
     // B-2: the upload always carries the Signal Ed25519 key AND our binding
-    // over (deviceId, IK, Ed). Minted BEFORE persisting/advertising so a
-    // failure here aborts the upload instead of advertising unbound keys.
+    // over (deviceId, IK, Ed). Minted BEFORE any prekey is made, so a device
+    // that is not ready makes none.
     final binding = await refreshLocalIdentityBinding();
-    if (binding == null || identityPublicKey == null) {
-      debugPrint('[SignalSessionManager] _doUploadPreKeys: identity binding '
-          'unavailable (no deviceId / keys yet) — aborting upload');
+    if (binding == null) {
+      debugPrint('[SignalSessionManager] prekey upload: no identity binding '
+          'yet (no deviceId) — nothing sent');
       return false;
     }
 
-    // P1 ordering fix (2026-05-05): persist private keys to disk BEFORE the
-    // server POST.
-    //
-    // Original ordering (POST → save) had a process-kill window: server stores
-    // OPK public keys → process killed during the ~hundreds of ms before save
-    // → restart loads empty store → peers fetch the bundle and run X3DH 5-DH
-    // referencing OPK ids we no longer hold privately → silent 4-DH
-    // fallthrough on receive (now caught by signal_protocol_service P0
-    // fail-loud) → permanent decrypt failure for any session opened in that
-    // window. The previous "Phase 8.7 round 6" save-after-POST closed the
-    // process-killed-after-everything window but not this earlier one.
-    //
-    // New ordering (save → POST): a save failure aborts the upload (no
-    // server-side state created). A POST failure after a successful save
-    // leaves orphan private keys in the local store keyed by OPK ids the
-    // server never knew about — harmless: no peer can ever request them.
-    // Counter advance already happened above, so the next attempt uses fresh
-    // ids and the orphans age out of the map naturally on the next session
-    // store rewrite.
-    // Fresh-install fix (2026-08-05): _setupStoreEncryptionKey() ran at the top
-    // of this method BEFORE generateSignalIdentityKey() wrote the identity
-    // private key, so on a brand-new install the store key was never derived
-    // and this pre-upload save silently no-op'd — the SPK/OPK private keys were
-    // POSTed to the server but never written to disk (empty-local-SPK bug).
-    // Re-derive the key now that the identity key is guaranteed to exist.
-    if (!_signal.hasStoreEncryptionKey) {
-      await _setupStoreEncryptionKey();
+    // INV-2 (persist-before-advertise): the private keys are in the store when
+    // these return, or they throw. A signed prekey the server never took and
+    // a refused batch are sent again; a batch without an answer stays and a
+    // new one is made, as the server may be handing the old one out. The ids
+    // are taken before the keys are made, so no id names two keys.
+    var signedPreKey = _signal.signedPreKeyToSendAgain;
+    if (signedPreKey == null) {
+      final id = await _nextSignedPreKeyId();
+      await _secureStorage.write(_nextSignedPreKeyIdKey, (id + 1).toString());
+      signedPreKey = await _signal.generateSignedPreKey(id);
     }
-    // INV-2 (persist-before-advertise): fail closed if the private keys did not
-    // reach disk — do not advertise a signed prekey we cannot persist locally.
-    if (!await _saveSessionStore()) {
-      debugPrint('[SignalSessionManager] _doUploadPreKeys: session store not '
-          'persisted — aborting upload (will retry once identity is durable)');
-      return false;
+    OneTimePreKeyBatch? batch;
+    if (oneTimePreKeys) {
+      batch = _signal.oneTimePreKeysToSendAgain;
+      if (batch == null) {
+        final startId = await _nextPreKeyId();
+        await _secureStorage.write(_nextPreKeyIdKey, (startId + preKeyBatchSize).toString());
+        batch = await _signal.generateOneTimePreKeys(startId, preKeyBatchSize);
+      }
     }
-    debugPrint('[Perf]   _saveSessionStore (pre-upload persist): '
-        '${_sw.elapsedMilliseconds}ms');
-    _sw.reset();
+    if (_wiping) return false;
 
-    // Upload to server -- includes identityKey + Ed25519 verify key for server DB update
+    final signedPreKeyId = signedPreKey['keyId'] as int;
+    Future<void> answered(bool accepted) async {
+      try {
+        await _signal.preKeysAnswered(signedPreKeyId: signedPreKeyId, batch: batch?.id, accepted: accepted);
+      } catch (e) {
+        // Not recorded: they count as not answered and are sent again.
+        debugPrint('[SignalSessionManager] prekey answer not recorded: ${errorLabel(e)}');
+      }
+    }
+
     try {
       final response = await _apiClient.post<dynamic>(
         ApiEndpoints.preKeys,
         data: {
-          'identityKey': _encodeBytes(identityPublicKey),
+          'identityKey': _encodeBytes(binding.identityKey),
           'identityKeyEd25519': _encodeBytes(binding.ed25519),
           'identityBinding': binding.wire.toWireJson(),
           'registrationId': _signal.registrationId ?? 0,
           'signedPreKey': {
-            'keyId': signedPreKey['keyId'],
+            'keyId': signedPreKeyId,
             'publicKey': _encodeBytes(signedPreKey['publicKey'] as Uint8List),
             'signature': _encodeBytes(signedPreKey['signature'] as Uint8List),
           },
-          'oneTimePreKeys': oneTimePreKeys
-              .map((k) => {
-                    'keyId': k['keyId'],
-                    'publicKey': _encodeBytes(k['publicKey'] as Uint8List),
-                  })
-              .toList(),
+          'oneTimePreKeys': [
+            for (final k in batch?.keys ?? const <Map<String, dynamic>>[])
+              {'keyId': k['keyId'], 'publicKey': _encodeBytes(k['publicKey'] as Uint8List)},
+          ],
         },
       );
-      debugPrint('[Perf]   POST /keys/prekeys (network): ${_sw.elapsedMilliseconds}ms');
-      _sw.reset();
       _logBindingAcceptance(response.data);
-      await _signedPreKeyAccepted(signedPreKeyId);
-      debugPrint(
-          '[SignalSessionManager] Uploaded signed prekey #$signedPreKeyId + '
-          '$preKeyBatchSize one-time prekeys to server');
-      return true;
-    } catch (e) {
-      debugPrint('[SignalSessionManager] Failed to upload pre-keys: $e');
+    } on DioException catch (e) {
+      // 4xx: the server did not take them. Anything else says nothing.
+      final status = e.response?.statusCode ?? 0;
+      if (status >= 400 && status < 500 && status != 408) await answered(false);
+      debugPrint('[SignalSessionManager] prekey upload failed: ${errorLabel(e)}');
       rethrow;
     }
+    await answered(true);
+    debugPrint('[SignalSessionManager] uploaded a signed prekey and ${batch?.keys.length ?? 0} one-time prekeys');
+    return true;
+  }
+
+  /// A refill, a re-arm or an upload that only the server's word calls for:
+  /// once in ten minutes, so a server cannot have this device make keys on end —
+  /// in one minute when the last did not get through.
+  static const Duration _serverDrivenEvery = Duration(minutes: 10);
+  static const Duration _serverDrivenAgain = Duration(minutes: 1);
+  Duration _serverDrivenWait = _serverDrivenEvery;
+  final Stopwatch _sinceServerDriven = Stopwatch();
+
+  bool _takeServerDrivenUpload() {
+    if (_sinceServerDriven.isRunning && _sinceServerDriven.elapsed < _serverDrivenWait) {
+      debugPrint('[SignalSessionManager] prekeys were sent a short while ago — not again yet');
+      return false;
+    }
+    _sinceServerDriven
+      ..reset()
+      ..start();
+    return true;
   }
 
   /// Called when the server notifies us that pre-keys are running low.
@@ -619,14 +520,23 @@ class SignalSessionManager {
     debugPrint(
         '[SignalSessionManager] Pre-keys low: $remaining remaining, generating more');
     if (remaining < preKeyLowThreshold) {
-      await _uploadOneTimePreKeys();
+      await _refillPreKeys();
     }
+  }
+
+  Future<void> _refillPreKeys() async {
+    if (_uploadPreKeysInFlight == null && !_takeServerDrivenUpload()) return;
+    _serverDrivenWait = _serverDrivenAgain;
+    if (await uploadPreKeys()) _serverDrivenWait = _serverDrivenEvery;
   }
 
   /// Check remaining pre-key count on server and replenish if below threshold.
   /// Server endpoint: GET /api/v2/keys/prekey-count
   /// Server returns: { count: int }
-  Future<void> checkPreKeyCount() async {
+  Future<void> checkPreKeyCount() => _checkCount();
+
+  /// Returns whether the server answered.
+  Future<bool> _checkCount() async {
     // Race guard: if restoreIdentity or another caller is currently uploading
     // prekeys, the server's count is still stale (upload hasn't landed yet).
     // Skip this check entirely — the in-flight upload will satisfy both the
@@ -634,7 +544,7 @@ class SignalSessionManager {
     if (_uploadPreKeysInFlight != null) {
       debugPrint('[SignalSessionManager] checkPreKeyCount skipped — '
           'full upload already in-flight');
-      return;
+      return false;
     }
     try {
       final response = await _apiClient.get<Map<String, dynamic>>(
@@ -645,7 +555,8 @@ class SignalSessionManager {
       // H1: record the account-wide max binding epoch BEFORE any upload below
       // mints a binding, so a restore never signs below it.
       await _identityManager.recordAccountMaxBindingEpoch(
-          response.data?['accountMaxIdentityBindingEpoch']);
+          response.data?['accountMaxIdentityBindingEpoch'],
+          proof: response.data?['accountMaxIdentityBinding']);
       debugPrint(
           '[SignalSessionManager] Server has $remaining pre-keys remaining, '
           'hasEd25519=$hasEd25519');
@@ -664,7 +575,6 @@ class SignalSessionManager {
         if (await _secureStorage.read(_displacedArchiveDoneKey) == null) {
           final archived = await _signal.archiveAllSessions();
           _recipientDeviceIds.clear();
-          await _saveSessionStore();
           await _secureStorage.write(_displacedArchiveDoneKey, '1');
           debugPrint('[SignalSessionManager] new device row (no binding, no '
               'prekeys) — archived sessions with $archived peer devices');
@@ -673,24 +583,25 @@ class SignalSessionManager {
         await _secureStorage.delete(_displacedArchiveDoneKey);
       }
       // If a full upload is needed (missing Ed25519), do ONLY that — it
-      // already uploads 100 one-time prekeys, so _uploadOneTimePreKeys below
-      // would duplicate work.
+      // already uploads 100 one-time prekeys.
       if (!hasEd25519 && _signal.verifyKey != null) {
         debugPrint('[SignalSessionManager] Server missing Ed25519 key — triggering full upload');
-        await uploadPreKeys();
-        return;
+        await _refillPreKeys();
+        return true;
       }
       if (remaining < preKeyLowThreshold) {
         // The replenish body carries the binding — server state is now ours.
-        await _uploadOneTimePreKeys();
-        return;
+        await _refillPreKeys();
+        return true;
       }
       // B-2 server-side self-check (no local "uploaded" flag: a server-side
       // delete or DB restore must be detectable). Old servers omit the field.
       await selfCheckIdentityBinding(response.data);
+      return true;
     } catch (e) {
       // Non-fatal: we'll check again later
-      debugPrint('[SignalSessionManager] Could not check pre-key count: $e');
+      debugPrint('[SignalSessionManager] Could not check pre-key count: ${errorLabel(e)}');
+      return false;
     }
   }
 
@@ -758,7 +669,8 @@ class SignalSessionManager {
       if (countData == null) return;
       // H1: learn the account-wide max epoch before minting anything.
       await _identityManager.recordAccountMaxBindingEpoch(
-          countData['accountMaxIdentityBindingEpoch']);
+          countData['accountMaxIdentityBindingEpoch'],
+          proof: countData['accountMaxIdentityBinding']);
       if (countData['hasIdentityBinding'] is! bool) {
         return; // pre-B-2 server
       }
@@ -769,10 +681,19 @@ class SignalSessionManager {
               : null);
       var binding = await refreshLocalIdentityBinding();
       if (binding == null) return;
-      if (hasBinding && serverEpoch == binding.epoch) return;
-      if (hasBinding && serverEpoch != null && serverEpoch > binding.epoch) {
+      if (hasBinding && serverEpoch == binding.epoch) {
+        await _bindingAnswered(refused: false);
+        return;
+      }
+      if (await _bindingRefusedLately()) return;
+      final verified = await _identityManager.accountMaxBindingEpoch();
+      if (hasBinding &&
+          serverEpoch != null &&
+          serverEpoch > binding.epoch &&
+          (serverEpoch <= (verified ?? -1) || IdentityManager.plausibleEpoch(serverEpoch))) {
         // The server holds a newer epoch than our stored binding (e.g. our
-        // local copy was lost). Re-sign above it so the server accepts it.
+        // local copy was lost). Re-sign above it so the server accepts it. An
+        // epoch nobody could have signed is ignored (P-06).
         binding = await refreshLocalIdentityBinding(
             minEpochExclusive: serverEpoch);
         if (binding == null) return;
@@ -780,7 +701,13 @@ class SignalSessionManager {
       debugPrint('[SignalSessionManager] identity binding missing/stale on '
           'server — PUT /keys/identity-binding');
       var data = await _putIdentityBinding(binding);
-      if (_bindingRepairAttempted) return;
+      if (_bindingRepairAttempted) {
+        final refused = data is Map && data['bindingAccepted'] == false;
+        if (!refused || _resignReasons.contains(data['bindingRejectReason'])) {
+          await _bindingAnswered(refused: refused);
+        }
+        return;
+      }
 
       if (data is Map && data['bindingAccepted'] == false) {
         final reason = data['bindingRejectReason']?.toString() ?? '';
@@ -790,7 +717,10 @@ class SignalSessionManager {
               're-signing with a fresh epoch (once)');
           final fresh = await refreshLocalIdentityBinding(
               minEpochExclusive: binding.epoch);
-          if (fresh != null) await _putIdentityBinding(fresh);
+          if (fresh != null) {
+            final again = await _putIdentityBinding(fresh);
+            await _bindingAnswered(refused: again is Map && again['bindingAccepted'] == false);
+          }
           return;
         }
         if (_fullUploadReasons.contains(reason)) {
@@ -804,6 +734,7 @@ class SignalSessionManager {
             'not retryable from the client');
         return;
       }
+      await _bindingAnswered(refused: false);
 
       // Accepted (or old server without the flag): confirm the server now
       // reports a binding; if not, one full upload.
@@ -819,8 +750,30 @@ class SignalSessionManager {
       }
     } catch (e) {
       debugPrint('[SignalSessionManager] identity binding self-check failed '
-          '(non-fatal): ${e.runtimeType}');
+          '(non-fatal): ${errorLabel(e)}');
     }
+  }
+
+  /// The server refused this device's binding for its epoch although it was
+  /// signed anew: it names an epoch this account never signed (P-06). Tried
+  /// again once a day; the settings show it.
+  final ValueNotifier<bool> identityUpdateRefused = ValueNotifier(false);
+
+  Future<void> _bindingAnswered({required bool refused}) async {
+    identityUpdateRefused.value = refused;
+    if (refused) {
+      await _secureStorage.write(_bindingRefusedAtKey, '${DateTime.now().millisecondsSinceEpoch}');
+    } else if (await _secureStorage.read(_bindingRefusedAtKey) != null) {
+      await _secureStorage.delete(_bindingRefusedAtKey);
+    }
+  }
+
+  Future<bool> _bindingRefusedLately() async {
+    final at = int.tryParse(await _secureStorage.read(_bindingRefusedAtKey) ?? '');
+    if (at == null) return false;
+    identityUpdateRefused.value = true;
+    final age = DateTime.now().millisecondsSinceEpoch - at;
+    return age >= 0 && age < const Duration(days: 1).inMilliseconds;
   }
 
   /// PUT /keys/identity-binding for [binding]; returns the response body.
@@ -838,7 +791,8 @@ class SignalSessionManager {
     final data = resp.data;
     if (data is Map) {
       await _identityManager.recordAccountMaxBindingEpoch(
-          data['accountMaxIdentityBindingEpoch']);
+          data['accountMaxIdentityBindingEpoch'],
+          proof: data['accountMaxIdentityBinding']);
     }
     return data;
   }
@@ -895,7 +849,7 @@ class SignalSessionManager {
         if (!_signal.hasAnySignedPreKey) {
           debugPrint('[SignalSessionManager] reconcileSignedPreKey: local SPK '
               'store empty (old-server fallback) — re-arming');
-          await uploadPreKeys();
+          await _refillPreKeys();
         }
         return;
       }
@@ -929,10 +883,10 @@ class SignalSessionManager {
 
       debugPrint('[SignalSessionManager] reconcileSignedPreKey: local store '
           'lacks advertised SPK #$advertisedId public key — re-arming (self-heal)');
-      await uploadPreKeys();
+      await _refillPreKeys();
     } catch (e) {
       debugPrint('[SignalSessionManager] reconcileSignedPreKey failed '
-          '(non-fatal): $e');
+          '(non-fatal): ${errorLabel(e)}');
     }
   }
 
@@ -1044,15 +998,13 @@ class SignalSessionManager {
 
         _recipientDeviceIds[recipientSnowchatId] = deviceId;
 
-        final exists = await _signal.hasSession(recipientSnowchatId, deviceId);
-        if (!exists) {
-          await _establishSession(
-            recipientSnowchatId,
-            deviceId,
-            device,
-            accountPublicKey: selected.accountPublicKey,
-          );
-        }
+        // Does nothing when a session was made meanwhile.
+        await _establishSession(
+          recipientSnowchatId,
+          deviceId,
+          device,
+          accountPublicKey: selected.accountPublicKey,
+        );
         return; // Success — exit retry loop
       } on IdentityBindingInvalidException catch (e) {
         _identityRejections[recipientSnowchatId] =
@@ -1076,6 +1028,7 @@ class SignalSessionManager {
   /// Whether a failed bundle fetch ([e], attempt [attempt]) is tried again — a
   /// 404 of a peer that may still be uploading its keys — after its wait.
   Future<bool> _retryBundle(Object e, int attempt, String recipientSnowchatId) async {
+    if (isDeviceFailure(e)) return false;
     final is404 = e.toString().contains('404') ||
         e.toString().contains('DEVICE_NOT_FOUND') ||
         e.toString().contains('No devices');
@@ -1090,7 +1043,7 @@ class SignalSessionManager {
     }
     debugPrint(
         '[SignalSessionManager] Failed to ensure session with '
-        '${logRef(recipientSnowchatId)} after ${attempt + 1} attempts: $e');
+        '${logRef(recipientSnowchatId)} after ${attempt + 1} attempts: ${errorLabel(e)}');
     return false;
   }
 
@@ -1150,10 +1103,7 @@ class SignalSessionManager {
     await _throwIfIdentityBlocked(snowId);
     final admittedDevice = await _admitFromDirectory(snowId);
     final purged = await _signal.enforceBoundSessions(snowId);
-    if (purged > 0) {
-      _recipientDeviceIds.remove(snowId);
-      if (_initialized) await _saveSessionStore();
-    }
+    if (purged > 0) _recipientDeviceIds.remove(snowId);
     if (await _hasActiveSession(snowId)) return;
     // A session with the device the directory admitted is the one the
     // bundle path would pick (it prefers that device): no bundle is fetched.
@@ -1295,63 +1245,28 @@ class SignalSessionManager {
   /// prekey bundle and starts a new one. Archived sessions still open what
   /// was in flight.
   ///
-  /// The archive is never lost: the peer is first recorded in secure
-  /// storage, then archived and the store saved; the record goes only once
-  /// the store is on disk. Before [initialize] (the store not loaded yet)
-  /// only the record is made, and [initialize] applies it right after it
-  /// loads the store. Throws when the record cannot be made — the caller
-  /// then tries again (a member notice is handled again later).
+  /// In the store when this returns; before [initialize] too — the Signal
+  /// layer reads its state first. Throws the device failure when it is not:
+  /// the caller then tries again (a member notice is handled again later).
   Future<void> archivePeerSessions(String snowId) async {
     _recipientDeviceIds.remove(snowId);
-    await _changePending((pending) => pending..add(snowId));
-    if (!_initialized) return;
-    await _applyPendingArchives();
+    await _signal.archiveSessionsOf(snowId);
   }
 
-  /// Archive the sessions of every recorded peer and save the store; the
-  /// record is cleared once the store is on disk. A store that cannot be
-  /// saved (no encryption key yet) keeps the record for the next time.
-  Future<void> _applyPendingArchives() async {
-    final pending = await _readPending();
-    if (pending.isEmpty) return;
-    for (final peer in pending) {
-      _recipientDeviceIds.remove(peer);
-      await _signal.archiveSessionsOf(peer);
-    }
-    if (!_signal.hasStoreEncryptionKey || !await _saveSessionStore()) {
-      debugPrint('[SignalSessionManager] archived sessions not saved yet — '
-          'kept for the next save');
-      return;
-    }
-    await _changePending((current) => current..removeAll(pending));
-  }
-
-  Future<Set<String>> _readPending() async {
+  /// What a build up to 1031 recorded and never applied.
+  Future<void> _applyOldPendingArchives() async {
     final raw = await _secureStorage.read(_pendingArchivesKey);
-    if (raw == null || raw.isEmpty) return <String>{};
-    final decoded = jsonDecode(raw);
-    if (decoded is! List) return <String>{};
-    return {for (final v in decoded) if (v is String && v.isNotEmpty) v};
-  }
-
-  /// Change the recorded peers, one change at a time.
-  Future<void> _changePending(
-    Set<String> Function(Set<String> pending) change,
-  ) {
-    final next = _pendingLock.then((_) async {
-      final updated = change(await _readPending());
-      if (updated.isEmpty) {
-        await _secureStorage.delete(_pendingArchivesKey);
-      } else {
-        await _secureStorage.write(
-          _pendingArchivesKey,
-          jsonEncode(updated.toList()..sort()),
-        );
-      }
-    });
-    // A failed change does not block the next one.
-    _pendingLock = next.catchError((Object _) {});
-    return next;
+    if (raw == null) return;
+    Object? peers;
+    try {
+      peers = jsonDecode(raw);
+    } on FormatException {
+      // Nothing to apply.
+    }
+    for (final peer in (peers is List ? peers : const []).whereType<String>()) {
+      await archivePeerSessions(peer);
+    }
+    await _secureStorage.delete(_pendingArchivesKey);
   }
 
   /// Sends the sealed session_reset control to a peer after
@@ -1370,9 +1285,10 @@ class SignalSessionManager {
   /// Rate limited: same peer can only be reset once per 5 minutes to prevent
   /// rapid-fire reset loops (e.g. both peers resetting simultaneously).
   ///
-  /// Atomicity: archiveSession() completes and is persisted BEFORE
-  /// ensureSession() fetches the prekey bundle and runs X3DH. This guarantees
-  /// that even if ensureSession() fails, the old sessions are safely archived.
+  /// Atomicity: the archive is in the store BEFORE ensureSession() fetches the
+  /// prekey bundle and runs X3DH. Even if ensureSession() fails, the old
+  /// sessions are safely archived. A store that could not be written ends the
+  /// reset there (it throws), and no cooldown starts.
   ///
   /// Triggered after repeated `SignalProtocolException` decrypt failures
   /// indicate the local Double Ratchet state has diverged from the peer
@@ -1418,36 +1334,20 @@ class SignalSessionManager {
     // would only tear down state and then throw anyway).
     await _throwIfIdentityBlocked(snowId);
 
-    final deviceId = _recipientDeviceIds[snowId];
-    debugPrint('[SignalSessionManager] archiveAndResetSession START '
-        'snowId=${logRef(snowId)} cachedDeviceId=$deviceId');
-
-    // Step 1: Archive existing sessions (NOT delete).
-    // This MUST complete before ensureSession() to guarantee atomicity.
-    if (deviceId != null) {
-      try {
-        await _signal.archiveSession(snowId, deviceId);
-      } catch (e) {
-        debugPrint('[SignalSessionManager] archiveAndResetSession '
-            'archiveSession error (non-fatal): $e');
-      }
-    }
-    _recipientDeviceIds.remove(snowId);
-
-    // Step 2: Persist the archived state to disk immediately.
-    // If the app crashes after this point but before ensureSession(),
-    // the archived sessions survive and can still decrypt in-flight messages.
+    // Step 1: archive the sessions with every device of the peer (NOT delete)
+    // — in the store before anything is fetched.
+    debugPrint('[SignalSessionManager] archiveAndResetSession START ${logRef(snowId)}');
     try {
-      await _saveSessionStore();
-    } catch (e) {
-      debugPrint('[SignalSessionManager] archiveAndResetSession persist '
-          'error (non-fatal): $e');
+      await archivePeerSessions(snowId);
+    } catch (_) {
+      _lastResetTimestamps.remove(snowId);
+      rethrow;
     }
 
-    // Step 3: Establish a fresh session via X3DH prekey bundle fetch.
+    // Step 2: Establish a fresh session via X3DH prekey bundle fetch.
     await ensureSession(snowId);
 
-    // Step 4 (P1-A): Send session_reset notification to the peer.
+    // Step 3 (P1-A): Send session_reset notification to the peer.
     // This is a prekey message (type 2) which automatically establishes
     // the new session on the peer's side when they process it.
     // [notifyPeer]=false: the caller sends the first message of the new
@@ -1503,22 +1403,27 @@ class SignalSessionManager {
   /// ephemeral key) whose result the queue has not stored yet, or null.
   Uint8List? openedFor(Uint8List ekHash) => _signal.openedFor(ekHash);
 
-  /// The queue stored the result of [ekHash]'s envelope: drop its kept plaintext (saved with the next store write).
-  void forgetOpened(Uint8List ekHash) {
-    if (_signal.forgetOpened(ekHash)) _scheduleSaveSessionStore();
-  }
+  /// The queue stored the result of [ekHash]'s envelope: drop its kept plaintext.
+  void forgetOpened(Uint8List ekHash) => _signal.forgetOpened(ekHash);
+
+  /// The queue stored the placeholder of a first message this device refused:
+  /// later copies of it are dropped silently.
+  Future<void> refusalShown(RefusedFirstMessage refusal) => _signal.refusalShown(refusal);
 
   /// Sealed Sender v3 design §6.2 — whether a failure to open a sealed message from [snowId], whose certificate
   /// (and static layer) named [certifiedIdentityKey], may be attributed to that account: only when this device's
   /// record of it is bound and its identity key is [certifiedIdentityKey]. A bound record with another key (a
-  /// reinstall whose old envelope came late, or a server's own key) and no bound record at all are not attributed
-  /// — nothing in that account's name happens, no alarm is raised. No network: a lookup would tell the server
-  /// whether this device knows the account. Judged when the failure happens — a prekey message's admission has
-  /// bound the record by then.
+  /// reinstall whose old envelope came late, or a server's own key) is not attributed — nothing in that account's
+  /// name happens, no alarm is raised. Also when a prekey message of the account proved this key in this run, with a
+  /// binding newer than the record: a new identity — the first one, or that of a reinstall — is recorded only once its
+  /// first message opened (L-26). No network: a lookup would tell
+  /// the server whether this device knows the account.
   Future<bool> attributeFailure(String snowId, Uint8List certifiedIdentityKey) async {
     final record = await _identityStore.getFresh(snowId);
-    final ik = record?.identityKey;
-    return record != null && record.bound && ik != null && constantTimeEquals(ik, certifiedIdentityKey);
+    final bound = record != null && record.bound;
+    if (bound && constantTimeEquals(record.identityKey, certifiedIdentityKey)) return true;
+    final proved = _signal.provedEpoch(snowId, certifiedIdentityKey);
+    return proved != null && (!bound || proved > record.epoch!);
   }
 
   /// SC-43 §2.5: a decrypt from [snowId] failed. Only an account this user
@@ -1572,20 +1477,12 @@ class SignalSessionManager {
         plaintext: plaintext,
       );
 
-      // Persist per-peer ratchet state immediately (10-30ms, fast path).
-      // Whole-store snapshot is debounced — see `_scheduleSaveSessionStore`.
-      _scheduleSaveSessionStore();
-      await _sessionStore.saveSessionState(
-        recipientId: recipientId,
-        deviceId: deviceId,
-      );
-
       // 2026-05-04 — update the timestamp for the pre-warm decision.
       _lastEncryptTimestamps[recipientId] = DateTime.now();
 
       return result;
-    } on SignalProtocolException catch (e) {
-      debugPrint('[SignalSessionManager] Encrypt error: $e');
+    } catch (e) {
+      debugPrint('[SignalSessionManager] Encrypt error: ${errorLabel(e)}');
       rethrow;
     }
   }
@@ -1599,10 +1496,10 @@ class SignalSessionManager {
   /// B-2: the Signal layer verifies the sender's binding embedded in the
   /// PreKey message (offline) against the X3DH header IK, [envelopeDeviceId]
   /// (socket envelope `senderDeviceId` / sealed certificate deviceId) and the
-  /// epoch latch BEFORE deriving a session. Only binding-less senders unknown
-  /// to the store trigger the non-consuming identity-directory lookup (cached
-  /// per snowId). The sender's deviceId is cached only after the verified
-  /// decrypt succeeds.
+  /// epoch latch BEFORE deriving a session. The sender's deviceId is cached
+  /// only after the verified decrypt succeeds.
+  ///
+  /// The new state (and the kept plaintext) is in the store when this returns.
   ///
   /// A-14: [certifiedIdentityKey] is the identity key of the sealed sender
   /// certificate the ciphertext came in — only a session with that identity
@@ -1619,8 +1516,6 @@ class SignalSessionManager {
     _assertInitialized();
 
     try {
-      // [DIAG-VOIP-2026-04-19] decrypt step timing — separate cipher vs disk I/O. Remove after diagnosis.
-      final sw = Stopwatch()..start();
       final result = await _signal.decryptMessage(
         senderId: senderId,
         deviceId: deviceId,
@@ -1630,35 +1525,18 @@ class SignalSessionManager {
         envelopeDeviceId: envelopeDeviceId,
         keepOpenedAs: keepOpenedAs,
       );
-      final cipherMs = sw.elapsedMilliseconds;
-
       // Cache the deviceId used for this sender so future lookups are
       // consistent — only now that the message decrypted under a verified
       // identity (B-2: never from an unverified envelope).
       _recipientDeviceIds.putIfAbsent(senderId, () => deviceId);
-
-      // Persist per-peer ratchet state immediately (10-30ms).
-      // Whole-store snapshot is debounced (see `_scheduleSaveSessionStore`).
-      _scheduleSaveSessionStore();
-      await _sessionStore.saveSessionState(
-        recipientId: senderId,
-        deviceId: deviceId,
-      );
-      final saveStateMs = sw.elapsedMilliseconds - cipherMs;
-      debugPrint('[DIAG:SigDecrypt] cipher=${cipherMs}ms '
-          'saveState=${saveStateMs}ms total=${sw.elapsedMilliseconds}ms '
-          'ctextLen=${ciphertext.length}');
 
       return result;
     } on DuplicateMessageException {
       // A copy of a message already opened (Sealed Sender v3 §7.2) — the
       // caller decides; not an error.
       rethrow;
-    } on SignalProtocolException catch (e, st) {
-      debugPrint('[SignalSessionManager] Decrypt error: $e\n$st');
-      rethrow;
-    } catch (e, st) {
-      debugPrint('[SignalSessionManager] Decrypt unexpected error: $e\n$st');
+    } catch (e) {
+      debugPrint('[SignalSessionManager] Decrypt error: ${errorLabel(e)}');
       rethrow;
     }
   }
@@ -1667,15 +1545,13 @@ class SignalSessionManager {
   // Cleanup
   // ---------------------------------------------------------------------------
 
-  /// Wipe all E2EE session data: in-memory sessions, session store file, DB.
+  /// Wipe all E2EE session data, in memory and in the store.
   /// Call this on app reset or before fresh onboarding to prevent stale
   /// Double Ratchet state from surviving across server DB resets.
   Future<void> resetSessionData() async {
-    _signal.clearAllSessions();
+    _markNotReady();
     _recipientDeviceIds.clear();
-    await _deleteSessionStore();
-    await _sessionStore.deleteAll();
-    _initialized = false;
+    await _signal.clearAllSessions();
     debugPrint('[SignalSessionManager] All session data reset');
   }
 
@@ -1684,8 +1560,7 @@ class SignalSessionManager {
   /// That happens only after this device's row was removed (a login on
   /// another phone replaced it) and someone took the key the directory had
   /// shown. Make a new Signal identity: every session, prekey and binding of
-  /// the old one goes, in memory and on disk, and the store is sealed under
-  /// the new key. Nothing is sent here — the caller logs in again with the
+  /// the old one goes, in memory and on disk. Nothing is sent here — the caller logs in again with the
   /// new key, and the prekey check on the next connect uploads a signed
   /// prekey and one-time prekeys for it (the new device row has none).
   ///
@@ -1693,80 +1568,29 @@ class SignalSessionManager {
   /// had already moved away from, so peers start new sessions either way.
   /// Peers see a new identity key, as after any new device.
   Future<void> replaceSignalIdentity() async {
-    // No save of the old store may land after this point.
-    _saveStoreDebouncer?.cancel();
-    _saveStoreDebouncer = null;
-    _saveRetryTimer?.cancel();
-    _saveRetryTimer = null;
-    _saveRetryAttempt = 0;
     await resetSessionData();
     await _identityManager.deleteSignalIdentity();
-    await _identityManager.generateSignalIdentityKey();
-    await _setupStoreEncryptionKey();
-    await _sessionStore.initialize();
-    try {
-      await refreshLocalIdentityBinding();
-    } catch (e) {
-      // The login that follows signs the binding itself (_buildDeviceInfo).
-      debugPrint('[SignalSessionManager] binding for the new identity not '
-          'ready: ${e.runtimeType}');
-    }
-    // The new identity reaches disk before the login advertises it.
-    if (!await _saveSessionStore()) {
-      throw StateError('replaceSignalIdentity: the new session store was not saved');
-    }
-    _initialized = _signal.hasIdentityKey && _signal.signingKeySeed != null;
+    // Made, stored and bound to the store before the login advertises it.
+    await _start();
     debugPrint('[SignalSessionManager] Signal identity replaced');
   }
 
-  /// 2026-05-04 regression fix: per-peer local session wipe (no peer notification).
+  /// A 1:1 chat was deleted: end the sessions with the peer on this side (no
+  /// peer notification).
   ///
-  /// Called when a 1:1 chat room is deleted. If only the drift Conversations / Messages rows are
-  /// deleted and the ratchet state in the Signal SessionStore is left as is, then when messages are
-  /// exchanged with the same peer again, decrypt is tried with the stale ratchet → fails →
-  /// `archiveAndResetSession` (sends a session_reset notification to the peer) →
-  /// the peer resets too → both sides bootstrap X3DH at once → each creates a different session →
-  /// **infinite session_reset loop** (user report 2026-05-04 "after deleting a 1:1 chat,
-  /// group communication doesn't work when exchanging messages with the same peer").
+  /// 2026-05-04: with only the drift rows gone and the ratchet state left, the
+  /// next exchange with the peer tried the stale ratchet → failed → reset both
+  /// sides at once → each made another session → infinite session_reset loop.
+  /// Nothing is sent, so there is no race of two resets: the peer's next first
+  /// message, or ours, starts a new session.
   ///
-  /// How this differs from archiveAndResetSession:
-  ///   - This wipes only our own store — no notification to the peer. The peer's session stays
-  ///     as is (if the peer also deletes its own chat separately, both are clean).
-  ///   - When the peer sends its next message, the fresh prekey-message triggers an X3DH
-  ///     bootstrap → a fresh session is created on our side → convergence.
-  ///   - Avoids the risk of a simultaneous reset race on both sides (no notification sent).
-  Future<void> deleteSessionForPeer(String snowId) async {
-    if (!_initialized) {
-      // Init wasn't run — store doesn't have this peer's session anyway.
-      // Just remove the cached deviceId mapping (if any) and bail.
-      _recipientDeviceIds.remove(snowId);
-      return;
-    }
-    final deviceId = _recipientDeviceIds[snowId];
-    if (deviceId != null) {
-      try {
-        await _signal.deleteSession(snowId, deviceId);
-      } catch (e) {
-        debugPrint('[SessionMgr] deleteSessionForPeer delete error '
-            '(non-fatal): $e');
-      }
-    }
-    _recipientDeviceIds.remove(snowId);
-    // Persist immediately so a crash mid-flight doesn't restore the wiped
-    // session from disk.
-    try {
-      await _saveSessionStore();
-    } catch (e) {
-      debugPrint('[SessionMgr] deleteSessionForPeer persist error '
-          '(non-fatal): $e');
-    }
-    debugPrint('[SessionMgr] deleteSessionForPeer(${logRef(snowId)}) — local session '
-        'wiped (no peer notification)');
-  }
+  /// The sessions are archived, not deleted (P-03): what is on its way still
+  /// opens, and no recorded first message makes a session again.
+  Future<void> deleteSessionForPeer(String snowId) => archivePeerSessions(snowId);
 
   /// Account wipe, step 3 (design 2026-12-19-account-switch-isolation §4.4):
-  /// stop for good before the wipe deletes the identity. No session-store save
-  /// (pending debounce and retry timers cancelled), no prekey upload, and so
+  /// stop for good before the wipe deletes the identity. The Signal layer
+  /// refuses every later operation, no prekey upload, and so
   /// no new Signal identity — an upload that found the identity gone would
   /// make one and send it with the old account's session. An upload already
   /// running is waited for, at most [wait], so its writes land before the
@@ -1775,35 +1599,28 @@ class SignalSessionManager {
   Future<void> stopForAccountWipe({Duration wait = const Duration(seconds: 5)}) async {
     _wiping = true;
     _disposed = true;
-    _saveStoreDebouncer?.cancel();
-    _saveStoreDebouncer = null;
-    _saveRetryTimer?.cancel();
-    _saveRetryTimer = null;
+    _markNotReady();
+    _retryTimer?.cancel();
+    _retryTimer = null;
     final inFlight = _uploadPreKeysInFlight;
     if (inFlight != null) {
       try {
         await inFlight.timeout(wait);
       } catch (e) {
-        debugPrint('[SignalSessionManager] upload at wipe ended (${e.runtimeType})');
+        debugPrint('[SignalSessionManager] upload at wipe ended (${errorLabel(e)})');
       }
     }
+    await _signal.close();
   }
 
   /// Whether [stopForAccountWipe] ran (tests).
   @visibleForTesting
   bool get stoppedForAccountWipe => _wiping;
 
-  /// Persist current session state and release resources.
   Future<void> dispose() async {
-    if (_initialized) {
-      // Cancel any pending debounced save then force-flush — guarantees the
-      // latest in-memory store snapshot reaches disk before shutdown.
-      await _flushSaveSessionStore();
-      await _saveSessionStore();
-    }
     _disposed = true;
-    _saveRetryTimer?.cancel();
-    _saveRetryTimer = null;
+    _retryTimer?.cancel();
+    _retryTimer = null;
   }
 
   // ---------------------------------------------------------------------------
@@ -1840,171 +1657,7 @@ class SignalSessionManager {
   }
 
   void _assertInitialized() {
-    if (!_initialized) {
-      throw StateError(
-          'SignalSessionManager not initialized. Call initialize() first.');
-    }
-  }
-
-  Future<String> _sessionStorePath() async {
-    final override = _storePathOverride;
-    if (override != null) return override();
-    final dir = await getApplicationDocumentsDirectory();
-    return '${dir.path}/signal_session_store.bin';
-  }
-
-  /// Derive a 32-byte encryption key for the session store file from the
-  /// identity private key in secure storage. This ensures the store is
-  /// encrypted at rest without needing a separate passphrase. The store is
-  /// only ever read under this key (SC-23 — there is no plaintext path).
-  Future<void> _setupStoreEncryptionKey() async {
-    final privateKey = await _identityManager.getSignalPrivateKey();
-    if (privateKey != null) {
-      final storeKey = hkdfDerive(
-        ikm: privateKey,
-        salt: Uint8List.fromList(utf8.encode('SnowChat_StoreKey')),
-        info: Uint8List.fromList(utf8.encode('session_store_encryption')),
-        length: 32,
-      );
-      _signal.setStoreEncryptionKey(storeKey);
-    }
-  }
-
-  /// Persist the session store. Returns `true` iff bytes actually reached disk
-  /// (see SignalProtocolService.saveSessionStore) so persist-before-advertise
-  /// callers can fail closed (INV-2).
-  Future<bool> _saveSessionStore() async {
-    if (_wiping) return false; // never re-create the file the wipe deletes
-    final path = await _sessionStorePath();
-    final written = await _signal.saveSessionStore(path);
-    if (written) {
-      _saveRetryTimer?.cancel();
-      _saveRetryTimer = null;
-      _saveRetryAttempt = 0;
-    } else if (_signal.hasStoreEncryptionKey) {
-      _scheduleSaveRetry(); // R-06: the file is older than memory — write again
-    }
-    return written;
-  }
-
-  Future<void> _deleteSessionStore() async {
-    try {
-      final path = await _sessionStorePath();
-      final file = File(path);
-      if (await file.exists()) {
-        await file.delete();
-        debugPrint('[SignalSessionManager] Session store file deleted');
-      }
-    } catch (e) {
-      debugPrint('[SignalSessionManager] Failed to delete session store: $e');
-    }
-  }
-
-  /// Upload only one-time pre-keys (used for replenishment).
-  ///
-  /// Guarded + persisted (2026-08-05 SPK self-heal design):
-  ///  - Shares the [_uploadPreKeysInFlight] mutex with [uploadPreKeys] so a full
-  ///    upload and a replenish can never race to generate two different signed
-  ///    prekeys under different ids and leave the server advertising one the
-  ///    client did not persist (INV-1).
-  ///  - Persists the new SPK/OPK private keys to disk BEFORE advertising them to
-  ///    the server (INV-2). This closes the live gap that caused the empty
-  ///    local-SPK / "Signed prekey not found" receive-first failure: this path
-  ///    (reached on every low-OPK replenish) previously POSTed a fresh signed
-  ///    prekey with no _saveSessionStore() at all.
-  Future<void> _uploadOneTimePreKeys() async {
-    if (_wiping) return;
-    final inFlight = _uploadPreKeysInFlight;
-    if (inFlight != null) {
-      debugPrint('[SignalSessionManager] _uploadOneTimePreKeys merged with '
-          'in-flight upload');
-      await inFlight;
-      return;
-    }
-    final future = _doUploadOneTimePreKeys().then((_) => true);
-    _uploadPreKeysInFlight = future;
-    try {
-      await future;
-    } finally {
-      _uploadPreKeysInFlight = null;
-    }
-  }
-
-  Future<void> _doUploadOneTimePreKeys() async {
-    final startId = await _nextPreKeyId();
-    final preKeys = await _signal.generateOneTimePreKeys(
-      startId,
-      preKeyBatchSize,
-    );
-
-    await _secureStorage.write(
-      _nextPreKeyIdKey,
-      (startId + preKeyBatchSize).toString(),
-    );
-
-    // Re-upload with a fresh signed prekey as well (server requires it)
-    final signedPreKeyId = await _nextSignedPreKeyId();
-    final signedPreKey = await _signal.generateSignedPreKey(signedPreKeyId);
-
-    await _secureStorage.write(
-      _nextSignedPreKeyIdKey,
-      (signedPreKeyId + 1).toString(),
-    );
-
-    // Always include identityKey + registrationId to keep server in sync
-    final identityPublicKey = await _identityManager.getSignalPublicKey();
-
-    // B-2: Body B also carries the Ed25519 key + binding. Previously it
-    // omitted Ed, which the server's "IK/Ed changed without a valid binding"
-    // invalidation would now misread as a key change.
-    final binding = await refreshLocalIdentityBinding();
-    if (binding == null || identityPublicKey == null) {
-      debugPrint('[SignalSessionManager] _uploadOneTimePreKeys: identity '
-          'binding unavailable — aborting replenish');
-      return;
-    }
-
-    // INV-2 (persist-before-advertise): the SPK/OPK private keys just generated
-    // live only in memory + the session store. Persist them to disk BEFORE the
-    // POST. If the save did not reach disk, ABORT the upload — advertising a
-    // signed prekey whose private key was never persisted is precisely the
-    // empty-local-SPK bug this fix exists to prevent.
-    if (!await _saveSessionStore()) {
-      debugPrint('[SignalSessionManager] _uploadOneTimePreKeys: session store '
-          'not persisted (no encryption key?) — aborting upload to avoid '
-          'advertising an unpersisted signed prekey');
-      return;
-    }
-
-    try {
-      final response = await _apiClient.post<dynamic>(
-        ApiEndpoints.preKeys,
-        data: {
-          'identityKey': _encodeBytes(identityPublicKey),
-          'identityKeyEd25519': _encodeBytes(binding.ed25519),
-          'identityBinding': binding.wire.toWireJson(),
-          'registrationId': _signal.registrationId ?? 0,
-          'signedPreKey': {
-            'keyId': signedPreKey['keyId'],
-            'publicKey': _encodeBytes(signedPreKey['publicKey'] as Uint8List),
-            'signature': _encodeBytes(signedPreKey['signature'] as Uint8List),
-          },
-          'oneTimePreKeys': preKeys
-              .map((k) => {
-                    'keyId': k['keyId'],
-                    'publicKey': _encodeBytes(k['publicKey'] as Uint8List),
-                  })
-              .toList(),
-        },
-      );
-      debugPrint(
-          '[SignalSessionManager] Replenished ${preKeys.length} one-time prekeys');
-      _logBindingAcceptance(response.data);
-      await _signedPreKeyAccepted(signedPreKeyId);
-    } catch (e) {
-      debugPrint('[SignalSessionManager] Failed to replenish prekeys: $e');
-      rethrow;
-    }
+    if (!_initialized) throw const SignalNotReady();
   }
 
   /// Establish a session with a specific device using fetched pre-key bundle data.
@@ -2016,7 +1669,12 @@ class SignalSessionManager {
   }) async {
     try {
       // Decode base64-encoded keys from server response
-      final bundle = _decodePreKeyBundle(deviceBundle);
+      final Map<String, dynamic> bundle;
+      try {
+        bundle = _decodePreKeyBundle(deviceBundle);
+      } catch (_) {
+        throw const SignalProtocolException('Prekey bundle refused: it does not decode', code: badPreKeyBundleCode);
+      }
       // B-2: user-level account key travels with the selected device bundle
       // so createSession can verify the device's binding.
       if (accountPublicKey != null) {
@@ -2035,13 +1693,7 @@ class SignalSessionManager {
         recipientId: recipientId,
         deviceId: deviceId,
         preKeyBundle: bundle,
-      );
-
-      // Persist session to local store
-      await _saveSessionStore();
-      await _sessionStore.saveSessionState(
-        recipientId: recipientId,
-        deviceId: deviceId,
+        unlessActive: true,
       );
 
       debugPrint(
@@ -2049,70 +1701,24 @@ class SignalSessionManager {
     } catch (e) {
       debugPrint(
           '[SignalSessionManager] Failed to establish session with '
-          '${logRef(recipientId)}:$deviceId: $e');
+          '${logRef(recipientId)}:$deviceId: ${errorLabel(e)}');
       rethrow;
-    }
-  }
-
-  /// SC-38 §1.3-4: the server accepted signed prekey [keyId] — the earlier ones
-  /// are superseded now, and any superseded more than 30 days ago lose their
-  /// private keys (the store is saved either way: the times are in it).
-  Future<void> _signedPreKeyAccepted(int keyId) async {
-    final now = DateTime.now();
-    _signal.markSignedPreKeyAccepted(keyId, now);
-    final retired = _signal.retireSignedPreKeys(now);
-    await _saveSessionStore();
-    if (retired > 0) {
-      debugPrint('[SignalSessionManager] retired $retired superseded signed prekey(s)');
     }
   }
 
   /// SC-38 §1.3-4: upload a new signed prekey on its own (empty one-time prekey
   /// list — POST /keys/prekeys takes that) when none was accepted for
   /// [signedPreKeyRotation]; retire superseded keys past their 30 days either
-  /// way. Shares the upload mutex with the other prekey uploads.
+  /// way.
   Future<void> rotateSignedPreKeyIfDue() async {
     if (_wiping || _uploadPreKeysInFlight != null) return;
-    final retired = _signal.retireSignedPreKeys(DateTime.now());
-    if (retired > 0) await _saveSessionStore();
+    await _signal.retireSignedPreKeys();
+    if (_uploadPreKeysInFlight != null) return; // started meanwhile: it brings a signed prekey if one is due
     final last = _signal.lastSignedPreKeyAcceptedAt;
     if (last != null && DateTime.now().difference(last) < signedPreKeyRotation) return;
-    final future = _doRotateSignedPreKey().then((_) => true);
-    _uploadPreKeysInFlight = future;
-    try {
-      await future;
-    } finally {
-      _uploadPreKeysInFlight = null;
-    }
-  }
-
-  Future<void> _doRotateSignedPreKey() async {
-    final identityPublicKey = await _identityManager.getSignalPublicKey();
-    final binding = await refreshLocalIdentityBinding();
-    if (binding == null || identityPublicKey == null) return;
-    final signedPreKeyId = await _nextSignedPreKeyId();
-    final signedPreKey = await _signal.generateSignedPreKey(signedPreKeyId);
-    await _secureStorage.write(_nextSignedPreKeyIdKey, (signedPreKeyId + 1).toString());
-    // INV-2 (persist-before-advertise).
-    if (!await _saveSessionStore()) return;
-    final response = await _apiClient.post<dynamic>(
-      ApiEndpoints.preKeys,
-      data: {
-        'identityKey': _encodeBytes(identityPublicKey),
-        'identityKeyEd25519': _encodeBytes(binding.ed25519),
-        'identityBinding': binding.wire.toWireJson(),
-        'registrationId': _signal.registrationId ?? 0,
-        'signedPreKey': {
-          'keyId': signedPreKey['keyId'],
-          'publicKey': _encodeBytes(signedPreKey['publicKey'] as Uint8List),
-          'signature': _encodeBytes(signedPreKey['signature'] as Uint8List),
-        },
-        'oneTimePreKeys': const <Map<String, dynamic>>[],
-      },
-    );
-    _logBindingAcceptance(response.data);
-    await _signedPreKeyAccepted(signedPreKeyId);
-    debugPrint('[SignalSessionManager] rotated signed prekey #$signedPreKeyId');
+    // Never accepted: the first upload is still to be done, one-time prekeys
+    // with it.
+    await _upload(oneTimePreKeys: last == null);
   }
 
   Future<int> _nextPreKeyId() async {
@@ -2178,7 +1784,7 @@ class SignalSessionManager {
   /// { snowchatId }` →
   /// `{accountPublicKey(hex), devices:[{deviceId, identityKey(b64),
   /// identityKeyEd25519(b64), identityBinding|null}]}`. Does NOT pop a
-  /// one-time prekey and is not cached here (see decrypt's TTL cache).
+  /// one-time prekey and is not cached here.
   Future<RemoteIdentityDirectory> fetchIdentityDirectory(String snowId) async {
     final response = await _apiClient.post<Map<String, dynamic>>(
       ApiEndpoints.identityFetch,

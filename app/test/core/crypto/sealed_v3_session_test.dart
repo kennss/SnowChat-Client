@@ -8,7 +8,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-12-09
-/// @lastUpdated 2026-12-10 (the opened journal; skipped keys pushed out by the limit — design §15.3, §15.4).
+/// @lastUpdated 2026-12-22 (the state is in a store; a dropped key says so). Earlier 2026-12-10 (the opened journal; skipped keys pushed out by the limit — design §15.3, §15.4).
 ///              Earlier 2026-12-09
 ///
 /// @functions
@@ -16,12 +16,11 @@
 library;
 
 import 'dart:convert';
-import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:snowchat/core/crypto/double_ratchet.dart' show DuplicateMessageException;
-import 'package:snowchat/core/crypto/signal_protocol_service.dart';
+import 'package:snowchat/core/crypto/double_ratchet.dart' show DuplicateMessageException, MessageKeyEvictedException;
+import 'package:snowchat/core/time/trusted_time.dart';
 
 import 'identity_test_support.dart';
 
@@ -160,18 +159,11 @@ void main() {
 
     test('it is saved with the ratchet state: after a restart a copy still finds it', () async {
       await handshake();
-      final storeKey = Uint8List.fromList(List.filled(32, 7));
-      bob.signal.setStoreEncryptionKey(storeKey);
-      final dir = Directory.systemTemp.createTempSync('opened_journal');
-      addTearDown(() => dir.deleteSync(recursive: true));
-      final path = '${dir.path}/store.bin';
       final key = Uint8List.fromList(List.filled(32, 0x43));
       final m = await send(alice, bob, 'survives');
       await openKept(bob, alice, m, key);
-      expect(await bob.signal.saveSessionStore(path), isTrue);
 
-      final restarted = SignalProtocolService(identityStore: bob.store)..setStoreEncryptionKey(storeKey);
-      await restarted.loadSessionStore(path);
+      final restarted = await bob.restarted();
       await expectLater(
         restarted.decryptMessage(
           senderId: alice.snowId,
@@ -189,11 +181,12 @@ void main() {
     test('entries expire with the consumed records (16 days)', () async {
       await handshake();
       var now = DateTime.utc(2026, 12, 10);
-      SignalProtocolService.clock = () => now;
-      addTearDown(() => SignalProtocolService.clock = DateTime.now);
+      setTestTime(now);
+      addTearDown(TrustedTime.reset);
       final key = Uint8List.fromList(List.filled(32, 0x44));
       await openKept(bob, alice, await send(alice, bob, 'ages'), key);
       now = now.add(const Duration(days: 16));
+      setTestTime(now);
       expect(bob.signal.openedFor(key), isNull);
     });
   });
@@ -215,7 +208,7 @@ void main() {
       // 399 + 199 skipped keys > 500: the oldest of the first chain were pushed out.
       await expectLater(
         open(bob, alice, early.first),
-        throwsA(isNot(isA<DuplicateMessageException>())),
+        throwsA(isA<MessageKeyEvictedException>()),
       );
       // A skipped key still held opens; then it is a copy.
       expect(await open(bob, alice, early[300]), 'a300');

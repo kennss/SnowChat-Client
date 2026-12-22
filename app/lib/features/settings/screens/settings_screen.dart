@@ -3,7 +3,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-03-29
-/// @lastUpdated 2026-12-20 (Reset App and Delete Account run the account wipe on the root ProviderContainer, taken
+/// @lastUpdated 2026-12-22 (Security: a line while the server refuses this device's identity binding (design 2026-12-22-audit-fixes-design §5.1)). Earlier 2026-12-20 (Reset App and Delete Account run the account wipe on the root ProviderContainer, taken
 ///              while this screen is mounted — the wipe's error screen disposes the screen, and its Try again must
 ///              still work; account-switch isolation code review F1). Earlier 2026-12-19 (Notifications, Android: the D-11 line "Calls can't appear on screen while notifications are
 ///              off." while the app's notifications or its incoming call channel are off — CallsHiddenNotice, design
@@ -245,6 +245,24 @@ class SettingsScreen extends ConsumerWidget {
 
           // Security
           _buildSectionHeader('Security'),
+          // P-06: said only while the server keeps refusing this device's
+          // identity binding; tried again once a day.
+          ValueListenableBuilder<bool>(
+            valueListenable: ref.watch(signalSessionManagerProvider).identityUpdateRefused,
+            builder: (_, refused, _) => refused
+                ? const ListTile(
+                    leading: Icon(Icons.gpp_maybe_rounded, color: SnowColors.error),
+                    title: Text(
+                      'Could not update your identity on the server',
+                      style: TextStyle(color: SnowColors.textPrimary),
+                    ),
+                    subtitle: Text(
+                      'New contacts may not be able to reach you. SnowChat tries again every day.',
+                      style: TextStyle(color: SnowColors.textSecondary),
+                    ),
+                  )
+                : const SizedBox.shrink(),
+          ),
           _buildNavTile(
             icon: Icons.password_rounded,
             title: 'Change Passcode',

@@ -20,7 +20,9 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-11-10
-/// @lastUpdated 2026-11-21 (AdmittedIdentity is always a bound identity: {identityKey, ed25519}; promotionNotice → keyChangeNotice: only a bound → bound change gives a notice (no record carries unproven keys any more, so the legacy → bound promotion rules and interceptionSuspected are gone); admitBound reads the record without the legacy device hint). Earlier 2026-11-20 (admitUnbound → refuseUnbound(): an unbound peer is always refused — downgrade when latched, else bindingRequired; AppConfig.allowUnboundIdentity, the allowUnbound field and its test override are gone, and with them the legacy TOFU admission body). Earlier 2026-11-11 (admitUnbound refuses every unbound peer with bindingRequired unless AppConfig.allowUnboundIdentity — mandatory bindings for beta / self-hosted). Earlier 2026-11-10 (review fixes: M1 promotion compares only the IK against migrated Eds and treats a different legacy deviceId as reinstall evidence; M2 the blocked notice fires only on the transition; M4 admitDirectory() admits a device from the non-consuming directory BEFORE any one-time prekey is consumed)
+/// @lastUpdated 2026-12-22 (admitBound: one section of the identity store; the floor is the higher of latch and record;
+///              record → digest → latch; the digest keeps the keys of the latched epoch after the record is gone;
+///              commit: false only checks — P-07, L-02, L-23, L-26). Earlier 2026-11-21 (AdmittedIdentity is always a bound identity: {identityKey, ed25519}; promotionNotice → keyChangeNotice: only a bound → bound change gives a notice (no record carries unproven keys any more, so the legacy → bound promotion rules and interceptionSuspected are gone); admitBound reads the record without the legacy device hint). Earlier 2026-11-20 (admitUnbound → refuseUnbound(): an unbound peer is always refused — downgrade when latched, else bindingRequired; AppConfig.allowUnboundIdentity, the allowUnbound field and its test override are gone, and with them the legacy TOFU admission body). Earlier 2026-11-11 (admitUnbound refuses every unbound peer with bindingRequired unless AppConfig.allowUnboundIdentity — mandatory bindings for beta / self-hosted). Earlier 2026-11-10 (review fixes: M1 promotion compares only the IK against migrated Eds and treats a different legacy deviceId as reinstall evidence; M2 the blocked notice fires only on the transition; M4 admitDirectory() admits a device from the non-consuming directory BEFORE any one-time prekey is consumed)
 ///
 /// @functions
 ///  - AdmittedIdentity: result of a successful admission
@@ -34,6 +36,7 @@
 library;
 
 import 'dart:typed_data';
+
 
 import 'identity_binding.dart';
 import 'identity_binding_exception.dart';
@@ -191,6 +194,7 @@ class IdentityAdmission {
 
   /// Verify and record a bound identity. Throws
   /// [IdentityBindingInvalidException] on any failure (event emitted).
+  /// [commit]: false checks only — a first message records its sender once it opened (L-26).
   Future<AdmittedIdentity> admitBound({
     required String snowId,
     required String deviceId,
@@ -199,6 +203,7 @@ class IdentityAdmission {
     required Uint8List accountPublicKey,
     required int epoch,
     required Uint8List signature,
+    bool commit = true,
   }) async {
     final ok = IdentityBindingV1.verify(
       snowId: snowId,
@@ -211,69 +216,77 @@ class IdentityAdmission {
     );
     if (!ok) throw reject(snowId, IdentityBindingFailure.signatureInvalid);
 
-    // Fresh reads: admission decisions must not act on a record / latch that
-    // another isolate (VoIP background) has since changed.
-    final existing = await store.getFresh(snowId);
-    final latch = await store.latchedEpoch(snowId, fresh: true);
+    return store.section(snowId, (s) async {
+      // Fresh reads: admission decisions must not act on a record / latch that
+      // another isolate (VoIP background) has since changed.
+      final existing = await s.record();
+      final latch = await s.latch();
 
-    if (existing?.accountPublicKey != null &&
-        !constantTimeEquals(existing!.accountPublicKey, accountPublicKey)) {
-      throw reject(snowId, IdentityBindingFailure.accountKeyMismatch);
-    }
-
-    final sameKeysAsBound = existing != null &&
-        existing.bound &&
-        existing.deviceId == deviceId &&
-        constantTimeEquals(existing.identityKey, identityKey) &&
-        constantTimeEquals(existing.ed25519, ed25519);
-
-    // Exactly the keys we already trust (an older or equal epoch for the same
-    // device/IK/Ed — e.g. a persistent PreKey message minted before a re-sign):
-    // nothing can be replayed, accept without touching the store.
-    if (sameKeysAsBound && (existing.epoch ?? -1) >= epoch) {
-      return AdmittedIdentity(identityKey: identityKey, ed25519: ed25519);
-    }
-
-    if (latch != null) {
-      if (epoch < latch) {
-        // An older binding for DIFFERENT keys: replay of a superseded identity.
-        throw reject(snowId, IdentityBindingFailure.epochRegression);
+      if (existing?.accountPublicKey != null &&
+          !constantTimeEquals(existing!.accountPublicKey, accountPublicKey)) {
+        throw reject(snowId, IdentityBindingFailure.accountKeyMismatch);
       }
-      if (epoch == latch && existing != null && existing.bound &&
-          !sameKeysAsBound) {
-        // Same epoch can only legitimately re-appear for the exact same keys.
-        throw reject(snowId, IdentityBindingFailure.epochRegression);
-      }
-    }
 
-    // A bound peer's key change (same account — checked above).
-    if (existing != null &&
-        keyChangeNotice(
-          existing: existing,
-          deviceId: deviceId,
-          identityKey: identityKey,
-          ed25519: ed25519,
-        )) {
-      store.emit(IdentityStoreEvent(
-        kind: IdentityEventKind.deviceKeysChanged,
-        peerSnowchatId: snowId,
+      final admitted = AdmittedIdentity(identityKey: identityKey, ed25519: ed25519);
+      final known = existing != null && existing.bound ? existing.epoch! : null;
+      final sameKeysAsBound = known != null &&
+          existing!.deviceId == deviceId &&
+          constantTimeEquals(existing.identityKey, identityKey) &&
+          constantTimeEquals(existing.ed25519, ed25519);
+
+      // Exactly the keys we already trust (an older or equal epoch for the same
+      // device/IK/Ed — e.g. a persistent PreKey message minted before a re-sign):
+      // nothing can be replayed. A latch left behind by a write that failed is
+      // raised now (L-02).
+      if (sameKeysAsBound && known >= epoch) {
+        if (commit) await s.settle(existing);
+        return admitted;
+      }
+
+      final floor = latch == null ? known : (known == null || latch >= known ? latch : known);
+      final digest = IdentitySection.digestOf(deviceId, identityKey, ed25519);
+      if (floor != null) {
+        if (epoch < floor) {
+          // An older binding for DIFFERENT keys: replay of a superseded identity.
+          throw reject(snowId, IdentityBindingFailure.epochRegression);
+        }
+        if (epoch == floor && !sameKeysAsBound) {
+          // Same epoch can only legitimately re-appear for the exact same keys — also when the record is gone
+          // (chat deleted) and only the digest of its keys is left (L-23).
+          final keys = await s.keysAt(epoch);
+          if (known != null || (keys != null && keys != digest)) {
+            throw reject(snowId, IdentityBindingFailure.epochRegression);
+          }
+        }
+      }
+      if (!commit) return admitted;
+
+      // Record, digest, latch: a write that fails in between leaves the peer's
+      // real new identity acceptable (P-07).
+      await s.put(VerifiedIdentityRecord(
+        snowId: snowId,
+        accountPublicKey: accountPublicKey,
+        deviceId: deviceId,
+        epoch: epoch,
+        identityKey: identityKey,
+        ed25519: ed25519,
+        bindingSignature: signature,
+        bound: true,
+        updatedAt: DateTime.now().millisecondsSinceEpoch,
       ));
-    }
+      await s.writeKeysAt(epoch, digest);
+      await s.raiseLatch(epoch);
 
-    await store.put(VerifiedIdentityRecord(
-      snowId: snowId,
-      accountPublicKey: accountPublicKey,
-      deviceId: deviceId,
-      epoch: epoch,
-      identityKey: identityKey,
-      ed25519: ed25519,
-      bindingSignature: signature,
-      bound: true,
-      updatedAt: DateTime.now().millisecondsSinceEpoch,
-    ));
-    await store.raiseLatch(snowId, epoch);
-
-    return AdmittedIdentity(identityKey: identityKey, ed25519: ed25519);
+      // A bound peer's key change (same account — checked above).
+      if (existing != null &&
+          keyChangeNotice(existing: existing, deviceId: deviceId, identityKey: identityKey, ed25519: ed25519)) {
+        store.emit(IdentityStoreEvent(
+          kind: IdentityEventKind.deviceKeysChanged,
+          peerSnowchatId: snowId,
+        ));
+      }
+      return admitted;
+    });
   }
 
   /// Whether moving from [existing] to the bound (deviceId, IK, Ed) is a

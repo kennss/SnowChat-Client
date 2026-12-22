@@ -3,7 +3,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-03-29
-/// @lastUpdated 2026-12-06 (SC-58: typing_stop is sent only after this burst's typing_start went out — with the
+/// @lastUpdated 2026-12-22 (kept files get a name made on this device). Earlier 2026-12-06 (SC-58: typing_stop is sent only after this burst's typing_start went out — with the
 ///              switch off nothing is sent, the stop included; a start whose switch read resolves after the stop is dropped).
 ///              Earlier 2026-12-01 (comments translated to English; SC-39 §2.1: sendMessage takes the link preview the composer had ready — never waited
 ///              for — and hands it to the 1:1 outbox or the group send, which leave it out when it does not fit).
@@ -62,7 +62,6 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:path_provider/path_provider.dart';
-import 'package:uuid/uuid.dart';
 import 'package:drift/drift.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -81,11 +80,13 @@ import '../../../core/storage/database.dart' hide Conversation;
 import '../models/message.dart';
 import '../../../core/storage/secure_storage.dart';
 import '../../../core/storage/local_file_protection.dart';
+import '../../../core/storage/tables/attachments_table.dart' show AttachmentCheck;
 import 'conversation_list_provider.dart';
 import 'gv2_chat_actions.dart';
 import 'mark_read_helper.dart';
 import 'message_repository.dart';
 import '../../../core/diagnostics/log_ref.dart';
+import '../../../core/errors/device_failure.dart' show errorLabel;
 
 /// Provides messages for a specific conversation.
 final chatProvider = StateNotifierProvider.family<
@@ -113,6 +114,7 @@ final chatProvider = StateNotifierProvider.family<
     attachmentDao: ref.read(attachmentDaoProvider),
     apiClient: apiClient,
     fileService: ref.read(fileServiceProvider),
+    downloader: ref.read(attachmentDownloaderProvider),
     e2eeHandler: ref.read(encryptedMessageHandlerProvider),
     myId: mySnowId ?? '',
     recipientId: recipientSnowchatId,
@@ -384,7 +386,7 @@ class ChatNotifier extends StateNotifier<ChatState> {
         // listens to this state while the chat screen is open.
       },
       onError: (e) {
-        debugPrint('[ChatNotifier:${logRef(conversationId)}] Drift watch error: $e');
+        debugPrint('[ChatNotifier:${logRef(conversationId)}] Drift watch error: ${errorLabel(e)}');
       },
     );
   }
@@ -414,7 +416,6 @@ class ChatNotifier extends StateNotifier<ChatState> {
     }
 
     // Ensure attachment rows exist for file messages received while outside chat.
-    // When user was outside the chat room, _processIncomingAttachments didn't run.
     _repo.ensureAttachmentsForFileMessages();
   }
 
@@ -718,10 +719,7 @@ class ChatNotifier extends StateNotifier<ChatState> {
       // written with the queued message, under its final id; the row shown
       // while the file was uploading goes.
       final gv2 = _gv2!;
-      final relativePath = await _keepOutgoingFile(
-        filePath,
-        AttachmentStorage.relativePathFor(fileId, fileName, fallbackExtension: 'jpg'),
-      );
+      final relativePath = await _keepOutgoingFile(filePath, fileName, fallbackExtension: 'jpg');
       final id = await _withKeptFile(relativePath, () => gv2.send(
         text: fileName,
         snippet: fileName,
@@ -738,12 +736,13 @@ class ChatNotifier extends StateNotifier<ChatState> {
           remoteFileId: Value(fileId),
           localPath: Value(relativePath),
           transferState: const Value(0), // DONE
+          verified: const Value(AttachmentCheck.verified),
         ),
       ));
       _dropInMemory(messageId);
       if (ttl != null) _repo.expiringManager?.schedule(id, ttl);
     } catch (e) {
-      debugPrint('[ChatNotifier] File upload failed: $e');
+      debugPrint('[ChatNotifier] File upload failed: ${errorLabel(e)}');
       _updateMessageStatus(messageId, MessageStatus.failed);
     }
   }
@@ -859,7 +858,7 @@ class ChatNotifier extends StateNotifier<ChatState> {
       final fileKeyB64 = base64Encode(encResult.fileKey);
 
       // 2. Build E2EE metadata. `attachments: [...]` matches the multi-shape
-      // the recipient's MessageQueue._processIncomingAttachments consumes.
+      // the recipient's AttachmentDownloader.take consumes.
       final metadata = <String, dynamic>{
         'fileId': fileId,
         'fileName': fileName,
@@ -880,10 +879,7 @@ class ChatNotifier extends StateNotifier<ChatState> {
 
       // Group protocol v2: as for a file (sendFileMessage).
       final gv2 = _gv2!;
-      final relativePath = await _keepOutgoingFile(
-        audioPath,
-        AttachmentStorage.relativePathFor(fileId, 'voice.wav'),
-      );
+      final relativePath = await _keepOutgoingFile(audioPath, 'voice.wav');
       final id = await _withKeptFile(relativePath, () => gv2.send(
         text: 'Voice message',
         snippet: 'Voice message',
@@ -900,12 +896,13 @@ class ChatNotifier extends StateNotifier<ChatState> {
           remoteFileId: Value(fileId),
           localPath: Value(relativePath),
           transferState: const Value(0), // DONE
+          verified: const Value(AttachmentCheck.verified),
         ),
       ));
       _dropInMemory(messageId);
       if (ttl != null) _repo.expiringManager?.schedule(id, ttl);
     } catch (e, st) {
-      debugPrint('[Chat] voice send exception: $e\n$st');
+      debugPrint('[Chat] voice send exception: ${errorLabel(e)}\n$st');
       _updateMessageStatus(messageId, MessageStatus.failed);
     }
   }
@@ -937,11 +934,7 @@ class ChatNotifier extends StateNotifier<ChatState> {
     }
     try {
       final size = await File(sourcePath).length();
-      final relativePath = await _keepOutgoingFile(
-        sourcePath,
-        AttachmentStorage.relativePathFor(const Uuid().v4(), keptName,
-            fallbackExtension: 'jpg'),
-      );
+      final relativePath = await _keepOutgoingFile(sourcePath, keptName, fallbackExtension: 'jpg');
       // What the bubble needs until the upload adds the file id and key.
       final shown = <String, dynamic>{
         'fileName': fileName,
@@ -981,6 +974,7 @@ class ChatNotifier extends StateNotifier<ChatState> {
         fileSize: Value(size),
         localPath: Value(relativePath),
         transferState: const Value(0), // DONE — the plaintext is here
+        verified: const Value(AttachmentCheck.verified),
       ));
       await outbox.enqueueAttachment(
         messageId: messageId,
@@ -1001,11 +995,11 @@ class ChatNotifier extends StateNotifier<ChatState> {
     }
   }
 
-  /// Copy the plaintext of an outgoing attachment to its permanent place
-  /// [relativePath] (from AttachmentStorage.relativePathFor) for local
-  /// display. Returns it — relative to the app documents directory, immune
-  /// to iOS container UUID changes.
-  Future<String> _keepOutgoingFile(String sourcePath, String relativePath) async {
+  /// Copy the plaintext of an outgoing attachment to its permanent place for
+  /// local display. Returns its path — relative to the app documents
+  /// directory, immune to iOS container UUID changes.
+  Future<String> _keepOutgoingFile(String sourcePath, String fileName, {String fallbackExtension = 'bin'}) async {
+    final relativePath = AttachmentStorage.newRelativePath(fileName, fallbackExtension: fallbackExtension);
     final dir = await getApplicationDocumentsDirectory();
     await AttachmentStorage.ensureDirectory();
     await File(sourcePath).copy('${dir.path}/$relativePath');
@@ -1024,13 +1018,8 @@ class ChatNotifier extends StateNotifier<ChatState> {
     try {
       return await send();
     } catch (_) {
-      try {
-        final dir = await getApplicationDocumentsDirectory();
-        final copy = File('${dir.path}/$relativePath');
-        if (await copy.exists()) await copy.delete();
-      } catch (_) {
-        // An orphan file: gone with the attachments of a reinstall.
-      }
+      await AttachmentStorage.deleteStored([relativePath],
+          usedNames: _repo.attachmentDao?.usedFileNames ?? () async => const {});
       rethrow;
     }
   }
@@ -1269,7 +1258,7 @@ class ChatNotifier extends StateNotifier<ChatState> {
         dispatched = await _e2eeHandler
             .sendSealedUnsend(recipientId: peer, deleteIds: [messageId]);
       } catch (e) {
-        debugPrint('[Chat] sealed unsend failed: $e');
+        debugPrint('[Chat] sealed unsend failed: ${errorLabel(e)}');
         dispatched = false;
       }
       if (!dispatched) return UnsendResult.failed;
@@ -1347,7 +1336,7 @@ class ChatNotifier extends StateNotifier<ChatState> {
       );
       debugPrint('[Chat] clearChat: server clear success');
     } catch (e) {
-      debugPrint('[Chat] clearChat: server clear failed ($e) — '
+      debugPrint('[Chat] clearChat: server clear failed (${errorLabel(e)}) — '
           'skipping local cleanup to keep cross-device state in sync');
       // The timers were not touched: the messages that stay still expire.
       rethrow;
@@ -1403,7 +1392,7 @@ class ChatNotifier extends StateNotifier<ChatState> {
           await removeDeletedConvId(_secureStorage, serverId);
         }
       } catch (e) {
-        debugPrint('[Chat] deleteChat: 1:1 server DELETE failed ($e), tombstoning');
+        debugPrint('[Chat] deleteChat: 1:1 server DELETE failed (${errorLabel(e)}), tombstoning');
         // Tombstone by the room id — loadFromServer filters against it, and
         // _retryPendingDeletions repeats the server DELETE.
         if (_secureStorage != null) {
@@ -1428,7 +1417,7 @@ class ChatNotifier extends StateNotifier<ChatState> {
         debugPrint('[Chat] deleteChat: sealed delete_chat dispatched=$dispatched');
       } catch (e) {
         // Best-effort, exactly like unsend: our own delete still proceeds.
-        debugPrint('[Chat] deleteChat: sealed delete_chat failed: $e');
+        debugPrint('[Chat] deleteChat: sealed delete_chat failed: ${errorLabel(e)}');
       }
     }
 

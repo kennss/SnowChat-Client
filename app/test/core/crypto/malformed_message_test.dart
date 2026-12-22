@@ -9,7 +9,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-12-10
-/// @lastUpdated 2026-12-10 (created for R-06)
+/// @lastUpdated 2026-12-22 (no static clock). Earlier 2026-12-10 (created for R-06)
 ///
 /// @functions
 ///  - main(): the cases above
@@ -35,7 +35,6 @@ void main() {
   late TestParty bob;
 
   setUp(() async {
-    SignalProtocolService.clock = DateTime.now;
     alice = await TestParty.create(seedByte: 1, deviceId: _devA);
     bob = await TestParty.create(seedByte: 2, deviceId: _devB);
     alice.signal.setLocalIdentityBinding(alice.localBinding(epoch: 1000));

@@ -8,7 +8,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-11-13
-/// @lastUpdated 2026-11-20 (the Sender Key manager is v4 only)
+/// @lastUpdated 2026-12-22 (P-20: dropReplacedSeeds). Earlier 2026-11-20 (the Sender Key manager is v4 only)
 ///
 /// @functions
 ///  - main(): the test groups below.
@@ -17,6 +17,7 @@ library;
 import 'dart:convert';
 import 'dart:typed_data';
 
+import 'package:drift/drift.dart' show Value;
 import 'package:drift/native.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:snowchat/core/crypto/sender_key.dart';
@@ -73,6 +74,28 @@ void main() {
     await keys.save(_group, _alice, m);
     return utf8.decode(plain);
   }
+
+  test('P-20: signing seeds an older build left on replaced own chains go', () async {
+    await aliceKeys.createOwn(_group, _alice);
+    Future<Map<String, dynamic>> stored() async => jsonDecode(
+          utf8.decode((await aliceDb.select(aliceDb.gv2SenderKeys).getSingle()).record),
+        ) as Map<String, dynamic>;
+    final older = ((await stored())['states'] as List).single as Map<String, dynamic>;
+    await aliceKeys.createOwn(_group, _alice);
+    final json = await stored();
+    expect((json['states'] as List).last, isNot(contains('signingKeyPrivate')));
+    // As build 1031 wrote it.
+    json['states'] = [(json['states'] as List).first, older];
+    await aliceDb.update(aliceDb.gv2SenderKeys).write(
+          Gv2SenderKeysCompanion(record: Value(_text(jsonEncode(json)))),
+        );
+
+    await aliceKeys.dropReplacedSeeds(_alice);
+    final states = (await stored())['states'] as List;
+    expect(states, hasLength(2));
+    expect(states.first, contains('signingKeyPrivate'));
+    expect(states.last, isNot(contains('signingKeyPrivate')));
+  });
 
   group('installing', () {
     test('a key from a member reads that member\'s messages', () async {

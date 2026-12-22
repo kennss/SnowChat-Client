@@ -3,7 +3,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-03-29
-/// @lastUpdated 2026-12-20 (account-switch isolation §4.4: a container restarted after a wipe for a sign-up starts on
+/// @lastUpdated 2026-12-22 (StorageTroubleBanner above the tabs (design 2026-12-22-audit-fixes-design §3.3)). Earlier 2026-12-20 (account-switch isolation §4.4: a container restarted after a wipe for a sign-up starts on
 ///              /setup-profile, for an organisation enrolment on /org-enroll — no second tap at Welcome, no second terms
 ///              question). Earlier 2026-12-19 (device test P4, review round 7: a provider container restarted for another account starts
 ///              on the onboarding step it continues — /restore for a restore, /create-identity for a sign-up
@@ -61,6 +61,7 @@ import '../features/chat/screens/chat_screen.dart';
 import '../features/chat/screens/message_search_screen.dart';
 import '../features/chat/screens/new_chat_screen.dart';
 import '../features/chat/screens/create_group_screen.dart';
+import '../features/chat/widgets/storage_trouble_banner.dart';
 import '../features/group/screens/gv2_group_info_screen.dart';
 import '../features/group/screens/add_group_members_screen.dart';
 import '../features/community/screens/community_list_screen.dart';
@@ -472,7 +473,9 @@ class _MainShellState extends ConsumerState<_MainShell> {
             top: BorderSide(color: SnowColors.divider, width: 0.5),
           ),
         ),
-        child: BottomNavigationBar(
+        child: Column(mainAxisSize: MainAxisSize.min, children: [
+          const StorageTroubleBanner(),
+          BottomNavigationBar(
           type: BottomNavigationBarType.fixed,
           currentIndex: currentIndex,
           onTap: (index) {
@@ -516,7 +519,8 @@ class _MainShellState extends ConsumerState<_MainShell> {
               label: 'Settings',
             ),
           ],
-        ),
+          ),
+        ]),
       ),
     );
   }

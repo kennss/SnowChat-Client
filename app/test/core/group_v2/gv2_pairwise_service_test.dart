@@ -13,7 +13,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-11-13
-/// @lastUpdated 2026-12-09 (Sealed Sender v3: a reset within the recovery budget and only for an attributable failure; a copy is a duplicate). Earlier 2026-12-09 (Sealed Sender v3: seal takes the sending identity; unseal the receiving one and the context; certificates for an identity key). Earlier 2026-11-22 (SC-18: Gv2OutboxSend takes the entries only; SealedSenderService takes trustedServerKeys). Earlier 2026-11-21 (P5.6: key requests spaced by the wait; P5.6: a failed sync keeps rows waiting — the stand-in sync marks the group synced only when it does not fail). Earlier 2026-11-21 (head confirmers: max(3, ⌈√N⌉) and the inviter; advanceTo names inviters like the sync). Earlier 2026-11-20 (a point held without a signature is covered by the signed anchor)
+/// @lastUpdated 2026-12-22 (P-08, P-10: opened plaintexts are kept with the session; a decoy starts with a public key). Earlier 2026-12-09 (Sealed Sender v3: a reset within the recovery budget and only for an attributable failure; a copy is a duplicate). Earlier 2026-12-09 (Sealed Sender v3: seal takes the sending identity; unseal the receiving one and the context; certificates for an identity key). Earlier 2026-11-22 (SC-18: Gv2OutboxSend takes the entries only; SealedSenderService takes trustedServerKeys). Earlier 2026-11-21 (P5.6: key requests spaced by the wait; P5.6: a failed sync keeps rows waiting — the stand-in sync marks the group synced only when it does not fail). Earlier 2026-11-21 (head confirmers: max(3, ⌈√N⌉) and the inviter; advanceTo names inviters like the sync). Earlier 2026-11-20 (a point held without a signature is covered by the signed anchor)
 ///
 /// @functions
 ///  - main(): the test groups below.
@@ -492,6 +492,20 @@ Gv2PairwiseMessage _msg(
   recipient: recipient ?? to.person.accountId,
   body: body,
 );
+
+final _p = (BigInt.one << 255) - BigInt.from(19);
+
+/// Whether an honest sender can have put [key] at bytes 1–32 of an envelope: reduced, and on the curve
+/// (v² = u³ + 486662u² + u is a square).
+bool _isPublicKey(Uint8List key) {
+  var u = BigInt.zero;
+  for (var i = 31; i >= 0; i--) {
+    u = (u << 8) | BigInt.from(key[i]);
+  }
+  if (u >= _p) return false;
+  final v2 = (u * u % _p * u + BigInt.from(486662) * u % _p * u + u) % _p;
+  return v2 == BigInt.zero || v2.modPow((_p - BigInt.one) >> 1, _p) == BigInt.one;
+}
 
 void main() {
   // Each device has its own in-memory database, on purpose.
@@ -1412,6 +1426,8 @@ void main() {
         await bob.db.gv2SenderKeyStore.createOwn(g.id, bob.snowId);
         expect(await alice.service.giveKey(g.id, bob.snowId), isTrue);
         await alice.flush();
+        await bob.service.notifyBehind(g.id, alice.snowId);
+        await bob.flush(); // Alice heard from him: her messages no longer carry the first one's header
 
         // Bob loses his sessions; Alice's next message cannot be read.
         bob.party.signal.clearAllSessions();
@@ -1447,6 +1463,8 @@ void main() {
       await bob.install(g, 2);
       await alice.service.notifyBehind(g.id, bob.snowId);
       await alice.flush();
+      await bob.service.notifyBehind(g.id, alice.snowId);
+      await bob.flush();
       bob.party.signal.clearAllSessions();
       world.now += const Duration(minutes: 11).inMilliseconds;
       await alice.service.requestKey(g.id, bob.snowId, 1);
@@ -1466,6 +1484,8 @@ void main() {
       await bob.install(g, 2);
       await alice.service.notifyBehind(g.id, bob.snowId);
       await alice.flush();
+      await bob.service.notifyBehind(g.id, alice.snowId);
+      await bob.flush();
       bob.party.signal.clearAllSessions();
       bob.sessions.recoverySlots = 0;
       world.now += const Duration(minutes: 11).inMilliseconds;
@@ -1481,6 +1501,8 @@ void main() {
       await bob.install(g, 2);
       await alice.service.notifyBehind(g.id, bob.snowId);
       await alice.flush();
+      await bob.service.notifyBehind(g.id, alice.snowId);
+      await bob.flush();
       bob.party.signal.clearAllSessions();
       final record = (await bob.party.store.getFresh(alice.snowId))!;
       await bob.party.store.put(VerifiedIdentityRecord(
@@ -1504,6 +1526,9 @@ void main() {
     test('Sealed Sender v3 §7.2: a copy of an opened pairwise envelope is a duplicate — never a reset', () async {
       final first = await alice.crypto.seal(bob.snowId, Uint8List.fromList([1, 2, 3]));
       expect((await bob.crypto.open(first)).plaintext, [1, 2, 3]);
+      expect((await bob.crypto.open(first)).plaintext, [1, 2, 3],
+          reason: 'kept with the session until the inbox row holds it');
+      bob.crypto.forgetOpened(first);
       await expectLater(
         bob.crypto.open(first),
         throwsA(isA<Gv2PairwiseOpenException>()
@@ -1514,6 +1539,7 @@ void main() {
       expect((await alice.crypto.open(reply)).plaintext, [4]);
       final normal = await alice.crypto.seal(bob.snowId, Uint8List.fromList([5]));
       expect((await bob.crypto.open(normal)).plaintext, [5]);
+      bob.crypto.forgetOpened(normal);
       await expectLater(
         bob.crypto.open(normal),
         throwsA(isA<Gv2PairwiseOpenException>()
@@ -1583,6 +1609,11 @@ void main() {
         contains(decoy.envelope.length),
       );
       expect(decoy.envelope[0], sealedSenderVersion);
+      // P-10: like the others it starts with a public key — random bytes are
+      // one in a quarter of the cases, and the server would know the sender.
+      for (final e in request.entries) {
+        expect(_isPublicKey(Uint8List.sublistView(e.envelope, 1, 33)), isTrue);
+      }
       expect(request.entries.every((e) => e.silent), isTrue);
       // The decoy reaches Alice's own inbox and goes nowhere.
       expect(await alice.db.gv2InboxStore.allRows(), isEmpty);

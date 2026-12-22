@@ -8,7 +8,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-12-09
-/// @lastUpdated 2026-12-10 (R-06: F-08 — a redelivered stored row is recorded from the stored row's sender, only when
+/// @lastUpdated 2026-12-22 (audit fixes: the fakes follow the changed interfaces). Earlier 2026-12-10 (R-06: F-08 — a redelivered stored row is recorded from the stored row's sender, only when
 ///              its envelope unseals to that sender; a failed tag-key read is retried; no ACK without the record on the
 ///              placeholder and copy paths; a copy is recorded. F-10 — a control's effect and its record are written
 ///              together: neither when the record cannot be, and a redelivery after it is dropped before it is
@@ -32,11 +32,12 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:snowchat/core/crypto/encrypted_message_handler.dart';
 import 'package:snowchat/core/blocking/block_list.dart' show BlockedSenderException;
 import 'package:snowchat/core/crypto/signal_protocol_service.dart'
-    show DuplicatePreKeyMessageException, MalformedMessageException, SignalProtocolException, prekeyNotDecryptedCode;
+    show DuplicatePreKeyMessageException, MalformedMessageException, SignalProtocolException, noSessionOpensCode, prekeyNotDecryptedCode;
+import 'package:snowchat/core/crypto/double_ratchet.dart' show MessageGapException, MessageKeyEvictedException;
 import 'package:snowchat/core/crypto/signal_session_manager.dart';
 import 'package:snowchat/core/messaging/message_queue.dart';
 import 'package:snowchat/core/network/api_client.dart';
-import 'package:snowchat/core/network/file_service.dart';
+import 'package:snowchat/core/messaging/attachment_downloader.dart';
 import 'package:snowchat/core/network/socket_manager.dart';
 import 'package:snowchat/core/storage/database.dart';
 import 'package:snowchat/features/chat/models/message.dart';
@@ -53,6 +54,9 @@ class _Socket extends Fake implements SocketManager {
 }
 
 class _Sessions extends Fake implements SignalSessionManager {
+  @override
+  bool get isInitialized => true;
+
   int recoveries = 0;
 
   /// The kept plaintexts the queue dropped (design §15.3).
@@ -100,7 +104,7 @@ class _Handler extends Fake implements EncryptedMessageHandler {
   }
 }
 
-class _Files extends Fake implements FileService {}
+class _Files extends Fake implements AttachmentDownloader {}
 
 class _Expiring extends Fake implements ExpiringMessageManager {}
 
@@ -128,7 +132,7 @@ void main() {
         messageDao: db.messageDao,
         conversationDao: db.conversationDao,
         attachmentDao: db.attachmentDao,
-        fileService: _Files(),
+        downloader: _Files(),
         expiringManager: _Expiring(),
         database: db,
         apiClient: _Api(),
@@ -418,7 +422,13 @@ void main() {
 
     test('A1: a failed decrypt resets the session — except a prekey message no new session opens, or a malformed one',
         () {
-      expect(MessageQueue.resetsAfterFailedDecrypt(SealedDecryptException(_peer, 'dev', StateError('ratchet'))), isTrue);
+      expect(
+          MessageQueue.resetsAfterFailedDecrypt(SealedDecryptException(
+              _peer, 'dev', const SignalProtocolException('x', code: noSessionOpensCode))),
+          isTrue);
+      expect(MessageQueue.resetsAfterFailedDecrypt(SealedDecryptException(_peer, 'dev', MessageGapException(501))), isTrue);
+      expect(MessageQueue.resetsAfterFailedDecrypt(SealedDecryptException(_peer, 'dev', MessageKeyEvictedException())),
+          isFalse, reason: 'P-15: the session is healthy');
       expect(
           MessageQueue.resetsAfterFailedDecrypt(SealedDecryptException(
               _peer, 'dev', const SignalProtocolException('x', code: prekeyNotDecryptedCode))),

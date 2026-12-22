@@ -7,7 +7,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-12-09
-/// @lastUpdated 2026-12-10 (R-06 F-11: a refused sender's kept plaintext is forgotten — the fake counts it and the
+/// @lastUpdated 2026-12-22 (a proof this device could not store). Earlier 2026-12-10 (R-06 F-11: a refused sender's kept plaintext is forgotten — the fake counts it and the
 ///              block case checks it). Earlier 2026-12-09 (Sealed Sender v3: seal takes the sending identity; unseal the receiving one and the context; certificates for an identity key). Earlier 2026-12-09
 library;
 
@@ -21,6 +21,8 @@ import 'package:snowchat/core/crypto/encrypted_message_handler.dart';
 import 'package:snowchat/core/crypto/sealed_sender.dart';
 import 'package:snowchat/core/crypto/signal_protocol_service.dart';
 import 'package:snowchat/core/crypto/signal_session_manager.dart';
+import 'package:snowchat/core/crypto/signal_state_store.dart' show SignalStoreUnavailable;
+import 'package:snowchat/core/errors/device_failure.dart' show isDeviceFailure;
 import 'package:snowchat/core/network/socket_manager.dart';
 
 import '../group_v2/gv2_session_support.dart' show gv2TestCertificate;
@@ -62,6 +64,7 @@ void main() {
   late _Sessions sessions;
   late List<(String, String)> received;
   late bool blockPolicy;
+  var storeFails = false;
   late EncryptedMessageHandler handler;
 
   setUp(() async {
@@ -72,12 +75,16 @@ void main() {
     sessions = _Sessions(me);
     received = [];
     blockPolicy = false;
+    storeFails = false;
     handler = EncryptedMessageHandler(
       sessionManager: sessions,
       socketManager: _Socket(),
       sealedSenderService: sealed,
       isBlocked: (_) async => false,
-      onPeerOrgProof: (peer, proof) async => received.add((peer, proof)),
+      onPeerOrgProof: (peer, proof) async {
+        if (storeFails) throw const SignalStoreUnavailable('disk full');
+        received.add((peer, proof));
+      },
       // Stands in for OrgProofService.refuses: confirmed once a proof came.
       refuseUnconfirmed: (peer) async => blockPolicy && !received.any((r) => r.$1 == peer),
     );
@@ -120,6 +127,16 @@ void main() {
     expect((await handler.decryptSealedMessage(fromBob('p4'))).plaintext, 'first');
     sessions.payload = {'type': 'text', 'text': 'second'};
     expect((await handler.decryptSealedMessage(fromBob('p5'))).plaintext, 'second');
+  });
+
+  test('block: a proof this device could not store refuses nobody — the message is tried again', () async {
+    blockPolicy = true;
+    storeFails = true;
+    sessions.payload = {'type': 'text', 'text': 'first', 'orgProof': 'UFJPT0Y='};
+    await expectLater(handler.decryptSealedMessage(fromBob('p8')), throwsA(predicate(isDeviceFailure)));
+    expect(sessions.forgotten, 0, reason: 'the opened plaintext stays for the next attempt');
+    storeFails = false;
+    expect((await handler.decryptSealedMessage(fromBob('p8'))).plaintext, 'first');
   });
 
   test('block: a group invite or a contact notice of an unconfirmed account is refused too', () async {

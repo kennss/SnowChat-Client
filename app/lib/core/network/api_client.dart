@@ -11,7 +11,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-03-29
-/// @lastUpdated 2026-12-09 (WorkProofInterceptor — a sign-up or login past a prefix ceiling brings work, R-06; /org/keys is
+/// @lastUpdated 2026-12-22 (the Date header of every answer goes to TrustedTime). Earlier 2026-12-09 (WorkProofInterceptor — a sign-up or login past a prefix ceiling brings work, R-06; /org/keys is
 ///              read without a login — stage 3-5). Earlier 2026-12-06 (postWithAccessToken: a request that carries a token the caller holds — no
 ///              pre-flight ensureFresh, no 401 refresh; the app reset logs out with it after the
 ///              TokenManager is closed and the identity wiped — SC-61). Earlier 2026-12-01 (a 401 forces one refresh of the refused token — SC-07 / SC-45). Earlier 2026-11-30 (ClientBuildInterceptor first: every request carries X-SnowChat-Build, a 426 CLIENT_UPGRADE_REQUIRED shows the update screen — client_build.dart; once refused, requests fail at once instead of refreshing and asking again). Earlier 2026-11-22 (/auth/server-key left the auth-exempt set — the app pins the Sealed key and never calls it). Earlier 2026-11-12 (the logging interceptor printed every request and response body and header in ALL build modes — tokens included; replaced by a debug-only method/path/status trace). Earlier 2026-05-03 (Phase 11 — onTokenRefresh callback removed; pre-flight + 401 retry both go through TokenManager.ensureFresh)
@@ -28,9 +28,12 @@
 ///  - ApiClient.delete(): DELETE request
 ///  - ApiClient.upload(): multipart file upload
 
+import 'dart:io' show HttpDate, HttpException;
+
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
 
+import '../time/trusted_time.dart';
 import 'api_endpoints.dart';
 import 'client_build.dart';
 import 'token_manager.dart';
@@ -98,6 +101,18 @@ class ApiClient {
         },
       ));
     }
+
+    // The server's clock, for what is deleted by its age (TrustedTime).
+    _dio.interceptors.add(InterceptorsWrapper(
+      onResponse: (response, handler) {
+        _noteServerTime(response);
+        handler.next(response);
+      },
+      onError: (error, handler) {
+        _noteServerTime(error.response);
+        handler.next(error);
+      },
+    ));
 
     // R-06: past a prefix ceiling the server asks for work (429 WORK_REQUIRED)
     // instead of refusing — solved off the main isolate, sent once more.
@@ -175,6 +190,16 @@ class ApiClient {
         }
       },
     ));
+  }
+
+  static void _noteServerTime(Response<dynamic>? response) {
+    final date = response?.headers.value('date');
+    if (date == null) return;
+    try {
+      TrustedTime.sawServer(HttpDate.parse(date).millisecondsSinceEpoch);
+    } on HttpException catch (_) {
+      // Not a date: no server time from this answer.
+    }
   }
 
   /// Marks a request whose Authorization the caller set (postWithAccessToken).

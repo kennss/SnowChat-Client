@@ -6,7 +6,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-04-17
-/// @lastUpdated 2026-12-19 (device test P4, background end: every call_end in flight is held by the facade under its
+/// @lastUpdated 2026-12-22 (an unbound call_end is remembered for five minutes: its invite, opened later, does not ring). Earlier 2026-12-19 (device test P4, background end: every call_end in flight is held by the facade under its
 ///              call id until it settled — CallKitManager.holdEnd, registered before the call's record ends; every
 ///              acknowledgement of that record's end waits for it, the cleanup still does not (review round 3: the
 ///              registry moved from here — endSendSettled — to the facade, the one place that acknowledges ends).
@@ -846,6 +846,7 @@ class CallService {
   // callId string. Cleared on dispose.
   final Set<String> _recentlyEndedCallIds = <String>{};
   static const Duration _recentlyEndedTtl = Duration(seconds: 60);
+  static const int _recentlyEndedCap = 256;
   Timer? _recentlyEndedSweepTimer;
   // Same-key TTL tracking — paired with _recentlyEndedCallIds; entry is
   // removed when the per-key Timer fires. We don't bother with a heap-based
@@ -865,13 +866,20 @@ class CallService {
   // here. Same lifetime as [_recentlyEndedCallIds].
   final Set<String> _recentlyEndedHere = <String>{};
 
-  void _markRecentlyEnded(String callId, {bool told = false, bool here = false}) {
+  void _markRecentlyEnded(String callId, {bool told = false, bool here = false, Duration ttl = _recentlyEndedTtl}) {
     if (callId.isEmpty) return;
+    if (_recentlyEndedExpirers.length >= _recentlyEndedCap && !_recentlyEndedExpirers.containsKey(callId)) {
+      final oldest = _recentlyEndedExpirers.keys.first;
+      _recentlyEndedExpirers.remove(oldest)?.cancel();
+      _recentlyEndedCallIds.remove(oldest);
+      _recentlyEndedTold.remove(oldest);
+      _recentlyEndedHere.remove(oldest);
+    }
     _recentlyEndedCallIds.add(callId);
     if (told) _recentlyEndedTold.add(callId);
     if (here) _recentlyEndedHere.add(callId);
     _recentlyEndedExpirers[callId]?.cancel();
-    _recentlyEndedExpirers[callId] = Timer(_recentlyEndedTtl, () {
+    _recentlyEndedExpirers[callId] = Timer(ttl, () {
       _recentlyEndedCallIds.remove(callId);
       _recentlyEndedTold.remove(callId);
       _recentlyEndedHere.remove(callId);
@@ -2015,10 +2023,11 @@ class CallService {
       await _dispatchBound(event, peer);
       return;
     }
+    // This call's invite must not ring when it comes after its end: a resumed
+    // accept injects it after the window closed, and one this device could not
+    // open is tried again for five minutes (CallSignaling.deviceRetryWindow).
+    _markRecentlyEnded(callId, here: endedHere, ttl: CallSignaling.deviceRetryWindow);
     if (matched.isEmpty && !missed) return;
-    // A resumed accept that injects this call's invite after the window
-    // closed must not bring it back as ringing.
-    if (matched.isNotEmpty) _markRecentlyEnded(callId);
     debugPrint('[CallService] call_end with no bound call — '
         '${matched.length} window(s) of that call closed');
     _unboundEndController.add(UnboundCallEnd(

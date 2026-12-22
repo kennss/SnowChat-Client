@@ -3,12 +3,12 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-03-30
-/// @lastUpdated 2026-11-29 (W-12: verifySignature is strict Ed25519 — verifyEd25519Strict: S < L, no
+/// @lastUpdated 2026-12-22 (the class PreKeyBundle removed: SignalProtocolService checks a bundle field by field).
+///              Earlier 2026-11-29 (W-12: verifySignature is strict Ed25519 — verifyEd25519Strict: S < L, no
 ///              small-order or non-canonical key — the same rule as the server and dart-signal-protocol 0.4.0).
 ///              Earlier 2026-04-26 (header English translation)
 ///
 /// @functions
-///  - PreKeyBundle: Server-upload PreKey bundle data class
 ///  - SignedPreKey: Signed prekey data class (keypair + signature)
 ///  - OneTimePreKey: One-time prekey data class
 ///  - PreKeyGenerator.generateSignedPreKey(): Generate signed prekey (Ed25519 signature)
@@ -19,52 +19,7 @@ import 'dart:typed_data';
 
 import 'package:pinenacl/ed25519.dart' as ed;
 
-import 'ed25519_strict.dart';
 import 'x25519.dart';
-
-/// A prekey bundle containing all keys needed for X3DH session establishment.
-class PreKeyBundle {
-  /// Bob's X25519 identity public key.
-  final Uint8List identityKey;
-
-  /// Bob's signed prekey public key (X25519).
-  final Uint8List signedPreKey;
-
-  /// Ed25519 signature over the signed prekey, made with Bob's identity key.
-  final Uint8List signedPreKeySignature;
-
-  /// ID of the signed prekey (for server tracking).
-  final int signedPreKeyId;
-
-  /// Optional one-time prekey public key (X25519).
-  final Uint8List? oneTimePreKey;
-
-  /// ID of the one-time prekey.
-  final int? oneTimePreKeyId;
-
-  /// Registration ID for the device.
-  final int registrationId;
-
-  const PreKeyBundle({
-    required this.identityKey,
-    required this.signedPreKey,
-    required this.signedPreKeySignature,
-    required this.signedPreKeyId,
-    this.oneTimePreKey,
-    this.oneTimePreKeyId,
-    required this.registrationId,
-  });
-
-  /// Verify the signed prekey signature using the identity public key
-  /// (Ed25519), strictly: a non-reduced scalar (S >= L) or a small-order /
-  /// non-canonical key is refused (W-12). Never throws.
-  bool verifySignature(Uint8List identityPublicKeyEd25519) =>
-      verifyEd25519Strict(
-        identityPublicKeyEd25519,
-        signedPreKey,
-        signedPreKeySignature,
-      );
-}
 
 /// A signed prekey with both private and public keys.
 class SignedPreKey {

@@ -3,7 +3,9 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-03-30
-/// @lastUpdated 2026-12-10 (R-06 A1: EncryptedMessage.fromJson validates every field — strict even-length hex, a
+/// @lastUpdated 2026-12-22 (P-14, P-15: MessageGapException and MessageKeyEvictedException say why a healthy session does
+///              not open a message). Earlier the same day (V-01: toJson() copies skippedKeys — a snapshot taken before a refused message kept following
+///              the session, so the restore brought its changes back). Earlier 2026-12-10 (R-06 A1: EncryptedMessage.fromJson validates every field — strict even-length hex, a
 ///              32-byte ratchet key, a ciphertext of at least nonce + tag, counters in 0..2^32-1 — and throws only
 ///              FormatException; hex is strict everywhere). Earlier 2026-12-10 (Sealed Sender v3 §15.4: skipped keys pushed out by the limit are remembered (evictedSkippedKeys,
 ///              persisted) — such a message fails instead of reading as a copy). Earlier 2026-12-09 (Sealed Sender v3 design §7.2: DuplicateMessageException — a message of the current chain
@@ -14,7 +16,9 @@
 ///
 /// @functions
 ///  - EncryptedMessage: Encrypted message data class (ciphertext + ratchet key + message number)
+///  - DuplicateMessageException / MessageGapException / MessageKeyEvictedException: why a session refused a message
 ///  - DoubleRatchetSession: Double Ratchet session state and encrypt/decrypt class
+///  - DoubleRatchetSession.evictedWith(): the record of dropped skipped keys, with more of them
 ///  - DoubleRatchetSession.initSender(): Initialize sender session with X3DH shared secret
 ///  - DoubleRatchetSession.initReceiver(): Initialize receiver session with X3DH shared secret
 ///  - DoubleRatchetSession.encrypt(): Encrypt plaintext and return EncryptedMessage
@@ -148,6 +152,17 @@ class DuplicateMessageException implements Exception {
   String toString() => 'DuplicateMessageException';
 }
 
+/// The message is further ahead than [maxSkippedKeys]. Its header is not authenticated at that point, and a session
+/// the message does not belong to says it too: it counts only when no other session opened the message.
+class MessageGapException extends StateError {
+  MessageGapException(int gap) : super('Too many skipped messages ($gap > $maxSkippedKeys)');
+}
+
+/// The key of this message was dropped (the skipped-key limit or its age). The session is healthy, the message lost.
+class MessageKeyEvictedException extends StateError {
+  MessageKeyEvictedException() : super('The key of this message was dropped');
+}
+
 /// Double Ratchet session state, implementing symmetric-key ratchet and
 /// DH ratchet per the Signal specification.
 ///
@@ -197,6 +212,17 @@ class DoubleRatchetSession {
   static const int maxEvictedSkippedKeys = 2000;
 
   static String _evictedMarker(String ratchetKeyHex, int counter) => '${ratchetKeyHex.substring(0, 16)}:$counter';
+
+  /// [evicted] with the skipped keys [gone] (their keys in [skippedKeys]) added.
+  static List<String> evictedWith(List<String> evicted, Iterable<String> gone) {
+    final all = [...evicted, for (final key in gone) _markerOf(key)];
+    return all.length > maxEvictedSkippedKeys ? all.sublist(all.length - maxEvictedSkippedKeys) : all;
+  }
+
+  static String _markerOf(String skippedKey) {
+    final sep = skippedKey.lastIndexOf(':');
+    return _evictedMarker(skippedKey.substring(0, sep), int.parse(skippedKey.substring(sep + 1)));
+  }
 
   bool _wasEvicted(Uint8List ratchetKey, int counter) =>
       evictedSkippedKeys.contains(_evictedMarker(_bytesToHex(ratchetKey), counter));
@@ -340,7 +366,7 @@ class DoubleRatchetSession {
     if (belowCurrent || ofEarlierChain) {
       // §15.4: its skipped key was pushed out by the limit — not a copy, a message lost here.
       if (_wasEvicted(message.ratchetPublicKey, message.messageNumber)) {
-        throw StateError('The key of this message was dropped by the skipped-key limit');
+        throw MessageKeyEvictedException();
       }
       throw const DuplicateMessageException();
     }
@@ -425,10 +451,7 @@ class DoubleRatchetSession {
     if (receivingChainKey == null) return;
 
     if (until - receiveMessageNumber > maxSkippedKeys) {
-      throw StateError(
-        'Too many skipped messages '
-        '(${until - receiveMessageNumber} > $maxSkippedKeys)',
-      );
+      throw MessageGapException(until - receiveMessageNumber);
     }
 
     while (receiveMessageNumber < until) {
@@ -446,8 +469,7 @@ class DoubleRatchetSession {
         // Remove oldest entry (first key in insertion order), remembering it (§15.4).
         final gone = skippedKeys.keys.first;
         skippedKeys.remove(gone);
-        final sep = gone.lastIndexOf(':');
-        evictedSkippedKeys.add(_evictedMarker(gone.substring(0, sep), int.parse(gone.substring(sep + 1))));
+        evictedSkippedKeys.add(_markerOf(gone));
         if (evictedSkippedKeys.length > maxEvictedSkippedKeys) evictedSkippedKeys.removeAt(0);
       }
     }
@@ -490,7 +512,10 @@ class DoubleRatchetSession {
         'sendMessageNumber': sendMessageNumber,
         'receiveMessageNumber': receiveMessageNumber,
         'previousSendChainLength': previousSendChainLength,
-        'skippedKeys': skippedKeys,
+        // A copy: the caller's snapshot must not follow the session. decrypt()
+        // moves skipped keys before the AEAD check, and a refused message is
+        // undone from this snapshot (V-01).
+        'skippedKeys': Map<String, String>.of(skippedKeys),
         'isPreKeySession': isPreKeySession,
         if (ephemeralPublicKey != null)
           'ephemeralPublicKey': _bytesToHex(ephemeralPublicKey!),

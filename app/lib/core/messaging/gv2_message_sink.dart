@@ -11,7 +11,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-11-13
-/// @lastUpdated 2026-12-11 (QA-8: a member whose row the sync took out is named by the name the store kept (departedName); an account nobody knows is "someone" where it is acted on; QA-17: an acted-on "you" is lower case). Earlier 2026-12-09 (system lines and the moved line name an account as the screens do — the name this user knows it by (knownName: NameCertService.nameOf), else the name it joined with, else its nickname, else a short snowId; names are looked up before the transaction — I-8). Earlier 2026-12-09 (a moved notice of a chat group becomes a system line, not a message — design 2026-12-08 §6.6; mySnowId: this account's lines read "You" also after its own leave, when its member row is gone — they read its short snowId). Earlier 2026-12-08 (a roster — a community — gets no conversation row). Earlier 2026-12-01 (SC-39 §2.1: the payload may carry the sender-built link preview — top-level
+/// @lastUpdated 2026-12-22 (attachment files are deleted by AttachmentStorage.deleteStored (audit 2026-12-22 P-09)). Earlier 2026-12-11 (QA-8: a member whose row the sync took out is named by the name the store kept (departedName); an account nobody knows is "someone" where it is acted on; QA-17: an acted-on "you" is lower case). Earlier 2026-12-09 (system lines and the moved line name an account as the screens do — the name this user knows it by (knownName: NameCertService.nameOf), else the name it joined with, else its nickname, else a short snowId; names are looked up before the transaction — I-8). Earlier 2026-12-09 (a moved notice of a chat group becomes a system line, not a message — design 2026-12-08 §6.6; mySnowId: this account's lines read "You" also after its own leave, when its member row is gone — they read its short snowId). Earlier 2026-12-08 (a roster — a community — gets no conversation row). Earlier 2026-12-01 (SC-39 §2.1: the payload may carry the sender-built link preview — top-level
 ///              `linkPreview`, the same fixed-size wire object as a 1:1 message; tryDecode keeps it only when it
 ///              passes LinkPreview.accept against the text (otherwise only the preview goes, never the message);
 ///              message() stores it in the row's metadata without `pad`, and a `linkPreview` key of the sender's
@@ -67,7 +67,6 @@ library;
 
 import 'dart:async';
 import 'dart:convert';
-import 'dart:io';
 import 'dart:math';
 
 import 'package:drift/drift.dart';
@@ -83,6 +82,7 @@ import '../storage/daos/attachment_dao.dart';
 import '../storage/daos/conversation_dao.dart';
 import '../storage/daos/message_dao.dart';
 import '../storage/database.dart';
+import '../storage/local_file_protection.dart' show AttachmentStorage;
 import '../storage/tables/gv2_tables.dart';
 
 /// The longest disappearing-message timer a payload may ask for (the
@@ -230,7 +230,6 @@ class Gv2AppMessageSink implements Gv2MessageSink {
   final ConversationDao _conversations;
   final AttachmentDao _attachments;
   final bool Function(String conversationId) _viewing;
-  final Future<String> Function() _documentsDir;
   final void Function(Gv2StoredMessage stored) _onStored;
   final void Function(String groupId) _onRemoved;
   final void Function(String groupId) _onWaiting;
@@ -248,8 +247,7 @@ class Gv2AppMessageSink implements Gv2MessageSink {
   /// by what removed them.
   final Map<String, List<String>> _files = {};
 
-  /// [viewing]: whether a conversation is open on screen. [documentsDir]:
-  /// the directory attachment paths are relative to. [onStored] /
+  /// [viewing]: whether a conversation is open on screen. [onStored] /
   /// [onRemoved] / [onWaiting] / [onGroupChanged] run after the commit.
   Gv2AppMessageSink({
     required String mySnowId,
@@ -258,7 +256,6 @@ class Gv2AppMessageSink implements Gv2MessageSink {
     required ConversationDao conversations,
     required AttachmentDao attachments,
     required bool Function(String conversationId) viewing,
-    required Future<String> Function() documentsDir,
     required void Function(Gv2StoredMessage stored) onStored,
     required void Function(String groupId) onRemoved,
     void Function(String groupId)? onWaiting,
@@ -272,7 +269,6 @@ class Gv2AppMessageSink implements Gv2MessageSink {
        _conversations = conversations,
        _attachments = attachments,
        _viewing = viewing,
-       _documentsDir = documentsDir,
        _onStored = onStored,
        _onRemoved = onRemoved,
        _onWaiting = onWaiting ?? ((_) {}),
@@ -404,9 +400,7 @@ class Gv2AppMessageSink implements Gv2MessageSink {
         row.senderSnowchatId != senderSnowId) {
       return;
     }
-    _files[_unsendKey(localMessageId)] = await _removeAttachments([
-      localMessageId,
-    ]);
+    _files[_unsendKey(localMessageId)] = await _attachments.takeForMessages([localMessageId]);
     await _messages.deleteMessage(localMessageId);
   }
 
@@ -417,7 +411,7 @@ class Gv2AppMessageSink implements Gv2MessageSink {
     required String bySnowId,
   }) async {
     final ids = await _messages.messageIdsSentBefore(groupId, beforeMs);
-    _files[_clearKey(groupId, beforeMs)] = await _removeAttachments(ids);
+    _files[_clearKey(groupId, beforeMs)] = await _attachments.takeForMessages(ids);
     await _messages.deleteMessagesSentBefore(groupId, beforeMs);
   }
 
@@ -465,20 +459,35 @@ class Gv2AppMessageSink implements Gv2MessageSink {
     return true;
   }
 
-  /// Delete the attachment rows of [messageIds]; returns the paths of their
-  /// local files (deleted after the commit).
-  Future<List<String>> _removeAttachments(List<String> messageIds) async {
-    final paths = <String>[];
-    for (final id in messageIds) {
-      final rows = await _attachments.getForMessage(id);
-      if (rows.isEmpty) continue;
-      for (final a in rows) {
-        final path = a.localPath;
-        if (path != null && path.isNotEmpty) paths.add(path);
-      }
-      await _attachments.deleteForMessage(id);
-    }
-    return paths;
+  @override
+  Future<void> lost({
+    required String groupId,
+    required String localMessageId,
+    required String senderSnowId,
+    required int sentAtMs,
+    required int receivedAtMs,
+  }) async {
+    if (await _messages.getMessageById(localMessageId) != null) return;
+    if (await _conversations.getConversation(groupId) == null) return;
+    final dateSent = await _messages.freeDateSent(
+      conversationId: groupId,
+      sender: senderSnowId,
+      dateSent: min(sentAtMs, receivedAtMs),
+      messageId: localMessageId,
+    );
+    await _messages.upsertMessage(
+      LocalMessagesCompanion(
+        id: Value(localMessageId),
+        conversationId: Value(groupId),
+        senderSnowchatId: Value(senderSnowId),
+        plaintext: const Value(''),
+        dateSent: Value(dateSent),
+        dateReceived: Value(receivedAtMs),
+        type: const Value('system'),
+        read: const Value(true),
+        outgoingStatus: const Value('decryption_failed'),
+      ),
+    );
   }
 
   @override
@@ -731,24 +740,8 @@ class Gv2AppMessageSink implements Gv2MessageSink {
     }
   }
 
-  /// Delete decrypted attachment files. Paths are stored relative to the
-  /// app documents directory (snowchat_attachments/…).
   void _deleteFiles(List<String>? paths) {
-    if (paths == null || paths.isEmpty) return;
-    unawaited(() async {
-      try {
-        final dir = await _documentsDir();
-        for (final path in paths) {
-          try {
-            final file = File(path.startsWith('/') ? path : '$dir/$path');
-            if (file.existsSync()) file.deleteSync();
-          } catch (_) {
-            // One file that cannot be deleted does not keep the others.
-          }
-        }
-      } catch (_) {
-        // No documents directory: nothing was deleted.
-      }
-    }());
+    if (paths == null) return;
+    unawaited(AttachmentStorage.deleteStored(paths, usedNames: _attachments.usedFileNames));
   }
 }

@@ -7,7 +7,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-11-20
-/// @lastUpdated 2026-12-09 (a pairwise row starts with sealedSenderVersion (0x03, Sealed Sender v3)). Earlier 2026-11-21 (no autoAccept). Earlier 2026-11-20 (the runtime takes the server keys this build trusts)
+/// @lastUpdated 2026-12-22 (audit fixes: the fakes follow the changed interfaces). Earlier 2026-12-09 (a pairwise row starts with sealedSenderVersion (0x03, Sealed Sender v3)). Earlier 2026-11-21 (no autoAccept). Earlier 2026-11-20 (the runtime takes the server keys this build trusts)
 ///
 /// @functions
 ///  - main(): restore through a pump, a backup route that fails, leaving
@@ -73,6 +73,15 @@ class _Sink implements Gv2MessageSink {
     required String groupId,
     required int beforeMs,
     required String bySnowId,
+  }) async {}
+
+  @override
+  Future<void> lost({
+    required String groupId,
+    required String localMessageId,
+    required String senderSnowId,
+    required int sentAtMs,
+    required int receivedAtMs,
   }) async {}
 
   @override

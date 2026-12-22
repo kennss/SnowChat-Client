@@ -3,7 +3,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-04-01
-/// @lastUpdated 2026-12-01 (SC-37: "viewing" is one predicate — isConversationActive is true only
+/// @lastUpdated 2026-12-22 (errors are logged by kind only). Earlier 2026-12-01 (SC-37: "viewing" is one predicate — isConversationActive is true only
 ///              while a ChatScreen of the conversation is mounted, its route is uncovered (only
 ///              popups above it — attachRoute), the app is resumed, the lock is open and the app is
 ///              not over the keyguard; markIfViewing() / markViewingAsRead() for the four mark-read
@@ -33,6 +33,7 @@ import '../../../core/storage/daos/message_dao.dart';
 import '../../../core/storage/database.dart';
 import 'expiring_message_manager.dart';
 import '../../../core/diagnostics/log_ref.dart';
+import '../../../core/errors/device_failure.dart' show errorLabel;
 
 /// Dart implementation of Signal's MarkReadHelper.
 /// Bound to the ChatScreen Widget lifecycle (initState/dispose).
@@ -196,7 +197,7 @@ class MarkReadHelper {
           unawaited(_e2eeHandler
               .sendSealedReadReceipt(recipientId: peer, readIds: receiptIds)
               .catchError((Object e) {
-            debugPrint('[MarkReadHelper] sealed read receipt failed (dropped): $e');
+            debugPrint('[MarkReadHelper] sealed read receipt failed (dropped): ${errorLabel(e)}');
           }));
         }
         debugPrint('[MarkReadHelper] Marked ${marked.length} messages as read');
@@ -214,7 +215,7 @@ class MarkReadHelper {
         onMarkedRead?.call(marked);
       }
     } catch (e) {
-      debugPrint('[MarkReadHelper] markRead failed: $e');
+      debugPrint('[MarkReadHelper] markRead failed: ${errorLabel(e)}');
     }
   }
 

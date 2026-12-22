@@ -7,7 +7,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-03-29
-/// @lastUpdated 2026-12-15 (W-20 D1: on 409 IDENTITY_KEY_TAKEN — another account holds this device's identity key —
+/// @lastUpdated 2026-12-22 (the proof of the account's epoch floor is handed on — P-06). Earlier 2026-12-15 (W-20 D1: on 409 IDENTITY_KEY_TAKEN — another account holds this device's identity key —
 ///              the Signal identity is replaced (replaceSignalIdentity) and the login tried once more).
 ///              Earlier 2026-12-09 (authenticate(): 403 ACCOUNT_SUSPENDED → accountSuspended + AccountSuspended — stage 3-3).
 ///              Earlier 2026-12-09 (register() on an organisation build: proof v2 with the kept enrolment; the invite key
@@ -322,7 +322,8 @@ class AuthService {
     // self-check right after initialize().
     try {
       await identityManager.recordAccountMaxBindingEpoch(
-          verifyData['accountMaxIdentityBindingEpoch']);
+          verifyData['accountMaxIdentityBindingEpoch'],
+          proof: verifyData['accountMaxIdentityBinding']);
       if (verifyData['bindingAccepted'] == false) {
         debugPrint('[AuthService] login binding soft-rejected '
             '(${verifyData['bindingRejectReason']}) — self-check will repair');

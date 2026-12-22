@@ -4,7 +4,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-03-31
-/// @lastUpdated 2026-12-11 (QA-17: an acted-on "you" is lower case; QA-8: an acted-on account nobody here knows reads "someone"). Earlier 2026-12-09 (a group line falls back to the names written with it — byName / aboutName, I-8 — before a short snowId). Earlier 2026-12-07 (_PeerRenamedLine: a 1:1 peer's rename — "<from> changed their name to <to>", the
+/// @lastUpdated 2026-12-22 (the placeholder of a 1:1 message says that it cannot be opened (P-17, design 2026-12-22-audit-fixes-design §3.6)). Earlier 2026-12-11 (QA-17: an acted-on "you" is lower case; QA-8: an acted-on account nobody here knows reads "someone"). Earlier 2026-12-09 (a group line falls back to the names written with it — byName / aboutName, I-8 — before a short snowId). Earlier 2026-12-07 (_PeerRenamedLine: a 1:1 peer's rename — "<from> changed their name to <to>", the
 ///              name this user gives the peer first when there is one, "Same account — SnowChat ID
 ///              unchanged" under it; a tap opens the safety number — design
 ///              2026-12-07-nickname-rename-notice-alias §3).
@@ -158,7 +158,8 @@ class SystemMessageBubble extends StatelessWidget {
                   _decodeMetadata()['gv2Waiting'] == true
                       ? 'This message cannot be read yet. It appears once '
                           'its sender is back online.'
-                      : 'Waiting for this message. This may take a moment.',
+                      // P-17: nothing brings it back by itself.
+                      : "This message can't be opened. Ask the sender to send it again.",
                   style: TextStyle(
                     color: SnowColors.textTertiary.withValues(alpha: 0.9),
                     fontSize: 13,

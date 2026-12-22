@@ -15,7 +15,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-11-20
-/// @lastUpdated 2026-12-06 (SC-58: in a 1:1, typing_stop goes out only after a typing_start did — nothing with the switch
+/// @lastUpdated 2026-12-22 (audit fixes: the fakes follow the changed interfaces). Earlier 2026-12-06 (SC-58: in a 1:1, typing_stop goes out only after a typing_start did — nothing with the switch
 ///              off, nothing for a start whose switch read resolved after the stop). Earlier 2026-12-01 (SC-39: the fakes take the link preview argument). Earlier 2026-11-22 (a settled 1:1 message is not shown twice). Earlier 2026-11-22 (no status-event case: the chat no longer listens to them). Earlier 2026-11-21 (P5.6: a refused file leaves no plaintext copy; P5.6: a failed clear / leave / end leaves the disappearing-message timers running). Earlier 2026-11-21 (onUserWrote: a 1:1 message the user writes vouches for its peer). Earlier 2026-11-20 (v1 groups removed: the chat has no message_deleted listener of its own)
 ///
 /// @functions
@@ -366,7 +366,6 @@ void main() {
     addTearDown(db.close);
     final expiring = ExpiringMessageManager(
       messageDao: db.messageDao,
-      attachmentDao: db.attachmentDao,
     );
     addTearDown(expiring.dispose);
     repo.expiring = expiring;

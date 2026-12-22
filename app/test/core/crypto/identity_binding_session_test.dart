@@ -8,7 +8,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-11-10
-/// @lastUpdated 2026-12-10 (no directory lookup on receive: a binding-less prekey message is refused at once —
+/// @lastUpdated 2026-12-22 (archiveSession, deleteSession is gone). Earlier 2026-12-10 (no directory lookup on receive: a binding-less prekey message is refused at once —
 ///              Sealed Sender v3 §15.8). Earlier 2026-11-29 (A-14: decrypt takes the sealed certificate's identity key — certifiedIdentityKey). Earlier 2026-11-20 (bindings always mandatory: the legacy TOFU cases became refusals — an
 ///              unbound bundle / binding-less sender is refused and nothing is recorded)
 ///
@@ -117,7 +117,7 @@ void main() {
             binding: bob.bindingFor(epoch: 1000),
             accountPublicKey: bob.accountPub),
       );
-      await alice.signal.deleteSession(bob.snowId, _devB);
+      await alice.signal.archiveSession(bob.snowId, _devB);
       await expectLater(
         alice.signal.createSession(
           recipientId: bob.snowId,

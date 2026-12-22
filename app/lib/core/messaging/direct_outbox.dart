@@ -11,7 +11,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-11-21
-/// @lastUpdated 2026-12-11 (QA-25: a send whose session cannot be set up because the account does not exist (RecipientAccountNotFound) is refused at once and the friend list told, not retried for good). Earlier 2026-12-08 (enqueueControl(): any sealed control, e.g. a community join request). Earlier 2026-12-01 (SC-39 §2.1: a text message may carry the link preview its sender built while writing —
+/// @lastUpdated 2026-12-22 (an answer that is not a map is tried later; the kept copies go once the job is gone from the database; what this device could not write is tried again with the usual waits, also without a reconnect; the status of a sent message and the end of its job are one commit). Earlier 2026-12-22 (the kept copy of a message that was deleted while it waited goes with its job). Earlier 2026-12-22 (a kept copy that is there but cannot be read is tried later, not refused (design 2026-12-22-audit-fixes-design §3.4)). Earlier 2026-12-11 (QA-25: a send whose session cannot be set up because the account does not exist (RecipientAccountNotFound) is refused at once and the friend list told, not retried for good). Earlier 2026-12-08 (enqueueControl(): any sealed control, e.g. a community join request). Earlier 2026-12-01 (SC-39 §2.1: a text message may carry the link preview its sender built while writing —
 ///              enqueueText drops the preview (never the message) when the message would not fit with it, keeps it
 ///              in the row's metadata and the job, and every send of the job (retries, retry()) uses that stored
 ///              preview — nothing is fetched again). Earlier 2026-12-01 (SC-40 §2.2: a message too large to seal fails at once instead of being queued; a reply
@@ -81,6 +81,7 @@ import '../contacts/contact_notice.dart';
 import '../contacts/name_cert_service.dart';
 import '../contacts/name_certificate.dart';
 import '../crypto/encrypted_message_handler.dart';
+import '../errors/device_failure.dart' show errorLabel;
 import '../link_preview/link_preview.dart';
 import '../network/account_not_found.dart';
 import '../text/text_limits.dart';
@@ -89,6 +90,7 @@ import '../crypto/identity_binding.dart';
 import '../crypto/identity_binding_exception.dart';
 import '../crypto/signal_protocol_service.dart' show SignalProtocolException;
 import '../storage/daos/attachment_dao.dart';
+import '../storage/local_file_protection.dart' show AttachmentStorage;
 import '../storage/daos/direct_outbox_dao.dart';
 import '../storage/daos/message_dao.dart';
 import '../storage/database.dart';
@@ -197,6 +199,9 @@ class DirectOutbox {
   bool _started = false;
   bool _stopped = false;
   bool _draining = false;
+
+  /// Passes in a row this device could not finish (disk, database).
+  int _failures = 0;
   bool _drainAgain = false;
   Future<void>? _drainDone;
 
@@ -239,7 +244,11 @@ class DirectOutbox {
     _connectionSub = _connectionChanges.listen((connected) {
       if (!connected) return;
       unawaited(() async {
-        await _jobs.retryAllNow();
+        try {
+          await _jobs.retryAllNow();
+        } catch (e) {
+          debugPrint('[DirectOutbox] the waits not ended: ${errorLabel(e)}');
+        }
         await drain();
       }());
     });
@@ -446,12 +455,14 @@ class DirectOutbox {
   /// an unblock). Never throws.
   Future<void> dropPeer(String peer) async {
     try {
-      for (final job in await _jobs.forPeer(peer)) {
+      final jobs = await _jobs.forPeer(peer);
+      for (final job in jobs) {
         if (job.kind != controlKind) {
           await _messages.updateOutgoingStatus(job.messageId, 'failed');
         }
       }
       await _jobs.removeForPeer(peer);
+      await _dropFiles(jobs);
     } catch (e) {
       debugPrint('[DirectOutbox] jobs of a blocked account not dropped: '
           '${e.runtimeType}');
@@ -572,10 +583,13 @@ class DirectOutbox {
       while (!_stopped) {
         _drainAgain = false;
         final progressed = await _pass();
+        _failures = 0;
         if (!progressed && !_drainAgain) break;
       }
     } catch (e) {
-      debugPrint('[DirectOutbox] drain failed: ${e.runtimeType}');
+      // This device could not read or write its jobs: tried again soon (_armTimer), also without a reconnect.
+      _failures++;
+      debugPrint('[DirectOutbox] drain failed: ${errorLabel(e)}');
     } finally {
       _draining = false;
       await _armTimer();
@@ -600,7 +614,14 @@ class DirectOutbox {
       if (!peersSeen.add(job.peer)) continue;
       if (job.nextAttemptAtMs > now) continue;
       if (!_isConnected()) continue;
-      final outcome = await _attempt(job);
+      DirectSendOutcome outcome;
+      try {
+        outcome = await _attempt(job);
+      } catch (e) {
+        // This device failed. A message the server took goes out once more: the server and the peer know its id.
+        debugPrint('[DirectOutbox] ${job.messageId} not finished (${errorLabel(e)}) — later');
+        outcome = DirectSendOutcome.later;
+      }
       switch (outcome) {
         case DirectSendOutcome.done:
           progressed = true;
@@ -628,6 +649,8 @@ class DirectOutbox {
     // server's id already (a status event swapped it): nothing to send.
     if (await _messages.getMessageById(job.messageId) == null) {
       await _jobs.remove(job.messageId);
+      final kept = (jsonDecode(job.payload) as Map)['relativePath'];
+      if (kept is String) await AttachmentStorage.deleteStored([kept], usedNames: _attachments.usedFileNames);
       return DirectSendOutcome.done;
     }
     final kind = MessageType.values.asNameMap()[job.kind];
@@ -660,8 +683,10 @@ class DirectOutbox {
         return (null, DirectSendOutcome.refused);
       }
       bytes = await file.readAsBytes();
-    } on FileSystemException {
-      return (null, DirectSendOutcome.refused);
+    } on FileSystemException catch (e) {
+      // It is there; this device cannot read it now.
+      debugPrint('[DirectOutbox] ${job.messageId} kept copy not read (${errorLabel(e)}) — later');
+      return (null, DirectSendOutcome.later);
     }
     final String fileId;
     final EncryptedFileResult enc;
@@ -712,7 +737,9 @@ class DirectOutbox {
         if (!ack.isCompleted) ack.complete(response);
       } else {
         // An ack after the wait gave up still settles the message.
-        unawaited(_settle(job.messageId, response));
+        unawaited(_settle(job.messageId, response).catchError((Object e) {
+          debugPrint('[DirectOutbox] ${job.messageId} late ack not stored (${errorLabel(e)})'); // the job stays
+        }));
       }
     }
 
@@ -770,11 +797,11 @@ class DirectOutbox {
 
     final response = await ack.future.timeout(ackTimeout, onTimeout: () => null);
     waiting = false;
-    if (response == null) {
+    if (response is! Map) {
       debugPrint('[DirectOutbox] ${job.messageId} no ack in time — later');
       return DirectSendOutcome.later;
     }
-    final error = response is Map ? response['error'] : null;
+    final error = response['error'];
     if (error != null) {
       final code = error is Map ? error['code'] as String? : null;
       debugPrint('[DirectOutbox] ${job.messageId} refused by the server ($code)');
@@ -903,24 +930,35 @@ class DirectOutbox {
   }
 
   /// The server took [messageId] ([response] is its ack): the row takes the
-  /// server's id (with its attachment and expiry timer) and `sent`, and the
-  /// job ends. Idempotent — a status event may have swapped the id first.
+  /// server's id (its attachment and expiry timer too) and `sent`, and the
+  /// job ends — both or neither: a row that still reads `sending` keeps its
+  /// job. Idempotent — a status event may have swapped the id first.
   Future<void> _settle(String messageId, Object? response) async {
     if (response is! Map || response['error'] != null) return;
-    final serverId = response['messageId'];
-    try {
-      if (serverId is String && serverId.isNotEmpty) {
-        await _attachments.updateMessageId(messageId, serverId);
-        await _messages.updateOutgoingStatus(messageId, 'sent',
-            serverMessageId: serverId);
-        _expiring?.rekey(messageId, serverId);
-      } else {
-        // Taken without a row (a recipient that cannot receive this kind).
-        await _messages.updateOutgoingStatus(messageId, 'sent');
-      }
-    } finally {
+    final id = response['messageId'];
+    // None: taken without a row (a recipient that cannot receive this kind).
+    final serverId = id is String && id.isNotEmpty ? id : null;
+    final job = await _jobs.job(messageId);
+    await _jobs.transaction(() async {
+      await _messages.updateOutgoingStatus(messageId, 'sent', serverMessageId: serverId);
       await _jobs.remove(messageId);
+    });
+    if (serverId != null) _expiring?.rekey(messageId, serverId);
+    await _dropFiles([?job]);
+  }
+
+  /// The kept copies of the attachments [ended] jobs named: they go when nothing else names them — the message was
+  /// deleted while its send waited. Call it once the jobs are gone.
+  Future<void> _dropFiles(Iterable<DirectOutboxRow> ended) async {
+    final paths = <String>[];
+    for (final job in ended) {
+      try {
+        if ((jsonDecode(job.payload) as Map)['relativePath'] case final String path) paths.add(path);
+      } catch (_) {
+        // No payload to read: no file it names.
+      }
     }
+    await AttachmentStorage.deleteStored(paths, usedNames: _attachments.usedFileNames);
   }
 
   /// [job] ends without the server having taken it: a message row reads
@@ -930,6 +968,7 @@ class DirectOutbox {
       await _messages.updateOutgoingStatus(job.messageId, 'failed');
     }
     await _jobs.remove(job.messageId);
+    await _dropFiles([job]);
   }
 
   /// Wake up for what is due next: a postponed peer head (only while
@@ -940,8 +979,15 @@ class DirectOutbox {
     _timer?.cancel();
     _timer = null;
     if (_stopped) return;
-    final jobs = await _jobs.allJobs();
-    if (jobs.isEmpty) return;
+    final List<DirectOutboxRow> jobs;
+    try {
+      jobs = await _jobs.allJobs();
+    } catch (e) {
+      if (_failures == 0) _failures = 1;
+      _timer = Timer(backoff(_failures), () => unawaited(drain()));
+      return;
+    }
+    if (_stopped || jobs.isEmpty) return;
     final now = _nowMs;
     // The age limit of every job is a deadline in any case.
     var next = jobs
@@ -951,10 +997,15 @@ class DirectOutbox {
       final heads = <String>{};
       for (final j in jobs) {
         if (!heads.add(j.peer)) continue;
-        if (j.nextAttemptAtMs > now && j.nextAttemptAtMs < next) {
+        // One that became due during the pass counts too.
+        if (j.nextAttemptAtMs < next) {
           next = j.nextAttemptAtMs;
         }
       }
+    }
+    if (_failures > 0) {
+      final retry = now + backoff(_failures).inMilliseconds;
+      if (retry < next) next = retry;
     }
     var delay = Duration(milliseconds: next - now);
     if (delay < _minWake) delay = _minWake;

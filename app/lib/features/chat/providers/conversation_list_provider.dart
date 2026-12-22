@@ -3,7 +3,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-03-29
-/// @lastUpdated 2026-12-11 (QA-7: markOpenedEmpty() / discardIfStillEmpty() — a direct conversation made only to open its chat goes again when the chat closes with nothing written). Earlier 2026-12-08 (no community kick listener — communities left the server; the Communities tab reads this device's rosters). Earlier 2026-11-23 (no account, conversation or community id in a log line — logRef). Earlier 2026-11-22 (no account or conversation id in a log line — logRef; a pending chat
+/// @lastUpdated 2026-12-22 (design 2026-12-22-audit-fixes-design §3.1, §3.4: the queue is drained once the Signal layer is ready; applyPeerChatDeletion only updates the list — the queue owns the rows and the session). Earlier 2026-12-11 (QA-7: markOpenedEmpty() / discardIfStillEmpty() — a direct conversation made only to open its chat goes again when the chat closes with nothing written). Earlier 2026-12-08 (no community kick listener — communities left the server; the Communities tab reads this device's rosters). Earlier 2026-11-23 (no account, conversation or community id in a log line — logRef). Earlier 2026-11-22 (no account or conversation id in a log line — logRef; a pending chat
 ///              deletion the server answers with 404 USER_NOT_FOUND — the peer is gone — or 400 —
 ///              it will never take it — is settled instead of tried on every start). Earlier 2026-11-22 (friend graph off the server: a 1:1 peer's name comes from this device —
 ///              its contact row or its verified name certificate (NameCertService) — never from
@@ -56,6 +56,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../app/providers.dart';
 import '../../../core/contacts/name_cert_service.dart';
+import '../../../core/errors/device_failure.dart' show errorLabel;
 import '../../../core/network/api_endpoints.dart';
 // Phase 6: drift import is needed only for the drift-generated Conversation
 // row type, aliased as `db` to avoid colliding with the in-memory model
@@ -82,7 +83,7 @@ Future<Set<String>> loadDeletedConvIds(SecureStorageService storage) async {
     final ids = (jsonDecode(raw) as List).cast<String>();
     return ids.toSet();
   } catch (e) {
-    debugPrint('[Tombstone] loadDeletedConvIds failed: $e');
+    debugPrint('[Tombstone] loadDeletedConvIds failed: ${errorLabel(e)}');
     return {};
   }
 }
@@ -95,7 +96,7 @@ Future<void> addDeletedConvId(SecureStorageService storage, String id) async {
     await storage.write(_tombstoneKey, jsonEncode(ids.toList()));
     debugPrint('[Tombstone] ADDED (total=${ids.length})');
   } catch (e) {
-    debugPrint('[Tombstone] addDeletedConvId failed: $e');
+    debugPrint('[Tombstone] addDeletedConvId failed: ${errorLabel(e)}');
   }
 }
 
@@ -111,7 +112,7 @@ Future<void> removeDeletedConvId(SecureStorageService storage, String id) async 
     }
     debugPrint('[Tombstone] REMOVED: $id (remaining=${ids.length})');
   } catch (e) {
-    debugPrint('[Tombstone] removeDeletedConvId failed: $e');
+    debugPrint('[Tombstone] removeDeletedConvId failed: ${errorLabel(e)}');
   }
 }
 
@@ -302,7 +303,7 @@ class ConversationListNotifier extends StateNotifier<List<Conversation>> {
       // depend on this callback being wired yet). Only in-memory state left.
       debugPrint('[ConversationList] sealed delete_chat from ${logRef(peerSnowId)} '
           '(room=${logRef(roomId)})');
-      removeConversation(roomId);
+      applyPeerChatDeletion(roomId);
     };
 
     // Group protocol v2: a group changed on this device (created, joined,
@@ -440,7 +441,7 @@ class ConversationListNotifier extends StateNotifier<List<Conversation>> {
       }
       state = newList;
     } catch (e) {
-      debugPrint('[ConversationList] refreshPreviewAfterDelete failed: $e');
+      debugPrint('[ConversationList] refreshPreviewAfterDelete failed: ${errorLabel(e)}');
     }
   }
 
@@ -480,7 +481,7 @@ class ConversationListNotifier extends StateNotifier<List<Conversation>> {
       debugPrint('[ConversationList] hydrated ${fresh.length} '
           'conversation(s) from drift cache (offline-first)');
     } catch (e) {
-      debugPrint('[ConversationList] cache hydrate failed (non-fatal): $e');
+      debugPrint('[ConversationList] cache hydrate failed (non-fatal): ${errorLabel(e)}');
     }
   }
 
@@ -573,28 +574,37 @@ class ConversationListNotifier extends StateNotifier<List<Conversation>> {
           (b.lastMessageTime ?? b.createdAt)
               .compareTo(a.lastMessageTime ?? a.createdAt));
 
+      // E2EE first: the queue opens nothing until the Signal layer is ready
+      // (design 2026-12-22-audit-fixes-design §3.1). Its server checks go on
+      // beside the drain; without them messages still open. Non-fatal: a
+      // layer that is not ready tries again by itself.
+      final sessions = _ref.read(signalSessionManagerProvider);
+      final started = sessions.initialize().catchError((Object e) {
+        debugPrint('[ConversationList] E2EE init failed (non-fatal): ${errorLabel(e)}');
+      });
+      await Future.any([sessions.whenReady, started]);
+
       // Signal pattern: Message Drain — fetch pending messages for all conversations
       // and process via insertIncomingMessage to build accurate local unread counts.
-      await _drainPendingMessages();
+      if (sessions.isInitialized) {
+        await _drainPendingMessages();
+      } else {
+        unawaited(sessions.whenReady.then((_) async {
+          if (mounted) await _drainPendingMessages();
+        }));
+      }
 
       // Signal pattern: ExpiringMessageManager — load pending expirations
       // and schedule timers (deletes expired messages, schedules remaining).
       _ref.read(expiringMessageManagerProvider).initialize();
 
-      // E2EE: Initialize Signal session manager — restore sessions,
-      // check/replenish pre-keys on server. Non-fatal: if it fails,
-      // messages will be marked as failed (not silently sent as plaintext).
-      try {
-        await _ref.read(signalSessionManagerProvider).initialize();
-      } catch (e) {
-        debugPrint('[ConversationList] E2EE init failed (non-fatal): $e');
-      }
+      await started;
 
       // Retry server DELETE for conversations that were locally deleted but
       // whose server-side deletion failed previously. Fire-and-forget.
       unawaited(_retryPendingDeletions());
     } catch (e) {
-      debugPrint('[ConversationList] Failed to load from server: $e');
+      debugPrint('[ConversationList] Failed to load from server: ${errorLabel(e)}');
       // Keep current state as fallback — the Drift cache hydrated at startup
       // (and re-attempted on each reconnect while !_serverLoaded) stays visible;
       // we never clear it here, so a transient failure no longer shows empty.
@@ -633,7 +643,7 @@ class ConversationListNotifier extends StateNotifier<List<Conversation>> {
       );
     } catch (e) {
       debugPrint('[ConversationList] addConversation drift mirror failed for '
-          '${logRef(conversation.id)}: $e');
+          '${logRef(conversation.id)}: ${errorLabel(e)}');
     }
   }
 
@@ -719,8 +729,10 @@ class ConversationListNotifier extends StateNotifier<List<Conversation>> {
     }
   }
 
-  /// Wipe this device's copy of the 1:1 room with [peerSnowId], which the
-  /// peer deleted. The room id is the peer's snowId.
+  /// The 1:1 room with [peerSnowId], which the peer deleted, leaves the list.
+  /// The room id is the peer's snowId. Its rows and the session are gone by
+  /// now: the queue removed them with the control's record
+  /// (MessageQueue._applyDeleteChat).
   ///
   /// Called by MessageQueue.onPeerDeletedChat, fed by the peer's sealed
   /// delete-chat control — the only signal of a deletion (2026-11-21: the
@@ -728,30 +740,7 @@ class ConversationListNotifier extends StateNotifier<List<Conversation>> {
   /// and it raced ahead of the control and wiped the session the control
   /// was encrypted on). Queued like any message, so it also reaches a device
   /// that was offline when the peer deleted. Idempotent.
-  ///
-  /// 2026-05-04: the Signal SessionStore is wiped too. The peer deleting the
-  /// chat means both sides want a fresh start; keeping the session makes the
-  /// next exchange ratchet against stale state and spin the session_reset
-  /// loop (mirrors deleteConversationLocally's fix).
-  Future<void> applyPeerChatDeletion(String peerSnowId) async {
-    // Remove from drift DB (messages + conversation row)
-    try {
-      await _ref.read(conversationDaoProvider).deleteConversation(peerSnowId);
-    } catch (e) {
-      debugPrint('[ConversationList] chat_deleted drift cleanup failed: $e');
-    }
-
-    // Wipe the Signal session so the next contact bootstraps a fresh X3DH
-    // instead of a stale ratchet.
-    try {
-      final sessionMgr = _ref.read(signalSessionManagerProvider);
-      await sessionMgr.deleteSessionForPeer(peerSnowId);
-    } catch (e) {
-      debugPrint('[ConversationList] chat_deleted signal session wipe '
-          'for ${logRef(peerSnowId)} failed: $e');
-    }
-
-    // Remove from in-memory state
+  void applyPeerChatDeletion(String peerSnowId) {
     if (!mounted) return;
     removeConversation(peerSnowId);
     _peerDeletedChats.add(peerSnowId);
@@ -953,8 +942,8 @@ class ConversationListNotifier extends StateNotifier<List<Conversation>> {
                 .compareTo(a.lastMessageTime ?? a.createdAt));
         state = merged;
       }
-    } catch (e, st) {
-      debugPrint('[DRAIN] FAILED: $e\n$st');
+    } catch (e) {
+      debugPrint('[DRAIN] FAILED: ${errorLabel(e)}');
     }
   }
 

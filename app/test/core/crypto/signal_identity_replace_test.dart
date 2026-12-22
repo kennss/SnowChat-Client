@@ -7,7 +7,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-12-15
-/// @lastUpdated 2026-12-15
+/// @lastUpdated 2026-12-22 (the state is in SignalStateStore). Earlier 2026-12-15
 ///
 /// @functions
 ///  - main(): the cases above
@@ -15,19 +15,18 @@
 ///    temporary directory (as session_manager_archive_test.dart); the server is not reachable
 library;
 
-import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:snowchat/core/crypto/identity_manager.dart';
-import 'package:snowchat/core/crypto/session_store.dart';
 import 'package:snowchat/core/crypto/signal_protocol_service.dart';
 import 'package:snowchat/core/crypto/signal_session_manager.dart';
 import 'package:snowchat/core/crypto/verified_identity_store.dart';
 import 'package:snowchat/core/network/api_client.dart';
 
 import 'identity_test_support.dart';
+import 'memory_state_store.dart';
 
 const _epoch = 1000;
 
@@ -49,14 +48,6 @@ class _OfflineApi extends Fake implements ApiClient {
   Future<Response<T>> put<T>(String path, {dynamic data}) async => _fail(path);
 }
 
-class _SessionStore extends Fake implements SessionStore {
-  @override
-  Future<void> initialize() async {}
-
-  @override
-  Future<void> deleteAll() async {}
-}
-
 class _Device {
   _Device._(this.identity, this.manager);
   final IdentityManager identity;
@@ -65,8 +56,8 @@ class _Device {
   SignalProtocolService get signal => manager.signal;
 
   /// One run of the app on [storage]: the account (made the first time) and its Signal identity.
-  static Future<_Device> start(InMemorySecureStorage storage, String storePath) async {
-    final signal = SignalProtocolService(identityStore: VerifiedIdentityStore(storage));
+  static Future<_Device> start(InMemorySecureStorage storage, MemorySignalStateStore state) async {
+    final signal = SignalProtocolService(identityStore: VerifiedIdentityStore(storage), stateStore: state);
     final identity = IdentityManager(storage)..setSignalService(signal);
     if (!await identity.hasIdentity()) {
       await identity.createIdentity();
@@ -78,8 +69,6 @@ class _Device {
       apiClient: _OfflineApi(),
       secureStorage: storage,
       identityManager: identity,
-      sessionStore: _SessionStore(),
-      sessionStorePath: () async => storePath,
     );
     return _Device._(identity, manager);
   }
@@ -92,19 +81,16 @@ class _Device {
 }
 
 void main() {
-  late Directory dir;
-  late String storePath;
+  late MemorySignalStateStore state;
   late InMemorySecureStorage storage;
 
   setUp(() {
-    dir = Directory.systemTemp.createTempSync('signal_identity_replace');
-    storePath = '${dir.path}/signal_session_store.bin';
+    state = MemorySignalStateStore();
     storage = InMemorySecureStorage();
   });
-  tearDown(() => dir.deleteSync(recursive: true));
 
   test('W-21: an account made again on this install gets a new Ed25519 key', () async {
-    final signal = SignalProtocolService(identityStore: VerifiedIdentityStore(storage));
+    final signal = SignalProtocolService(identityStore: VerifiedIdentityStore(storage), stateStore: state);
     final identity = IdentityManager(storage)..setSignalService(signal);
     await identity.createIdentity();
     await identity.generateSignalIdentityKey();
@@ -134,7 +120,7 @@ void main() {
 
   test('W-20 D1: replaceSignalIdentity makes new keys, drops the sessions, keeps the account', () async {
     final bob = await TestParty.create(seedByte: 2, deviceId: '22222222-2222-4222-8222-222222222222');
-    final device = await _Device.start(storage, storePath);
+    final device = await _Device.start(storage, state);
     await device.manager.initialize();
     expect(device.manager.isInitialized, isTrue);
     await device.connect(bob);
@@ -160,8 +146,8 @@ void main() {
     expect(binding!.covers(deviceId: storage.data['device_id']!, ik: ik2!, edKey: ed2!), isTrue,
         reason: 'type-2 messages carry a binding over the new keys');
 
-    // The next run of the app opens the store sealed under the new key.
-    final restarted = await _Device.start(storage, storePath);
+    // The next run of the app opens the store of the new identity.
+    final restarted = await _Device.start(storage, state);
     await restarted.manager.initialize();
     expect(restarted.manager.isInitialized, isTrue);
     expect(restarted.signal.identityPublicKey, equals(ik2));

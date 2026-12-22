@@ -5,7 +5,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-12-15
-/// @lastUpdated 2026-12-15
+/// @lastUpdated 2026-12-22 (the state is in SignalStateStore). Earlier 2026-12-15
 ///
 /// @functions
 ///  - main(): the cases above
@@ -24,6 +24,7 @@ import 'package:snowchat/core/network/api_endpoints.dart';
 import 'package:snowchat/core/network/auth_service.dart';
 
 import '../crypto/identity_test_support.dart';
+import '../crypto/memory_state_store.dart';
 
 /// A JWT the token code can read (only its exp claim is decoded).
 String _jwt() {
@@ -82,7 +83,10 @@ void main() {
   setUp(() async {
     storage = InMemorySecureStorage();
     identity = IdentityManager(storage)
-      ..setSignalService(SignalProtocolService(identityStore: VerifiedIdentityStore(storage)));
+      ..setSignalService(SignalProtocolService(
+        identityStore: VerifiedIdentityStore(storage),
+        stateStore: MemorySignalStateStore(),
+      ));
     await identity.createIdentity();
     await identity.generateSignalIdentityKey();
     replacements = 0;

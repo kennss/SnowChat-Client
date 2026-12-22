@@ -10,7 +10,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-11-21
-/// @lastUpdated 2026-12-10 (R-06: a blocked or refused sender's kept plaintext is forgotten (F-11); a payload that
+/// @lastUpdated 2026-12-22 (P-11: a payload names its recipient; P-19: a device failure reaches the queue as it is). Earlier 2026-12-10 (R-06: a blocked or refused sender's kept plaintext is forgotten (F-11); a payload that
 ///              does not parse is refused, forgotten, and carries its sender (F-11); a malformed Double Ratchet
 ///              message is SealedMalformedException, never an attributed failure (A1); a copy carries its sender
 ///              (F-08); sealedSenderOf unseals only). Earlier 2026-12-10 (the kept plaintext of a copy is processed — §15.3). Earlier 2026-12-09 (Sealed Sender v3 failures: not unsealed, attributed or not, a copy, a blocked account). Earlier 2026-12-09 (Sealed Sender v3: seal takes the sending identity; unseal the receiving one and the context; certificates for an identity key). Earlier 2026-11-29 (A-14: decrypt takes the sealed certificate's identity key — certifiedIdentityKey). Earlier 2026-11-27 (an older build's wallet transfer notices are unknown types). Earlier
@@ -31,8 +31,10 @@ import 'package:snowchat/core/blocking/block_list.dart';
 import 'package:snowchat/core/crypto/double_ratchet.dart' show DuplicateMessageException;
 import 'package:snowchat/core/crypto/encrypted_message_handler.dart';
 import 'package:snowchat/core/crypto/sealed_sender.dart';
+import 'package:snowchat/core/crypto/sender_certificate_manager.dart' show OwnAddress;
 import 'package:snowchat/core/crypto/signal_protocol_service.dart';
 import 'package:snowchat/core/crypto/signal_session_manager.dart';
+import 'package:snowchat/core/crypto/signal_state_store.dart' show SignalStoreUnavailable;
 import 'package:snowchat/core/network/socket_manager.dart';
 
 import '../group_v2/gv2_session_support.dart' show gv2TestCertificate;
@@ -45,6 +47,9 @@ class _Sessions extends Fake implements SignalSessionManager {
   int decrypts = 0;
   Map<String, dynamic> payload = {'text': 'hello', 'type': 'text'};
   _Sessions(this.me);
+
+  @override
+  Future<OwnAddress> ownAddress() async => (snowId: me.snowId, deviceId: me.deviceId);
 
   @override
   SignalProtocolService get signal => me.signal;
@@ -151,6 +156,24 @@ void main() {
     final message = await handler.decryptSealedMessage(sealedFromBob('m1'));
     expect(message.senderSnowchatId, bob.snowId);
     expect(message.plaintext, 'hello');
+  });
+
+  test('P-11: a payload for another account is refused; one for this account, or none named (builds up to 1031), '
+      'is read', () async {
+    sessions.payload = {'text': 'hello', 'type': 'text', 'to': bob.snowId};
+    await expectLater(handler.decryptSealedMessage(sealedFromBob('t1')), throwsA(isA<SealedPayloadRefusedException>()));
+    sessions.payload = {'text': 'hello', 'type': 'text', 'to': me.snowId};
+    expect((await handler.decryptSealedMessage(sealedFromBob('t2'))).plaintext, 'hello');
+  });
+
+  test('a failure of this device, or one nobody knows, reaches the queue as it is', () async {
+    for (final e in <Object>[const SignalStoreUnavailable('disk'), StateError('surprise')]) {
+      sessions.failWith = e;
+      await expectLater(handler.decryptSealedMessage(sealedFromBob('d1')), throwsA(same(e)));
+    }
+    expect(sessions.asked, isEmpty, reason: 'nothing is asked in the name of the sender');
+    sessions.failWith = const SignalProtocolException('x', code: noSessionOpensCode);
+    await expectLater(handler.decryptSealedMessage(sealedFromBob('d2')), throwsA(isA<SealedDecryptException>()));
   });
 
   test('a sealed envelope from a blocked account: decrypted, then refused '

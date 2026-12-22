@@ -9,7 +9,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-12-01
-/// @lastUpdated 2026-12-10 (R-06 F-09: replays at +49 h and +15 days; the retention is twice the largest Sealed Sender
+/// @lastUpdated 2026-12-22 (the state is in a store, time is TrustedTime; a refused message is refused again until it was shown). Earlier 2026-12-10 (R-06 F-09: replays at +49 h and +15 days; the retention is twice the largest Sealed Sender
 ///              window). Earlier 2026-12-09 (F-14: alreadySeen — a copy of an opened message vs a message the state cannot open). Earlier 2026-12-09 (a refused replay leaves the live session able to open the next message)
 ///
 /// @functions
@@ -18,12 +18,13 @@
 library;
 
 import 'dart:convert';
-import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:snowchat/core/crypto/sealed_sender.dart' show sealedMaxWindowMs;
+import 'package:snowchat/core/crypto/signal_peer_state.dart' show SignalLimits;
 import 'package:snowchat/core/crypto/signal_protocol_service.dart';
+import 'package:snowchat/core/time/trusted_time.dart';
 
 import 'identity_test_support.dart';
 
@@ -38,17 +39,17 @@ void main() {
   var epoch = 5000;
 
   setUp(() async {
-    SignalProtocolService.clock = DateTime.now;
+    setTestTime(DateTime.utc(2026, 12, 22));
     alice = await TestParty.create(seedByte: 1, deviceId: _devA);
     bob = await TestParty.create(seedByte: 2, deviceId: _devB);
   });
 
-  tearDown(() => SignalProtocolService.clock = DateTime.now);
+  tearDown(TrustedTime.reset);
 
   /// A fresh session from Alice to Bob without a one-time prekey, and its
   /// first (type-2) message.
   Future<Map<String, dynamic>> firstMessage(String text) async {
-    await alice.signal.deleteSession(bob.snowId, _devB);
+    await alice.signal.archiveSession(bob.snowId, _devB);
     alice.signal.setLocalIdentityBinding(alice.localBinding(epoch: epoch++));
     await alice.signal.createSession(
       recipientId: bob.snowId,
@@ -104,8 +105,19 @@ void main() {
     final last = int.parse(hex.substring(hex.length - 1), radix: 16) ^ 0x1;
     wire['ciphertext'] = hex.substring(0, hex.length - 1) + last.toRadixString(16);
     final tampered = {...second, 'ciphertext': Uint8List.fromList(utf8.encode(jsonEncode(wire)))};
-    await expectLater(decrypt(bob.signal, tampered),
+    RefusedFirstMessage? refusal;
+    for (final when in ['first', 'again: nothing was shown yet']) {
+      await expectLater(
+          decrypt(bob.signal, tampered),
+          throwsA(isA<DuplicatePreKeyMessageException>()
+              .having((e) => e.alreadySeen, 'alreadySeen', isFalse)
+              .having((e) => refusal = e.refusal, 'refusal', isNotNull)),
+          reason: when);
+    }
+    // The same after a restart: a crash before the placeholder costs nothing.
+    await expectLater(decrypt(await bob.restarted(), tampered),
         throwsA(isA<DuplicatePreKeyMessageException>().having((e) => e.alreadySeen, 'alreadySeen', isFalse)));
+    await bob.signal.refusalShown(refusal!);
     await expectLater(decrypt(bob.signal, tampered),
         throwsA(isA<DuplicatePreKeyMessageException>().having((e) => e.alreadySeen, 'alreadySeen', isTrue)),
         reason: 'shown once: the second copy is a plain duplicate');
@@ -187,23 +199,15 @@ void main() {
     await expectLater(decrypt(bob.signal, first), throwsA(isA<DuplicatePreKeyMessageException>()));
   });
 
-  test('a replay after a restart (store saved and loaded)', () async {
+  test('a replay after a restart (the state read again)', () async {
     final first = await firstMessage('first');
     expect(await decrypt(bob.signal, first), 'first');
-    final dir = await Directory.systemTemp.createTemp('replay');
-    final path = '${dir.path}/store.bin';
-    final key = Uint8List.fromList(List.generate(32, (i) => i));
-    bob.signal.setStoreEncryptionKey(key);
-    expect(await bob.signal.saveSessionStore(path), isTrue);
-    final reloaded = SignalProtocolService(identityStore: bob.store)..setStoreEncryptionKey(key);
-    await reloaded.loadSessionStore(path);
-    await expectLater(decrypt(reloaded, first), throwsA(isA<DuplicatePreKeyMessageException>()));
-    await dir.delete(recursive: true);
+    await expectLater(decrypt(await bob.restarted(), first), throwsA(isA<DuplicatePreKeyMessageException>()));
   });
 
   test('a replay 30 h later (an envelope dated ahead passes the sealed check for 48 h)', () async {
     final t0 = DateTime.now();
-    SignalProtocolService.clock = () => t0;
+    setTestTime(t0);
     final first = await firstMessage('first');
     expect(await decrypt(bob.signal, first), 'first');
     // The state leaves the active list and the archive in between.
@@ -211,21 +215,23 @@ void main() {
       await bob.signal.archiveSession(alice.snowId, _devA);
       expect(await decrypt(bob.signal, await firstMessage('r$i')), 'r$i');
     }
-    SignalProtocolService.clock = () => t0.add(const Duration(hours: 30));
+    setTestTime(t0.add(const Duration(hours: 30)));
+    await bob.signal.sweep();
     await expectLater(decrypt(bob.signal, first), throwsA(isA<DuplicatePreKeyMessageException>()));
   });
 
   group('F-09: the state outlives the 8-day envelope window', () {
     Future<void> replayAfter(Duration later) async {
       final t0 = DateTime.now();
-      SignalProtocolService.clock = () => t0;
+      setTestTime(t0);
       final first = await firstMessage('first');
       expect(await decrypt(bob.signal, first), 'first');
       for (var i = 0; i < 6; i++) {
         await bob.signal.archiveSession(alice.snowId, _devA);
         expect(await decrypt(bob.signal, await firstMessage('r$i')), 'r$i');
       }
-      SignalProtocolService.clock = () => t0.add(later);
+      setTestTime(t0.add(later));
+      await bob.signal.sweep();
       await expectLater(decrypt(bob.signal, first), throwsA(isA<DuplicatePreKeyMessageException>()),
           reason: 'never a second session from the same base key');
     }
@@ -236,22 +242,26 @@ void main() {
         () => replayAfter(const Duration(days: 15)));
 
     test('the retention is twice the largest Sealed Sender window (16 days)', () {
-      expect(SignalProtocolService.baseKeyRetention, const Duration(milliseconds: 2 * sealedMaxWindowMs));
-      expect(SignalProtocolService.baseKeyRetention, const Duration(days: 16));
+      expect(SignalLimits.baseKeyFor, const Duration(milliseconds: 2 * sealedMaxWindowMs));
+      expect(SignalLimits.baseKeyFor, const Duration(days: 16));
     });
   });
 
   test('a superseded signed prekey goes 30 days after the next one was accepted', () async {
     final s = bob.signal;
     final t0 = DateTime(2026, 12, 1);
-    s.markSignedPreKeyAccepted(1, t0);
+    setTestTime(t0);
+    await s.preKeysAnswered(signedPreKeyId: 1, accepted: true);
     await s.generateSignedPreKey(2);
     final t1 = t0.add(const Duration(days: 7));
-    s.markSignedPreKeyAccepted(2, t1);
-    expect(s.lastSignedPreKeyAcceptedAt, t1);
-    expect(s.retireSignedPreKeys(t1.add(const Duration(days: 29))), 0);
+    setTestTime(t1);
+    await s.preKeysAnswered(signedPreKeyId: 2, accepted: true);
+    expect(s.lastSignedPreKeyAcceptedAt!.difference(t1).inSeconds, 0);
+    setTestTime(t1.add(const Duration(days: 29)));
+    expect(await s.retireSignedPreKeys(), 0);
     expect(s.signedPreKeyPublicKey(1), isNotNull);
-    expect(s.retireSignedPreKeys(t1.add(const Duration(days: 31))), 1);
+    setTestTime(t1.add(const Duration(days: 31)));
+    expect(await s.retireSignedPreKeys(), 1);
     expect(s.signedPreKeyPublicKey(1), isNull);
     expect(s.signedPreKeyPublicKey(2), isNotNull, reason: 'the current one stays');
   });

@@ -13,7 +13,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-11-13
-/// @lastUpdated 2026-12-09 (Sealed Sender v3: a pairwise row starts with sealedSenderVersion (0x03); 0x04 is the unknown kind). Earlier 2026-12-08 (change notice v2 — gv2OpenChangeNotice). Earlier 2026-11-21 (before the backup was looked at, a row of no held group stays — groupsKnown). Earlier 2026-11-21 (a row holding its lane — holdsLane). Earlier 2026-11-21 (no Gv2InboxItem.afterSync: the stand-in handler counts syncs that ended; invite rows kept by the 1:1 queue). Earlier 2026-11-13
+/// @lastUpdated 2026-12-22 (P-19: a failure of this device is no attempt). Earlier 2026-12-09 (Sealed Sender v3: a pairwise row starts with sealedSenderVersion (0x03); 0x04 is the unknown kind). Earlier 2026-12-08 (change notice v2 — gv2OpenChangeNotice). Earlier 2026-11-21 (before the backup was looked at, a row of no held group stays — groupsKnown). Earlier 2026-11-21 (a row holding its lane — holdsLane). Earlier 2026-11-21 (no Gv2InboxItem.afterSync: the stand-in handler counts syncs that ended; invite rows kept by the 1:1 queue). Earlier 2026-11-13
 ///
 /// @functions
 ///  - main(): the test groups below.
@@ -33,8 +33,10 @@ import 'dart:convert';
 import 'package:crypto/crypto.dart' as hash;
 import 'package:drift/drift.dart' hide isNull, isNotNull;
 import 'package:drift/native.dart';
+import 'package:flutter/services.dart' show PlatformException;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:snowchat/core/crypto/sealed_sender.dart' show sealedSenderVersion;
+import 'package:snowchat/core/crypto/signal_state_store.dart' show SignalStoreUnavailable;
 import 'package:snowchat/core/group_v2/gv2_envelope.dart';
 import 'package:snowchat/core/group_v2/gv2_inbox.dart';
 import 'package:snowchat/core/storage/database.dart';
@@ -789,6 +791,44 @@ void main() {
       }
       expect(await f.rows(), isEmpty);
       expect(await f.seenCount(), 2);
+    });
+
+    test('a failure of this device is no attempt: the row stays, the next drain is due 30 s later, doubling '
+        'to 10 min, and is forgotten once a drain works', () async {
+      final a = await f.group('a');
+      var failing = true;
+      f.handler.onGroup = (groupId, label, item) =>
+          failing ? throw PlatformException(code: 'keychain') : const Gv2Handled();
+      await f.receive([_notice(a, 1)]);
+
+      final waits = <int>[];
+      for (var i = 0; i < 2 * gv2InboxMaxAttempts; i++) {
+        await f.inbox.drain();
+        waits.add((f.inbox.retryAtMs! - f.now) ~/ 1000);
+      }
+      expect(waits, [30, 60, 120, 240, 480, 600, 600, 600, 600, 600]);
+      expect((await f.rows()).single.attempts, 0);
+
+      failing = false;
+      await f.inbox.drain();
+      expect(await f.rows(), isEmpty);
+      expect(f.inbox.retryAtMs, isNull);
+    });
+
+    test('an outcome this device cannot write is no attempt either', () async {
+      final a = await f.group('a');
+      var failing = true;
+      f.handler.onGroup = (groupId, label, item) => Gv2Handled(write: () async {
+            if (failing) throw const SignalStoreUnavailable('disk full');
+          });
+      await f.receive([_notice(a, 1)]);
+      for (var i = 0; i <= gv2InboxMaxAttempts; i++) {
+        await f.inbox.drain();
+      }
+      expect((await f.rows()).single.attempts, 0);
+      failing = false;
+      await f.inbox.drain();
+      expect(await f.rows(), isEmpty);
     });
 
     test('what the handler writes commits with the outcome, or not at all',

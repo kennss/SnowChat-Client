@@ -20,7 +20,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-11-11
-/// @lastUpdated 2026-12-20 (code re-review R2-3: on iOS the purge no longer empties the whole tmp/ — it deletes only what
+/// @lastUpdated 2026-12-22 (local file names are made here, never taken from a sender or the server; store() and deleteStored() are the only writer and deleter of received files (audit 2026-12-22 P-01, P-09)). Earlier 2026-12-20 (code re-review R2-3: on iOS the purge no longer empties the whole tmp/ — it deletes only what
 ///              SnowChat and its pickers put there: image_picker_* (every image_picker output, gallery and camera), the
 ///              contents of the document picker's `<bundle id>-Inbox` (file_picker imports through it) and snowchat_picked/
 ///              (adoptPickerOutput: a file_picker document is moved there the moment the picker returns it, out of tmp/
@@ -40,8 +40,10 @@
 ///  - LocalFileProtection.protectAttachmentDirectory(path): iOS dir policy + sweep
 ///  - LocalFileProtection.protectAttachmentFile(path): iOS per-file class
 ///  - AttachmentStorage.directoryName: 'snowchat_attachments' (relative root)
-///  - AttachmentStorage.relativePathFor(fileId, fileName): the stored path of an
-///    attachment, only for a file id and an extension that cannot leave the dir
+///  - AttachmentStorage.newRelativePath(fileName): a path under a name made here, for an attachment to keep
+///  - AttachmentStorage.store(bytes, fileName): write a new file whole (beside it, then renamed)
+///  - AttachmentStorage.fileOf(path) / fileNames(): the file of a stored path; every name in the directory
+///  - AttachmentStorage.deleteStored(paths, usedNames): the one place a stored file is deleted
 ///  - AttachmentStorage.ensureDirectory(): create + protect the attachments dir
 ///  - AttachmentStorage.protectFile(path): enforce the class on a copied file
 ///  - AttachmentStorage.purgeContents(): delete every file in the dir (fresh DB)
@@ -60,6 +62,9 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
+import 'package:uuid/uuid.dart';
+
+import '../errors/device_failure.dart' show errorLabel;
 
 class LocalFileProtection {
   static const MethodChannel _channel =
@@ -117,33 +122,88 @@ class LocalFileProtection {
 /// directory through [ensureDirectory] so it is never created without the
 /// protection policy.
 class AttachmentStorage {
-  /// Relative root stored in drift (`snowchat_attachments/{fileId}.{ext}`).
+  /// Relative root stored in drift (`snowchat_attachments/{uuid}.{ext}`).
   static const String directoryName = 'snowchat_attachments';
 
-  static final RegExp _uuid = RegExp(
-    r'^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$',
-  );
   static final RegExp _extension = RegExp(r'^[a-z0-9]{1,8}$');
 
-  /// The path, relative to the app documents directory, where the plaintext
-  /// of the file [fileId] is kept: `snowchat_attachments/{fileId}.{ext}`,
-  /// [ext] taken from [fileName] (or [fallbackExtension]). Both come from a
-  /// sender or a server, so neither may name anything but a file in this
-  /// directory: the id must be a UUID (the server's file ids are), the
-  /// extension 1–8 lowercase letters or digits (anything else is
-  /// [fallbackExtension]). Throws [FormatException] for any other id — a
-  /// `../` in it would write the bytes anywhere in the app's container.
-  static String relativePathFor(
-    String fileId,
-    String fileName, {
-    String fallbackExtension = 'bin',
-  }) {
-    final id = fileId.toLowerCase();
-    if (!_uuid.hasMatch(id)) throw const FormatException('not a file id');
+  /// A new path, relative to the app documents directory, for the plaintext
+  /// of an attachment: `snowchat_attachments/{uuid}.{ext}`. The UUID is made
+  /// here — never an id from a sender or a server, which could name (and so
+  /// overwrite, or have deleted) the file of another message. [ext] is taken
+  /// from [fileName] when it is 1–8 letters or digits, else [fallbackExtension].
+  static String newRelativePath(String fileName, {String fallbackExtension = 'bin'}) {
     final dot = fileName.lastIndexOf('.');
     final candidate = dot < 0 ? '' : fileName.substring(dot + 1).toLowerCase();
     final ext = _extension.hasMatch(candidate) ? candidate : fallbackExtension;
-    return '$directoryName/$id.$ext';
+    return '$directoryName/${const Uuid().v4()}.$ext';
+  }
+
+  /// The file a stored path names: every stored file is in this directory, so
+  /// only the name counts (rows of old builds hold absolute paths of a
+  /// container that has moved since).
+  static Future<File> fileOf(String storedPath) async {
+    final docs = await getApplicationDocumentsDirectory();
+    return File(p.join(docs.path, directoryName, p.basename(storedPath)));
+  }
+
+  /// Write [bytes] as a new file ([newRelativePath] of [fileName]) and return
+  /// its relative path. Written beside it first and renamed, so a file under
+  /// its final name is always whole.
+  static Future<String> store(Uint8List bytes, String fileName) async {
+    final dir = await ensureDirectory();
+    final path = newRelativePath(fileName);
+    final part = File(p.join(dir.path, '${p.basename(path)}.part'));
+    try {
+      await part.writeAsBytes(bytes, flush: true);
+      await part.rename(p.join(dir.path, p.basename(path)));
+    } catch (_) {
+      try {
+        if (part.existsSync()) part.deleteSync();
+      } catch (_) {
+        // The sweep of the next start removes it.
+      }
+      rethrow;
+    }
+    return path;
+  }
+
+  /// Delete the stored files [paths] name — call it once the rows that named
+  /// them are gone and committed. A file [usedNames] still names (another
+  /// attachment, a send that waits) stays; when it cannot be read, all stay.
+  /// Never throws: what is left behind goes with the sweep of a later start.
+  static Future<void> deleteStored(
+    Iterable<String> paths, {
+    required Future<Set<String>> Function() usedNames,
+  }) async {
+    if (paths.isEmpty) return;
+    final Set<String> used;
+    try {
+      used = await usedNames();
+    } catch (e) {
+      debugPrint('[FileProtection] attachment files kept, their use is unknown: ${errorLabel(e)}');
+      return;
+    }
+    for (final path in paths) {
+      if (path.isEmpty || used.contains(p.basename(path))) continue;
+      try {
+        final file = await fileOf(path);
+        if (file.existsSync()) file.deleteSync();
+      } catch (e) {
+        debugPrint('[FileProtection] ❌ attachment file not deleted: ${errorLabel(e)}');
+      }
+    }
+  }
+
+  /// The names of the files in the directory now (empty when there is none).
+  static Future<List<String>> fileNames() async {
+    final docs = await getApplicationDocumentsDirectory();
+    final dir = Directory(p.join(docs.path, directoryName));
+    if (!dir.existsSync()) return const [];
+    return [
+      for (final e in dir.listSync(followLinks: false))
+        if (e is File) p.basename(e.path),
+    ];
   }
 
   /// Once per process: the policy (incl. the sweep of existing files) has

@@ -6,14 +6,13 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-12-01
-/// @lastUpdated 2026-12-01
+/// @lastUpdated 2026-12-22 (the state is in SignalStateStore; one refill in ten minutes). Earlier 2026-12-01
 ///
 /// @functions
 ///  - main(): the cases above
 ///  - _ScriptedApi: answers GET /keys/prekey-count with [countData] (offline while null) and takes uploads
 library;
 
-import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
@@ -22,7 +21,6 @@ import 'package:pinenacl/ed25519.dart' as ed;
 import 'package:snowchat/core/crypto/identity_binding.dart' show bytesToHexLower;
 import 'package:snowchat/core/crypto/identity_manager.dart';
 import 'package:snowchat/core/crypto/key_derivation.dart';
-import 'package:snowchat/core/crypto/session_store.dart';
 import 'package:snowchat/core/crypto/signal_protocol_service.dart';
 import 'package:snowchat/core/crypto/signal_session_manager.dart';
 import 'package:snowchat/core/crypto/verified_identity_store.dart';
@@ -30,6 +28,7 @@ import 'package:snowchat/core/network/api_client.dart';
 import 'package:snowchat/core/network/api_endpoints.dart';
 
 import 'identity_test_support.dart';
+import 'memory_state_store.dart';
 
 const _doneKey = 'signal_displaced_archive_done';
 
@@ -65,20 +64,13 @@ class _ScriptedApi extends Fake implements ApiClient {
   }
 }
 
-class _SessionStore extends Fake implements SessionStore {
-  @override
-  Future<void> initialize() async {}
-}
-
 void main() {
-  late Directory dir;
   late InMemorySecureStorage storage;
   late _ScriptedApi api;
   late SignalSessionManager manager;
   late TestParty bob;
 
   setUp(() async {
-    dir = Directory.systemTemp.createTempSync('prekey_count');
     storage = InMemorySecureStorage();
     final seed = Uint8List.fromList(List.filled(32, 21));
     final pub = Uint8List.fromList(ed.SigningKey(seed: seed).verifyKey);
@@ -86,7 +78,10 @@ void main() {
     storage.data['identity_public_key'] = bytesToHexLower(pub);
     storage.data['snow_chat_id'] = KeyDerivation.deriveSnowChatId(pub);
     storage.data['device_id'] = 'aaaaaaaa-1111-4111-8111-111111111111';
-    final signal = SignalProtocolService(identityStore: VerifiedIdentityStore(storage));
+    final signal = SignalProtocolService(
+      identityStore: VerifiedIdentityStore(storage),
+      stateStore: MemorySignalStateStore(),
+    );
     final identity = IdentityManager(storage)..setSignalService(signal);
     await identity.generateSignalIdentityKey();
     api = _ScriptedApi();
@@ -95,8 +90,6 @@ void main() {
       apiClient: api,
       secureStorage: storage,
       identityManager: identity,
-      sessionStore: _SessionStore(),
-      sessionStorePath: () async => '${dir.path}/store.bin',
     );
     await manager.initialize(); // offline: no server answers
     bob = await TestParty.create(seedByte: 2, deviceId: '22222222-2222-4222-8222-222222222222');
@@ -107,8 +100,6 @@ void main() {
     );
   });
 
-  tearDown(() => dir.deleteSync(recursive: true));
-
   Future<bool> hasBob() => manager.signal.hasSession(bob.snowId, bob.deviceId);
 
   test('a count of 0 refills and keeps every session', () async {
@@ -116,6 +107,15 @@ void main() {
     await manager.checkPreKeyCount();
     expect(await hasBob(), isTrue);
     expect(api.uploads, greaterThan(0), reason: 'one-time prekeys are refilled');
+  });
+
+  test('the server cannot have prekeys made on end: one refill in ten minutes', () async {
+    api.countData = {'count': 0, 'hasEd25519': true, 'hasIdentityBinding': true};
+    for (var i = 0; i < 5; i++) {
+      await manager.checkPreKeyCount();
+      await manager.handlePreKeysLow(0);
+    }
+    expect(api.uploads, 1);
   });
 
   test('a new device row (no binding, count 0) archives the sessions once', () async {

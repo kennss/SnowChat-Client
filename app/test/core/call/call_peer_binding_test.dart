@@ -12,7 +12,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-12-01
-/// @lastUpdated 2026-12-15 (the signaling fake takes the wait arguments of a send (cancel, waitUntil, connectWait)). Earlier 2026-12-11 (R-03, F-27: an invite the organisation policy refused closes the windows of its call,
+/// @lastUpdated 2026-12-22 (the invite of an ended call opened later does not ring). Earlier 2026-12-15 (the signaling fake takes the wait arguments of a send (cancel, waitUntil, connectWait)). Earlier 2026-12-11 (R-03, F-27: an invite the organisation policy refused closes the windows of its call,
 ///              silently). Earlier 2026-12-06 (an unbound call_end that waited in the 1:1 queue carries its server time
 ///              to UnboundCallEnd.queuedAt — the time the missed-call row shows; §3.5-1)
 ///
@@ -439,6 +439,19 @@ void main() {
         async.flushMicrotasks();
         expect(s.status, CallServiceStatus.idle);
         expect(signaling.sent, isEmpty, reason: 'no reply to an unknown account');
+      });
+    });
+
+    test('no window and no vouched sender: the invite of that call, opened later, does not ring for five minutes', () {
+      fakeAsync((async) {
+        final s = service();
+        signaling.push(signal('call_end', _stranger, reason: 'ended'));
+        async.flushMicrotasks();
+        expect(unbound, isEmpty);
+        async.elapse(const Duration(minutes: 4, seconds: 55));
+        signaling.push(signal('call_invite', _stranger));
+        async.flushMicrotasks();
+        expect(s.status, CallServiceStatus.idle);
       });
     });
 

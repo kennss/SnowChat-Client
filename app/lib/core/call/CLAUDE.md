@@ -421,6 +421,14 @@ PushKit으로 깨어난 아이폰은 그제야 죽은 소켓을 알아차린다.
 
 **받는 쪽 키가 바뀐 신호 (QA-13, 2026-12-11)**: 받는 쪽이 복구 문구로 새 기기에 복원하면 기기 신원 키가 바뀐다. 옛 키로 봉인한 신호는 열 수 없고 보낸 사람도 알 수 없어 조용히 사라진다(초대면 아무것도 울리지 않는다). 서버는 `recipientIdentityKey`가 받는 계정 기기 키 중 하나가 아니면 `RECIPIENT_KEY_CHANGED`로 답하고 중계·푸시·대기 저장을 하지 않는다(필드가 없는 옛 앱은 확인 안 함). `CallSignaling.sendSealedSignaling`은 그 답에 `ensureFreshSession`으로 키를 다시 찾고 **한 번 더** 보낸다 — 거절된 초대는 중계되지 않았으므로 두 번 울리지 않는다. 키 확인은 차단·접속 여부와 무관해서 W-14(ack가 받는 쪽 상태를 말하지 않음)를 깨지 않는다. 설계: `Documentation/TO-DO/2026-12-11-qa-high-fixes.md`.
 
+### 3.3.3 이 기기의 실패는 신호의 실패가 아니다 (P-19, 2026-12-22)
+
+- Keychain·DB를 지금 읽거나 쓰지 못한 것, Signal 상태가 아직 안 읽힌 것(`isDeviceFailure`)은 신호나 보낸 사람에 대해 아무것도 말하지 않는다. 복구·재설정·소비 기록·거절 없이 같은 봉투를 5분(`deviceRetryWindow`) 안에 다시 푼다. 1:1 대기열에서 온 신호(`queuedAt`)는 실패를 그대로 던져 대기열이 다시 한다.
+- 풀린 뒤에 실패한 신호의 평문은 메모리(`_openedButNotDone`)에만 두고, 처리하거나 포기하면 지운다. 저장·로그 없음(§2).
+- 그래서 초대가 그 통화의 `call_end`보다 늦게 풀릴 수 있다. 묶인 통화가 없을 때 온 `call_end`의 callId는 창이나 보증과 무관하게 5분 동안 메모리에 기억하고(최대 256개), 그 통화의 늦은 초대는 울리지 않는다.
+- 조직 증명을 저장하지 못한 것도 이 기기의 실패다. 증명 없이 판정해 거절하지 않고 다시 한다.
+- 안쪽 평문에 받는 계정 `to`를 싣는다(P-11). 다른 계정 앞으로 된 신호는 버린다. 1031까지의 빌드는 싣지 않으므로 없으면 받아들인다.
+
 ### 3.4 봉투 형식
 
 ```dart
@@ -1050,3 +1058,4 @@ Phase E (PushKit/CallKit/ConnectionService)
 - R7-3: fence 동안 미룬 이벤트는 fence 뒤 닫힌 컨테이너에서 거절·확인. R7-4: 클레임 없는 토큰은 계정 모름 → 실패로 닫음.
 - 동적 R7-2: `CallSignaling`의 전송은 시작 때 계정(`actingAccount`, `actingCallAccount`)에 묶여 연결 대기 뒤·ratchet 직전에 다시 확인, 다르면 봉인 없이 gone. dispose된 신호를 일괄 취소하지 않음(같은 계정 재생성 뒤엔 나감).
 - 전송 형식·저장 변경 없음(인계는 프로세스 메모리). 시험: `call_end_ack_after_send_test.dart`·`call_signaling_recovery_test.dart`(리뷰 7차 시험 합침), `test/features/onboarding/account_change_restart_test.dart`. |
+| 2026-12-22 | P-19·P-11 — §3.3.3 신설: 이 기기의 실패(Keychain·DB·상태 미준비)는 5분 안에 같은 봉투로 다시, 복구 없음; 신호 평문에 받는 계정 `to`(없으면 1031까지의 빌드로 보고 받아들임). 중계 형식·서버 변경 없음, 새로 저장하는 것 없음. 설계 `Documentation/TO-DO/2026-12-22-audit-fixes-design.md` §3.5·§5.3. |

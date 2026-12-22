@@ -1,7 +1,7 @@
 name: snowchat
 description: E2EE Messenger
 publish_to: 'none'
-version: 1.0.0+1031
+version: 1.0.0+1032
 
 environment:
   sdk: ^3.11.0
@@ -48,7 +48,7 @@ dependencies:
   # different account from the same phrase (key_derivation_golden_test.dart).
   bip39: ^1.0.6
   ed25519_hd_key: 2.3.0
-  # Resolved from Calida Lab's fork — see dependency_overrides below.
+  # Exact version pinned in dependency_overrides below.
   pinenacl: ^0.7.0
 
   # Hash (Safety Number SHA-512 iteration; transitive via flutter SDK already)
@@ -131,7 +131,7 @@ dependencies:
   flutter_native_callkit:
     git:
       url: https://github.com/kennss/flutter_native_callkit.git
-      ref: 902d4b1d76691670355ed43b7e20bda70a1ca3ce
+      ref: af2e9599ce5fdcca20ee577e7c42729d2e4405c7
   # iOS PushKit은 네이티브 Swift 직접 통합 (Phase E). pub.dev에 안정 패키지 부재 — MethodChannel 패턴.
   screen_protector: ^1.5.1         # Android FLAG_SECURE + iOS 백그라운드 스냅샷 차단 (flutter_windowmanager 대체 — namespace 이슈로 폐기)
 

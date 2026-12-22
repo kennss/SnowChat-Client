@@ -631,8 +631,8 @@ packages:
     dependency: "direct main"
     description:
       path: "."
-      ref: "902d4b1d76691670355ed43b7e20bda70a1ca3ce"
-      resolved-ref: "902d4b1d76691670355ed43b7e20bda70a1ca3ce"
+      ref: af2e9599ce5fdcca20ee577e7c42729d2e4405c7
+      resolved-ref: af2e9599ce5fdcca20ee577e7c42729d2e4405c7
       url: "https://github.com/kennss/flutter_native_callkit.git"
     source: git
     version: "0.1.0"

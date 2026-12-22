@@ -14,7 +14,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-11-13
-/// @lastUpdated 2026-12-09 (Sealed Sender v3: seal takes the sending identity; unseal the receiving one and the context; certificates for an identity key). Earlier 2026-12-08 (the fake sync follows no change notice — applyNotice). Earlier 2026-11-22 (SC-18: sends carry no noPush; SealedSenderService takes trustedServerKeys). Earlier 2026-11-21 (P5.6: the own key replaced after gv2OwnKeyMaxAge; P5.6: outcomes of a message written in the outbox's transaction; P5.6: endorsements for another revision — caught up in the same flush; a server that never agrees backs off). Earlier 2026-11-21 (P5.6: a member notice sealed again acts once; resets drop sessions at most once in ten minutes). Earlier 2026-11-21 (P5.6: a removed member's message after the change notice, on a device that had not synced, is judged after the sync). Earlier 2026-11-21 (a "busy" refusal fetches no endorsements). Earlier 2026-11-20 (P5.3: a point inside a batch is covered by the signed anchor; P5.2: a far-future place claimed on every envelope, a forged message far ahead on the sender's chain)
+/// @lastUpdated 2026-12-22 (P-21: a message whose key was dropped). Earlier 2026-12-09 (Sealed Sender v3: seal takes the sending identity; unseal the receiving one and the context; certificates for an identity key). Earlier 2026-12-08 (the fake sync follows no change notice — applyNotice). Earlier 2026-11-22 (SC-18: sends carry no noPush; SealedSenderService takes trustedServerKeys). Earlier 2026-11-21 (P5.6: the own key replaced after gv2OwnKeyMaxAge; P5.6: outcomes of a message written in the outbox's transaction; P5.6: endorsements for another revision — caught up in the same flush; a server that never agrees backs off). Earlier 2026-11-21 (P5.6: a member notice sealed again acts once; resets drop sessions at most once in ten minutes). Earlier 2026-11-21 (P5.6: a removed member's message after the change notice, on a device that had not synced, is judged after the sync). Earlier 2026-11-21 (a "busy" refusal fetches no endorsements). Earlier 2026-11-20 (P5.3: a point inside a batch is covered by the signed anchor; P5.2: a far-future place claimed on every envelope, a forged message far ahead on the sender's chain)
 ///
 /// @functions
 ///  - main(): the test groups below.
@@ -126,6 +126,18 @@ class _Sink implements Gv2MessageSink {
     required int beforeMs,
     required String bySnowId,
   }) async => cleared.add((beforeMs, bySnowId));
+
+  /// (local message id, sender) of every message that can never be read.
+  final List<(String, String)> lostIds = [];
+
+  @override
+  Future<void> lost({
+    required String groupId,
+    required String localMessageId,
+    required String senderSnowId,
+    required int sentAtMs,
+    required int receivedAtMs,
+  }) async => lostIds.add((localMessageId, senderSnowId));
 
   @override
   Future<bool> waiting({
@@ -1654,6 +1666,42 @@ void main() {
       await alice.say('next');
       await world.settle();
       expect(bob.sink.texts, ['real', 'next']);
+    });
+
+    test('P-21: a message whose key was dropped gets a place that says so, once', () async {
+      await everyoneAt4();
+      await alice.say('lost');
+      world.swallow.add(gv2EnvelopeVersion);
+      await alice.outbox.flush();
+      final lost = world.requests.last.entries.single.envelope;
+      world.swallow.clear();
+      await world.settle();
+      await alice.say('next');
+      await world.settle();
+      expect(bob.sink.texts, ['next']);
+      // As if more than maxCachedMessageKeys messages had been skipped.
+      final keys = bob.db.gv2SenderKeyStore;
+      final held = (await keys.manager(g.id, alice.snowId)).toJson()['${g.id}:${alice.snowId}'] as Map<String, dynamic>;
+      final record = SenderKeyRecord.fromJson(held);
+      expect(record.current.cachedMessageKeys.keys, [0]);
+      record.current.cachedMessageKeys.clear();
+      record.current.evicted.add((0, 0));
+      await keys.save(g.id, alice.snowId, SenderKeyManager(senderKeys: {'${g.id}:${alice.snowId}': record}));
+
+      await world.deliver(bob, lost);
+      await world.settle();
+      final id = gv2Hex(gv2LocalMessageId(
+        groupId: g.groupId,
+        senderAccountId: g.person('alice').accountId,
+        messageId: _open(g, lost).stamp.messageId,
+      ));
+      expect(bob.sink.lostIds, [(id, alice.snowId)]);
+      expect(bob.sink.committedEvents.whereType<Gv2MessageWaiting>().single.localMessageId, id);
+      expect(await bob.db.gv2InboxStore.allRows(), isEmpty);
+
+      await world.deliver(bob, _rewrap(g, _open(g, lost).stamp, _open(g, lost).body));
+      await world.settle();
+      expect(bob.sink.lostIds, hasLength(1));
     });
 
     test('a message sealed again under the SAME header is not shown twice — '

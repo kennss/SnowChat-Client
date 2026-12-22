@@ -10,13 +10,15 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-11-13
-/// @lastUpdated 2026-11-20 (comment: no v1 rooms; the Sender Key manager has one wire format now — no wireVersion argument). Earlier 2026-11-13
+/// @lastUpdated 2026-12-22 (audit P-20: dropReplacedSeeds). Earlier 2026-11-20 (comment: no v1 rooms; the Sender Key manager has one wire format now — no wireVersion argument). Earlier 2026-11-13
 ///
 /// @functions
 ///  - Gv2SenderKeyStore.manager(): a v4 manager holding one record
 ///  - Gv2SenderKeyStore.save(): store a record a manager changed
 ///  - Gv2SenderKeyStore.install(): install a key a member sent
 ///  - Gv2SenderKeyStore.createOwn() / ownCurrent(): this device's own key
+///  - Gv2SenderKeyStore.dropReplacedSeeds(): own records of builds up to 1031
+///    without the signing seeds of replaced chains
 ///  - Gv2SenderKeyStore.forget(): drop the keys of a sender
 ///  - Gv2SenderKeyStore.read() / sealOwn(): decrypt or encrypt a message and
 ///    store the moved chain, in one transaction
@@ -110,6 +112,20 @@ class Gv2SenderKeyStore extends DatabaseAccessor<SnowDatabase>
       signingKey: Uint8List.fromList(state.signingKeyPublic),
     );
   }
+
+  /// Rewrite the own records that still hold signing seeds of replaced
+  /// chains, as builds up to 1031 stored them (audit P-20): reading a record
+  /// drops them ([SenderKeyRecord]), and only the next own message would
+  /// store it.
+  Future<void> dropReplacedSeeds(String me) => transaction(() async {
+    final rows = await (select(gv2SenderKeys)..where((k) => k.sender.equals(me))).get();
+    for (final row in rows) {
+      final json = jsonDecode(utf8.decode(row.record)) as Map<String, dynamic>;
+      final replaced = (json['states'] as List? ?? const []).skip(1);
+      if (!replaced.any((s) => (s as Map)['signingKeyPrivate'] != null)) continue;
+      await _write(row.groupId, me, SenderKeyRecord.fromJson(json).toJson());
+    }
+  });
 
   /// Drop every key of [sender] in [groupId].
   Future<void> forget(String groupId, String sender) => (delete(

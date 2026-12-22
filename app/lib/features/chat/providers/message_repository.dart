@@ -3,7 +3,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-04-01
-/// @lastUpdated 2026-11-22 (no account or conversation id in a log line — logRef). Earlier 2026-11-22 (no message-status listener: the status of an outgoing 1:1 message is the
+/// @lastUpdated 2026-12-22 (downloads belong to AttachmentDownloader and removals to message_removal.dart: a resumed download was stored without its key (audit P-01), and a deleted message left its file behind (P-09)). Earlier 2026-11-22 (no account or conversation id in a log line — logRef). Earlier 2026-11-22 (no message-status listener: the status of an outgoing 1:1 message is the
 ///              1:1 outbox's — it maps the server's status events, which name the random wire id, back
 ///              to its message (DirectOutbox) — and a v2 group's is its outbox's; startSocketListeners,
 ///              onMessageStatusChanged, parseStatus, updateOutgoingStatusWithAttachment, dispose() and the unused
@@ -27,30 +27,27 @@
 
 import 'dart:async';
 import 'dart:convert';
-import 'dart:io';
-import 'dart:typed_data';
 
 import 'package:drift/drift.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:path_provider/path_provider.dart';
 import '../../../app/providers.dart';
 import '../../../core/crypto/encrypted_message_handler.dart';
-import '../../../core/crypto/file_encryptor.dart';
 // Phase 6: SenderKeyDistributionMessage import removed (handled by MessageQueue)
 import '../../../core/network/api_client.dart';
 // Phase 6: api_endpoints removed — fetch is via MessageQueue.fetchPending()
+import '../../../core/messaging/attachment_downloader.dart';
 import '../../../core/network/file_service.dart';
 import '../../../core/storage/daos/attachment_dao.dart';
-import '../../../core/storage/local_file_protection.dart';
 import '../../../core/storage/daos/message_dao.dart';
+import '../../../core/storage/message_removal.dart';
 import '../../../core/storage/database.dart' hide Conversation;
-import '../../../core/storage/tables/attachments_table.dart';
 import '../models/message.dart';
 import 'conversation_list_provider.dart';
 import 'expiring_message_manager.dart';
 import 'mark_read_helper.dart';
 import '../../../core/diagnostics/log_ref.dart';
+import '../../../core/errors/device_failure.dart' show errorLabel;
 
 /// Data layer for chat messages. Handles drift DB, server API, and socket events.
 /// Separated from ChatNotifier to follow Signal's Repository pattern.
@@ -60,6 +57,7 @@ class MessageRepository {
   final AttachmentDao? _attachmentDao;
   final ApiClient? _apiClient;
   final FileService? _fileService;
+  final AttachmentDownloader? _downloader;
   final EncryptedMessageHandler? _e2eeHandler;
   final String _myId;
   final Ref? _ref;
@@ -82,6 +80,7 @@ class MessageRepository {
     AttachmentDao? attachmentDao,
     ApiClient? apiClient,
     FileService? fileService,
+    AttachmentDownloader? downloader,
     EncryptedMessageHandler? e2eeHandler,
     required String myId,
     this.recipientId,
@@ -92,6 +91,7 @@ class MessageRepository {
         _attachmentDao = attachmentDao,
         _apiClient = apiClient,
         _fileService = fileService,
+        _downloader = downloader,
         _e2eeHandler = e2eeHandler,
         _myId = myId,
         _ref = ref,
@@ -116,7 +116,7 @@ class MessageRepository {
         .updateOutgoingStatus(messageId, newStatus,
             serverMessageId: serverMessageId)
         .catchError((e) {
-      debugPrint('[MessageRepo] updateOutgoingStatus failed: $e');
+      debugPrint('[MessageRepo] updateOutgoingStatus failed: ${errorLabel(e)}');
     });
   }
 
@@ -124,24 +124,9 @@ class MessageRepository {
   /// Used by deleteForMe, deleteForEveryone, and remote deletion.
   Future<void> deleteMessageLocally(String messageId) async {
     try {
-      // 1. Delete local attachment files
-      final attachments = await _attachmentDao?.getForMessage(messageId);
-      if (attachments != null) {
-        for (final att in attachments) {
-          if (att.localPath != null) {
-            try {
-              final file = File(att.localPath!);
-              if (file.existsSync()) file.deleteSync();
-            } catch (_) {}
-          }
-        }
-        // 2. Delete attachment rows
-        await _attachmentDao?.deleteForMessage(messageId);
-      }
-      // 3. Delete message row (triggers drift watch → UI update)
-      await _messageDao.deleteMessage(messageId);
+      await removeMessages(_messageDao.attachedDatabase, [messageId]);
     } catch (e) {
-      debugPrint('[MessageRepo] deleteMessageLocally failed: $e');
+      debugPrint('[MessageRepo] deleteMessageLocally failed: ${errorLabel(e)}');
     }
   }
 
@@ -161,35 +146,7 @@ class MessageRepository {
       // wiped below. The room's id is the peer's snowId (recipientId).
       final peerSnowIdToWipe = recipientId;
 
-      final dao = _attachmentDao;
-      if (dao != null) {
-        // Resolve relative paths against the current Documents dir.
-        final dir = await getApplicationDocumentsDirectory();
-        final messages =
-            await _messageDao.getMessagesForConversation(conversationId);
-        for (final m in messages) {
-          final atts = await dao.getForMessage(m.id);
-          for (final att in atts) {
-            if (att.localPath != null && att.localPath!.isNotEmpty) {
-              try {
-                final path = att.localPath!.startsWith('/')
-                    ? att.localPath!
-                    : '${dir.path}/${att.localPath!}';
-                final f = File(path);
-                if (f.existsSync()) f.deleteSync();
-              } catch (_) {}
-            }
-          }
-          if (atts.isNotEmpty) {
-            await dao.deleteForMessage(m.id);
-          }
-        }
-      }
-      // Delete conversation row + all message rows in one transaction.
-      if (_ref != null) {
-        final convDao = _ref!.read(conversationDaoProvider);
-        await convDao.deleteConversation(conversationId);
-      }
+      await removeConversation(_messageDao.attachedDatabase, conversationId);
 
       // 2026-05-04 regression fix: for a 1:1 the Signal SessionStore is wiped
       // too. Deleting only the drift rows and keeping the ratchet state makes
@@ -207,11 +164,11 @@ class MessageRepository {
           await sessionMgr.deleteSessionForPeer(peerSnowIdToWipe);
         } catch (e) {
           debugPrint('[MessageRepo] signal session wipe for '
-              '${logRef(peerSnowIdToWipe)} failed (non-fatal): $e');
+              '${logRef(peerSnowIdToWipe)} failed (non-fatal): ${errorLabel(e)}');
         }
       }
     } catch (e) {
-      debugPrint('[MessageRepo] deleteConversationLocally failed: $e');
+      debugPrint('[MessageRepo] deleteConversationLocally failed: ${errorLabel(e)}');
     }
   }
 
@@ -219,33 +176,9 @@ class MessageRepository {
   /// but KEEP the conversation row. The chat stays in the list (empty).
   Future<void> clearMessagesLocally() async {
     try {
-      final dao = _attachmentDao;
-      if (dao != null) {
-        final dir = await getApplicationDocumentsDirectory();
-        final messages =
-            await _messageDao.getMessagesForConversation(conversationId);
-        for (final m in messages) {
-          final atts = await dao.getForMessage(m.id);
-          for (final att in atts) {
-            if (att.localPath != null && att.localPath!.isNotEmpty) {
-              try {
-                final path = att.localPath!.startsWith('/')
-                    ? att.localPath!
-                    : '${dir.path}/${att.localPath!}';
-                final f = File(path);
-                if (f.existsSync()) f.deleteSync();
-              } catch (_) {}
-            }
-          }
-          if (atts.isNotEmpty) {
-            await dao.deleteForMessage(m.id);
-          }
-        }
-      }
-      // Delete messages only (keep conversation row)
-      await _messageDao.deleteConversationMessages(conversationId);
+      await clearConversation(_messageDao.attachedDatabase, conversationId);
     } catch (e) {
-      debugPrint('[MessageRepo] clearMessagesLocally failed: $e');
+      debugPrint('[MessageRepo] clearMessagesLocally failed: ${errorLabel(e)}');
     }
   }
 
@@ -259,7 +192,7 @@ class MessageRepository {
       final rows = await _messageDao.getMessagesForConversation(conversationId);
       return rows.map(convertToMessage).toList();
     } catch (e) {
-      debugPrint('[MessageRepo:${logRef(conversationId)}] Drift load failed: $e');
+      debugPrint('[MessageRepo:${logRef(conversationId)}] Drift load failed: ${errorLabel(e)}');
       return [];
     }
   }
@@ -274,7 +207,7 @@ class MessageRepository {
     try {
       await _messageDao.upsertMessage(companion);
     } catch (e) {
-      debugPrint('[MessageRepo:${logRef(conversationId)}] Drift persist failed: $e');
+      debugPrint('[MessageRepo:${logRef(conversationId)}] Drift persist failed: ${errorLabel(e)}');
     }
   }
 
@@ -316,7 +249,7 @@ class MessageRepository {
       );
     } catch (e) {
       debugPrint(
-          '[MessageRepo:${logRef(conversationId)}] Drift outgoing persist failed: $e');
+          '[MessageRepo:${logRef(conversationId)}] Drift outgoing persist failed: ${errorLabel(e)}');
     }
   }
 
@@ -351,7 +284,7 @@ class MessageRepository {
             .sendSealedReadReceipt(
                 recipientId: msg.senderSnowchatId, readIds: [msg.id])
             .catchError((Object e) {
-          debugPrint('[MessageRepository] sealed read receipt failed (dropped): $e');
+          debugPrint('[MessageRepository] sealed read receipt failed (dropped): ${errorLabel(e)}');
         }));
       }
       persistMessage(LocalMessagesCompanion(
@@ -391,7 +324,7 @@ class MessageRepository {
     try {
       await _ref!.read(messageQueueProvider).fetchPending();
     } catch (e) {
-      debugPrint('[MessageRepo] queue fetchPending failed: $e');
+      debugPrint('[MessageRepo] queue fetchPending failed: ${errorLabel(e)}');
     }
     return null;
   }
@@ -416,187 +349,12 @@ class MessageRepository {
   // Attachment download
   // ---------------------------------------------------------------------------
 
-  /// Process attachments from incoming message metadata.
-  /// Inserts attachment rows to drift and triggers auto-download.
-  void _processIncomingAttachments(String messageId, Map<String, dynamic> data) {
-    final dao = _attachmentDao;
-    if (dao == null || _fileService == null) return;
+  /// Attachment rows, and their downloads, for messages that were stored
+  /// without them.
+  Future<void> ensureAttachmentsForFileMessages() async => _downloader?.ensureFor(conversationId);
 
-    // Parse attachments from metadata
-    final metadata = data['metadata'];
-    if (metadata is! Map) return;
-
-    // E2EE file decryption key (present when file was encrypted before upload)
-    final fileKeyB64 = metadata['fileKey'] as String?;
-    final contentHash = metadata['contentHash'] as String?;
-
-    final attachments = metadata['attachments'];
-    if (attachments is! List || attachments.isEmpty) {
-      // Single attachment fallback (legacy format)
-      final fileId = metadata['fileId'] as String?;
-      if (fileId == null) return;
-      final att = LocalAttachmentsCompanion(
-        id: Value('att_${messageId}_0'),
-        messageId: Value(messageId),
-        displayOrder: const Value(0),
-        contentType: Value((metadata['mimeType'] ?? 'application/octet-stream') as String),
-        fileName: Value(metadata['fileName'] as String?),
-        fileSize: Value((metadata['size'] as int?) ?? 0),
-        remoteFileId: Value(fileId),
-        transferState: const Value(TransferState.pending),
-      );
-      dao.insertAttachment(att);
-      _downloadAttachment('att_${messageId}_0', fileId,
-          metadata['fileName'] as String? ?? fileId,
-          fileKeyB64: fileKeyB64, contentHash: contentHash);
-      return;
-    }
-
-    // Multi-attachment format
-    for (var i = 0; i < attachments.length; i++) {
-      final a = Map<String, dynamic>.from(attachments[i] as Map);
-      final fileId = a['fileId'] as String?;
-      if (fileId == null) continue;
-      final attId = 'att_${messageId}_$i';
-      dao.insertAttachment(LocalAttachmentsCompanion(
-        id: Value(attId),
-        messageId: Value(messageId),
-        displayOrder: Value(i),
-        contentType: Value((a['mimeType'] ?? 'application/octet-stream') as String),
-        fileName: Value(a['fileName'] as String?),
-        fileSize: Value((a['size'] as int?) ?? 0),
-        width: Value((a['width'] as int?) ?? 0),
-        height: Value((a['height'] as int?) ?? 0),
-        remoteFileId: Value(fileId),
-        transferState: const Value(TransferState.pending),
-      ));
-      _downloadAttachment(attId, fileId, a['fileName'] as String? ?? fileId,
-          fileKeyB64: fileKeyB64, contentHash: contentHash);
-    }
-  }
-
-  /// Download a single attachment, decrypt if E2EE, and save locally.
-  /// Stores RELATIVE path (snowchat_attachments/{fileId}.{ext}) in drift
-  /// so it survives iOS container UUID changes across flutter run / OS updates.
-  ///
-  /// If [fileKeyB64] is provided, the downloaded blob is decrypted with
-  /// XSalsa20-Poly1305 before saving (Zero-Knowledge: server stores only ciphertext).
-  Future<void> _downloadAttachment(
-      String attachmentId, String fileId, String fileName,
-      {String? fileKeyB64, String? contentHash}) async {
-    final dao = _attachmentDao;
-    final fs = _fileService;
-    if (dao == null || fs == null) return;
-
-    try {
-      await dao.markStarted(attachmentId);
-
-      final encryptedBytes = await fs.downloadEncryptedFile(fileId);
-
-      // Decrypt if E2EE file key is available
-      Uint8List plainBytes;
-      if (fileKeyB64 != null) {
-        final fileKey = Uint8List.fromList(base64Decode(fileKeyB64));
-        plainBytes = await FileEncryptor.decryptFile(
-          encryptedBytes, fileKey, expectedHash: contentHash);
-        debugPrint('[MessageRepo] Decrypted file $fileId '
-            '(${encryptedBytes.length}B → ${plainBytes.length}B)');
-      } else {
-        plainBytes = encryptedBytes;
-      }
-
-      // Save plaintext to local storage
-      final dir = await getApplicationDocumentsDirectory();
-      // Creates the dir with its at-rest policy (iOS: backup-excluded,
-      // CompleteUnlessOpen — writable while locked, unreadable once closed).
-      await AttachmentStorage.ensureDirectory();
-      // Store relative path — immune to iOS container UUID changes. The id and
-      // the extension come from the sender: checked, so they cannot leave the
-      // attachments directory.
-      final relativePath = AttachmentStorage.relativePathFor(fileId, fileName);
-      await File('${dir.path}/$relativePath').writeAsBytes(plainBytes);
-
-      await dao.finalizeDownload(attachmentId, relativePath);
-      debugPrint('[MessageRepo] Downloaded attachment $fileId → $relativePath');
-    } catch (e) {
-      debugPrint('[MessageRepo] Download attachment $fileId failed: $e');
-      await dao.markFailed(attachmentId);
-    }
-  }
-
-  /// Ensure attachment rows exist for file messages that were received
-  /// while the user was outside the chat room (no ChatNotifier was active).
-  Future<void> ensureAttachmentsForFileMessages() async {
-    final dao = _attachmentDao;
-    if (dao == null) return;
-
-    try {
-      final messages = await _messageDao.getMessagesForConversation(conversationId);
-      for (final msg in messages) {
-        if (msg.type != 'file') continue;
-
-        // Check if attachment already exists
-        final existing = await dao.getForMessage(msg.id);
-        if (existing.isNotEmpty) continue;
-
-        // Parse metadata to get fileId
-        if (msg.metadata == null || msg.metadata!.isEmpty) continue;
-        Map<String, dynamic>? metadata;
-        try {
-          final decoded = jsonDecode(msg.metadata!);
-          if (decoded is Map) metadata = Map<String, dynamic>.from(decoded);
-        } catch (_) {
-          continue;
-        }
-        if (metadata == null) continue;
-
-        // Create attachment rows and trigger download
-        _processIncomingAttachments(msg.id, {'metadata': metadata});
-        debugPrint('[MessageRepo] Created missing attachment for ${msg.id}');
-      }
-    } catch (e) {
-      debugPrint('[MessageRepo] ensureAttachments failed: $e');
-    }
-  }
-
-  /// Resume incomplete downloads + re-download missing files (called on app startup).
-  /// Handles: pending, started, failed states + done state with missing file
-  /// (e.g., iOS container UUID changed after flutter run / OS update).
-  Future<void> resumePendingDownloads() async {
-    final dao = _attachmentDao;
-    if (dao == null) return;
-
-    // 1. Retry incomplete/failed downloads
-    final pending = await dao.getPendingDownloads();
-    for (final att in pending) {
-      if (att.remoteFileId != null) {
-        _downloadAttachment(att.id, att.remoteFileId!, att.fileName ?? att.id);
-      }
-    }
-    if (pending.isNotEmpty) {
-      debugPrint('[MessageRepo] Resuming ${pending.length} pending downloads');
-    }
-
-    // 2. Re-download "done" attachments whose local file is missing
-    //    (iOS container UUID change, file cleanup, etc.)
-    final done = await dao.getDoneAttachments();
-    final dir = await getApplicationDocumentsDirectory();
-    var redownloadCount = 0;
-    for (final att in done) {
-      if (att.remoteFileId == null || att.localPath == null) continue;
-      // Resolve relative or absolute path
-      final absPath = att.localPath!.startsWith('/')
-          ? att.localPath!
-          : '${dir.path}/${att.localPath!}';
-      if (!File(absPath).existsSync()) {
-        redownloadCount++;
-        _downloadAttachment(att.id, att.remoteFileId!, att.fileName ?? att.id);
-      }
-    }
-    if (redownloadCount > 0) {
-      debugPrint('[MessageRepo] Re-downloading $redownloadCount missing files');
-    }
-  }
+  /// Downloads that did not finish, and stored files that are gone.
+  Future<void> resumePendingDownloads() async => _downloader?.resume();
 
   // ---------------------------------------------------------------------------
   // Converters

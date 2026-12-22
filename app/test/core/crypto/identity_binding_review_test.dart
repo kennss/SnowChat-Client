@@ -7,12 +7,12 @@
 ///                  (a forged binding, or none at all)
 ///               L1 malformed embedded binding → typed badFormat rejection
 ///               L3 non-canonical signature (S >= L) rejected
-///              Uses a fake ApiClient / SocketManager / SessionStore and the
+///              Uses a fake ApiClient / SocketManager and the
 ///              real Signal + identity code.
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-11-10
-/// @lastUpdated 2026-12-08 (ensureFreshSession: one directory lookup for the identity and the session). Earlier 2026-11-29 (A-14: decrypt takes the sealed certificate's identity key — certifiedIdentityKey). Earlier 2026-11-22 (the directory and the bundle are POST /keys/identity/fetch and POST
+/// @lastUpdated 2026-12-22 (P-06: the account's epoch floor needs a proof; the state is in SignalStateStore). Earlier 2026-12-08 (ensureFreshSession: one directory lookup for the identity and the session). Earlier 2026-11-29 (A-14: decrypt takes the sealed certificate's identity key — certifiedIdentityKey). Earlier 2026-11-22 (the directory and the bundle are POST /keys/identity/fetch and POST
 ///              /keys/prekeys/fetch with the snowId in the body; no batch call — the route is gone).
 ///              Earlier 2026-11-22 (SignalSessionManager takes no socket). Earlier 2026-11-21 (legacy TOFU removed: M1 is the bound-only key-change notice; M2's held queue is gone). Earlier 2026-11-20 (bindings always mandatory: the legacy blocked-notice case is gone, and the
 ///              M4 legacy key change case is now an unbound directory device refused before any
@@ -35,13 +35,14 @@ import 'package:snowchat/core/crypto/identity_binding.dart';
 import 'package:snowchat/core/crypto/identity_binding_exception.dart';
 import 'package:snowchat/core/crypto/identity_manager.dart';
 import 'package:snowchat/core/crypto/key_derivation.dart';
-import 'package:snowchat/core/crypto/session_store.dart';
 import 'package:snowchat/core/crypto/signal_protocol_service.dart';
 import 'package:snowchat/core/crypto/signal_session_manager.dart';
 import 'package:snowchat/core/crypto/verified_identity_store.dart';
+import 'package:snowchat/core/time/trusted_time.dart';
 import 'package:snowchat/core/network/api_client.dart';
 
 import 'identity_test_support.dart';
+import 'memory_state_store.dart';
 
 typedef FakeHandler = Object? Function(dynamic data);
 
@@ -84,8 +85,6 @@ class FakeApiClient extends Fake implements ApiClient {
 }
 
 
-class _FakeSessionStore extends Fake implements SessionStore {}
-
 const _devA = 'aaaaaaaa-1111-4111-8111-111111111111';
 const _devB = 'bbbbbbbb-2222-4222-8222-222222222222';
 const _devB2 = 'bbbbbbbb-3333-4333-8333-333333333333';
@@ -102,7 +101,7 @@ Future<({SignalSessionManager mgr, IdentityManager im, InMemorySecureStorage s})
   s.data['snow_chat_id'] = KeyDerivation.deriveSnowChatId(pub);
   s.data['device_id'] = _devA;
   final store = VerifiedIdentityStore(s);
-  final signal = SignalProtocolService(identityStore: store);
+  final signal = SignalProtocolService(identityStore: store, stateStore: MemorySignalStateStore());
   final im = IdentityManager(s)..setSignalService(signal);
   await im.generateSignalIdentityKey();
   final mgr = SignalSessionManager(
@@ -110,7 +109,6 @@ Future<({SignalSessionManager mgr, IdentityManager im, InMemorySecureStorage s})
     apiClient: api,
     secureStorage: s,
     identityManager: im,
-    sessionStore: _FakeSessionStore(),
   );
   return (mgr: mgr, im: im, s: s);
 }
@@ -178,8 +176,70 @@ void main() {
       expect(b3.epoch, b2.epoch);
     });
 
+    /// The binding of [epoch] as the server sends it, signed by this account.
+    Future<Map<String, dynamic>> proofOf(int epoch, {String device = _devB}) async => {
+          'version': 1,
+          'deviceId': device,
+          'epoch': '$epoch',
+          'identityKey': base64Encode(ik),
+          'identityKeyEd25519': base64Encode(edk),
+          'sig': base64Encode(await im.signIdentityBinding(
+              deviceId: device, epoch: epoch, identityKey: ik, ed25519: edk)),
+        };
+    int inDays(int days) => DateTime.now().add(Duration(days: days)).millisecondsSinceEpoch;
+
+    test('P-06: an epoch far ahead counts only with this account\'s signature over it', () async {
+      final far = inDays(400);
+      await im.recordAccountMaxBindingEpoch('$far');
+      expect(await im.accountMaxBindingEpoch(), isNull, reason: 'no proof');
+
+      final proof = await proofOf(far);
+      for (final bad in <Object?>[
+        await proofOf(far - 1), // of another epoch
+        {...proof, 'epoch': '${far - 1}'},
+        {...proof, 'deviceId': _devB2},
+        {...proof, 'sig': base64Encode(Uint8List(64))},
+        {...proof, 'version': 2},
+        {...proof}..remove('identityKey'),
+        'text',
+      ]) {
+        await im.recordAccountMaxBindingEpoch('$far', proof: bad);
+        expect(await im.accountMaxBindingEpoch(), isNull);
+      }
+
+      await im.recordAccountMaxBindingEpoch('$far', proof: proof);
+      expect(await im.accountMaxBindingEpoch(), far);
+      final b = await im.currentIdentityBinding(deviceId: _devA, identityKey: ik, ed25519: edk);
+      expect(b.epoch, far + 1);
+    });
+
+    test('P-06: up to a day ahead needs no proof (a server from before it)', () async {
+      final near = DateTime.now().add(const Duration(hours: 23)).millisecondsSinceEpoch;
+      await im.recordAccountMaxBindingEpoch('$near');
+      expect(await im.accountMaxBindingEpoch(), near);
+      await im.recordAccountMaxBindingEpoch('${inDays(2)}');
+      expect(await im.accountMaxBindingEpoch(), near);
+    });
+
+    test('P-06: the time the server states does not make its epoch believable', () async {
+      addTearDown(TrustedTime.reset);
+      TrustedTime.sawServer(inDays(400));
+      await im.recordAccountMaxBindingEpoch('${inDays(400)}');
+      expect(await im.accountMaxBindingEpoch(), isNull);
+    });
+
+    test('P-06: a false maximum an older build stored does not count, and a proof repairs it', () async {
+      s.data['identity_binding_v1_account_max'] = '9223372036854775807';
+      expect(await im.accountMaxBindingEpoch(), isNull);
+      final b = await im.currentIdentityBinding(deviceId: _devA, identityKey: ik, ed25519: edk);
+      expect(b.epoch, lessThan(inDays(1)));
+      final far = inDays(30);
+      await im.recordAccountMaxBindingEpoch('$far', proof: await proofOf(far));
+      expect(await im.accountMaxBindingEpoch(), far);
+    });
+
     test('epoch space exhaustion fails closed', () async {
-      await im.recordAccountMaxBindingEpoch('9223372036854775807');
+      await im.recordAccountMaxBindingEpoch('9223372036854775807', proof: await proofOf(0x7fffffffffffffff));
       expect(
           () => im.currentIdentityBinding(
               deviceId: _devA, identityKey: ik, ed25519: edk),
@@ -295,11 +355,41 @@ void main() {
       final e1 = int.parse((puts[0]['identityBinding'] as Map)['epoch'] as String);
       final e2 = int.parse((puts[1]['identityBinding'] as Map)['epoch'] as String);
       expect(e2, greaterThan(e1));
-      // Guarded: a second self-check sends one PUT and no further repair.
+      expect(a.mgr.identityUpdateRefused.value, isTrue);
+      // P-06: refused although signed anew — once a day from here.
       await a.mgr.selfCheckIdentityBinding(
           {'hasIdentityBinding': false, 'identityBindingEpoch': null});
-      expect(puts.length, 3);
+      expect(puts.length, 2);
+      a.s.data['identity_binding_refused_at'] =
+          '${DateTime.now().subtract(const Duration(hours: 25)).millisecondsSinceEpoch}';
+      await a.mgr.selfCheckIdentityBinding(
+          {'hasIdentityBinding': false, 'identityBindingEpoch': null});
+      expect(puts.length, greaterThan(2));
       expect(api.calls.where((c) => c == 'POST /keys/prekeys'), isEmpty);
+
+      // The server accepts again: nothing is left of it.
+      api.handlers['PUT /keys/identity-binding'] = (d) => {'bindingAccepted': true};
+      a.s.data['identity_binding_refused_at'] = '1';
+      await a.mgr.selfCheckIdentityBinding(
+          {'hasIdentityBinding': false, 'identityBindingEpoch': null});
+      expect(a.mgr.identityUpdateRefused.value, isFalse);
+      expect(a.s.data.containsKey('identity_binding_refused_at'), isFalse);
+    });
+
+    test('P-06: a server epoch nobody could have signed is ignored', () async {
+      final api = FakeApiClient();
+      final puts = <Map>[];
+      api.handlers['PUT /keys/identity-binding'] = (d) {
+        puts.add(d as Map);
+        return {'bindingAccepted': true};
+      };
+      final a = await _localAccount(api);
+      await a.mgr.selfCheckIdentityBinding(
+          {'hasIdentityBinding': true, 'identityBindingEpoch': '9223372036854775806'});
+      for (final p in puts) {
+        expect(int.parse((p['identityBinding'] as Map)['epoch'] as String),
+            lessThan(DateTime.now().add(const Duration(days: 1)).millisecondsSinceEpoch));
+      }
     });
 
     test('missing_keys → one full upload carrying IK + Ed + binding', () async {

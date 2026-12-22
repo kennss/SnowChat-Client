@@ -5,7 +5,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-04-17
-/// @lastUpdated 2026-12-19 (device test P4, review round 7 (dynamic R7-2): every send is bound to the account it was
+/// @lastUpdated 2026-12-22 (design 2026-12-22-audit-fixes-design §3.5, §5.3: a failure of this device neither recovers nor records — the signal is tried again within the 5 minutes an invite is good for (one from the 1:1 queue is left to the queue); a signal names its recipient (`to`) and is dropped by anyone else). Earlier 2026-12-19 (device test P4, review round 7 (dynamic R7-2): every send is bound to the account it was
 ///              started for (actingAccount — the session's account when it is the provider container's); after the
 ///              connection wait and right before the ratchet moves, that account must still be the one the reader
 ///              gives, else the send ends gone with nothing sealed (a signal of a disposed signaling still goes when
@@ -71,6 +71,8 @@ import '../crypto/sender_certificate_manager.dart';
 import '../crypto/double_ratchet.dart' show DuplicateMessageException;
 import '../crypto/signal_protocol_service.dart' show DuplicatePreKeyMessageException, MalformedMessageException;
 import '../crypto/signal_session_manager.dart';
+import '../crypto/signal_state_store.dart' show SignalNotReady;
+import '../errors/device_failure.dart';
 import '../network/socket_manager.dart';
 import '../diagnostics/log_ref.dart';
 
@@ -413,10 +415,9 @@ class CallSignaling {
     // before the ratchet moves — this device's sealing identity, a sender
     // certificate for exactly its identity key, the recipient's identity key.
     final sealing = _sessionManager.signal.sealingIdentity;
-    if (sealing == null) {
-      throw StateError('CallSignaling: no identity key on this device');
-    }
-    final certificate = await _senderCertificateManager.certificateFor(sealing.publicKey);
+    if (sealing == null) throw const SignalNotReady();
+    final certificate = await _senderCertificateManager.certificateFor(
+        sealing.publicKey, await _sessionManager.ownAddress());
     final recipientIk =
         _sessionManager.signal.getRemoteIdentityKey(recipientSnowchatId);
     if (recipientIk == null) {
@@ -428,6 +429,8 @@ class CallSignaling {
     // Step 2: Build inner JSON
     final innerJson = jsonEncode({
       'type': eventType,
+      // P-11: who it is for, inside the encryption.
+      'to': recipientSnowchatId,
       'data': innerPayload,
       'timestamp': DateTime.now().toIso8601String(),
     });
@@ -569,8 +572,71 @@ class CallSignaling {
     );
   }
 
-  /// Incoming: envelope unseal → DR decrypt → parse inner JSON → emit on stream.
+  /// How long an incoming signal is tried again after failures of this device:
+  /// as long as an invite is good for.
+  static const Duration deviceRetryWindow = Duration(minutes: 5);
+
+  /// The part of it a caller of [injectEnvelope] waits for.
+  static const Duration _awaitedRetry = Duration(seconds: 10);
+
+  /// Plaintexts opened by an attempt that this device then failed to finish:
+  /// the ratchet opens a message once. By envelope, memory only.
+  final Map<String, ({UnsealedMessage unsealed, Uint8List plaintext})> _openedButNotDone = {};
+
+  /// One incoming signal, tried again while this device fails (design
+  /// 2026-12-22-audit-fixes-design §3.5): such a failure says nothing about the
+  /// signal or its sender — no recovery, no record, no retry request.
+  ///
+  /// A signal from the 1:1 queue ([queuedAt]) throws the failure instead: the
+  /// row is still on the server and the queue tries it again.
   Future<void> _onIncoming(
+    Map<String, dynamic> data, {
+    DateTime? queuedAt,
+    void Function(CallSignalingEvent event)? onRead,
+  }) async {
+    final watch = Stopwatch()..start();
+    Future<void> attempts(Duration from, {required Duration until}) async {
+      var wait = from;
+      while (true) {
+        try {
+          return await _onIncomingOnce(data, queuedAt: queuedAt, onRead: onRead);
+        } catch (e) {
+          if (!isDeviceFailure(e)) rethrow;
+          _processedEnvelopes.remove(data['envelope']);
+          if (queuedAt != null) rethrow;
+          debugPrint('[CallSignaling] this device failed (${errorLabel(e)}) — the signal is tried again');
+          if (watch.elapsed + wait > until) {
+            if (until == deviceRetryWindow) {
+              _openedButNotDone.remove(data['envelope']);
+              return;
+            }
+            unawaited(Future<void>.delayed(wait, () => attempts(wait * 2, until: deviceRetryWindow))
+                .catchError((Object e) => debugPrint('[CallSignaling] signal given up: ${errorLabel(e)}')));
+            return;
+          }
+          await Future<void>.delayed(wait);
+          if (_disposed && onRead == null) return;
+          wait = wait * 2 > _longestRetryWait ? _longestRetryWait : wait * 2;
+        }
+      }
+    }
+
+    await attempts(const Duration(milliseconds: 300), until: _awaitedRetry);
+  }
+
+  static const Duration _longestRetryWait = Duration(seconds: 15);
+
+  void _keepOpened(String envelope, UnsealedMessage unsealed, Uint8List plaintext) {
+    _sealedSenderService.markConsumed(unsealed);
+    if (_openedButNotDone.length >= _processedEnvelopesCap) {
+      _openedButNotDone.remove(_openedButNotDone.keys.first);
+    }
+    _openedButNotDone[envelope] = (unsealed: unsealed, plaintext: plaintext);
+  }
+
+  /// Incoming: envelope unseal → DR decrypt → parse inner JSON → emit on stream.
+  /// Throws only what [isDeviceFailure] says is this device's.
+  Future<void> _onIncomingOnce(
     Map<String, dynamic> data, {
     DateTime? queuedAt,
     void Function(CallSignalingEvent event)? onRead,
@@ -614,18 +680,16 @@ class CallSignaling {
       final sealedEnvelope = Uint8List.fromList(base64Decode(envelopeBase64));
       // Consumed in this process already (memory only — a call leaves no
       // record on disk, design §7.1): a copy.
-      if (_sealedSenderService.isConsumed(sealedEnvelope)) {
+      final opened = _openedButNotDone[envelopeBase64];
+      if (opened == null && _sealedSenderService.isConsumed(sealedEnvelope)) {
         debugPrint('[CallSignaling] envelope consumed already — dropped');
         return;
       }
 
       final receiver = _sessionManager.signal.sealingIdentity;
-      if (receiver == null) {
-        debugPrint('[CallSignaling] local identity keys unavailable');
-        return;
-      }
+      if (receiver == null) throw const SignalNotReady();
 
-      final unsealed = _sealedSenderService.unseal(
+      final unsealed = opened?.unsealed ?? _sealedSenderService.unseal(
         receiver: receiver,
         sealedEnvelope: sealedEnvelope,
         expectedContext: sealedTypeCall,
@@ -666,23 +730,28 @@ class CallSignaling {
       // failed to decrypt → caller rang forever. resolveSealedMessageType()
       // reads prekey-ness from the ciphertext and binds the X3DH identity to the
       // sender certificate identity (Sealed Sender Step 9) for prekey invites.
-      final messageType = _sessionManager.signal.resolveSealedMessageType(
-        unsealed.drCiphertext,
-        unsealed.senderIdentityKey,
-      );
-
-      final plaintextBytes = await _sessionManager.decrypt(
-        senderId,
-        senderDeviceId,
-        unsealed.drCiphertext,
-        messageType,
-        certifiedIdentityKey: unsealed.senderIdentityKey,
-        envelopeDeviceId: senderDeviceId,
-      );
-      _sealedSenderService.markConsumed(unsealed);
+      final Uint8List plaintextBytes;
+      if (opened != null) {
+        plaintextBytes = opened.plaintext;
+      } else {
+        final messageType = _sessionManager.signal.resolveSealedMessageType(
+          unsealed.drCiphertext,
+          unsealed.senderIdentityKey,
+        );
+        plaintextBytes = await _sessionManager.decrypt(
+          senderId,
+          senderDeviceId,
+          unsealed.drCiphertext,
+          messageType,
+          certifiedIdentityKey: unsealed.senderIdentityKey,
+          envelopeDeviceId: senderDeviceId,
+        );
+        _keepOpened(envelopeBase64, unsealed, plaintextBytes);
+      }
 
       // X1: an account this user blocked — dropped, not dispatched.
       if (await _isBlocked(senderId)) {
+        _openedButNotDone.remove(envelopeBase64);
         debugPrint('[CallSignaling] from a blocked account — dropped');
         return;
       }
@@ -692,15 +761,23 @@ class CallSignaling {
       final String type;
       final Map<String, dynamic> innerData;
       final String timestamp;
+      final Object? to;
       try {
         final inner = jsonDecode(utf8.decode(plaintextBytes))
             as Map<String, dynamic>;
+        to = inner['to'];
         type = inner['type'] as String? ?? '';
         innerData = inner['data'] == null
             ? const {}
             : Map<String, dynamic>.from(inner['data'] as Map);
         timestamp = inner['timestamp'] as String? ?? '';
       } catch (_) {
+        _openedButNotDone.remove(envelopeBase64);
+        throw const _UnreadableSignal();
+      }
+      // P-11: for another account. Builds up to 1031 name no recipient.
+      if (to != null && to != (await _sessionManager.ownAddress()).snowId) {
+        _openedButNotDone.remove(envelopeBase64);
         throw const _UnreadableSignal();
       }
 
@@ -708,11 +785,16 @@ class CallSignaling {
       if (type == 'call_invite' && orgProof is String && onPeerOrgProof != null) {
         try {
           await onPeerOrgProof!(senderId, orgProof);
-        } catch (_) {
+        } catch (e) {
+          // Judged without it, the call could be refused.
+          if (isDeviceFailure(e)) rethrow;
           // The call goes on; the proof comes again with the next invite.
         }
       }
-      if (refuseUnconfirmed != null && await refuseUnconfirmed!(senderId)) {
+      final refused = refuseUnconfirmed != null && await refuseUnconfirmed!(senderId);
+      // Nothing below can fail on this device.
+      _openedButNotDone.remove(envelopeBase64);
+      if (refused) {
         debugPrint('[CallSignaling] from an account the organisation has not confirmed — dropped');
         // R-03 (F-27): a push may have raised the system window of this
         // invite already — the app closes it, silently (CallService).
@@ -745,8 +827,9 @@ class CallSignaling {
       onRead?.call(event);
       _deliver(event);
     } catch (e) {
+      if (isDeviceFailure(e)) rethrow; // tried again (_onIncoming)
       // Don't log event type/content — Zero-Trace §23
-      debugPrint('[CallSignaling] dispatch error: ${e.runtimeType} after ${sw.elapsedMilliseconds}ms');
+      debugPrint('[CallSignaling] dispatch error: ${errorLabel(e)} after ${sw.elapsedMilliseconds}ms');
       // Review round 6 (static R6-2): a disposed signaling (the sign-in state
       // flipped) recovers nothing — no session archive or reset, no retry
       // receipt: its session is gone, and what failed here may be the
@@ -875,15 +958,41 @@ class CallSignaling {
   /// self-sender guard or retry_receipt trigger runs.
   ///
   /// Returns the inner CallSignalingEvent (decrypted), or null when decrypt fails.
+  ///
+  /// A failure of this device is tried again for [_awaitedRetry]: the decline
+  /// this is read for would otherwise never reach the caller.
   Future<CallSignalingEvent?> parseEnvelope(String envelopeBase64) async {
+    final watch = Stopwatch()..start();
+    var wait = const Duration(milliseconds: 300);
+    while (true) {
+      try {
+        final event = await _parseOnce(envelopeBase64);
+        _openedButNotDone.remove(envelopeBase64);
+        return event;
+      } catch (e) {
+        if (watch.elapsed + wait > _awaitedRetry) {
+          _openedButNotDone.remove(envelopeBase64);
+          debugPrint('[CallSignaling] parseEnvelope given up: ${errorLabel(e)}');
+          return null;
+        }
+        await Future<void>.delayed(wait);
+        wait *= 2;
+      }
+    }
+  }
+
+  /// Throws only what [isDeviceFailure] says is this device's.
+  Future<CallSignalingEvent?> _parseOnce(String envelopeBase64) async {
     try {
       final receiver = _sessionManager.signal.sealingIdentity;
-      if (receiver == null) return null;
-      final unsealed = _sealedSenderService.unseal(
-        receiver: receiver,
-        sealedEnvelope: Uint8List.fromList(base64Decode(envelopeBase64)),
-        expectedContext: sealedTypeCall,
-      );
+      if (receiver == null) throw const SignalNotReady();
+      final opened = _openedButNotDone[envelopeBase64];
+      final unsealed = opened?.unsealed ??
+          _sealedSenderService.unseal(
+            receiver: receiver,
+            sealedEnvelope: Uint8List.fromList(base64Decode(envelopeBase64)),
+            expectedContext: sealedTypeCall,
+          );
       final senderId = unsealed.senderSnowchatId;
       // self-sender check
       final mySnow = _mySnowchatIdResolver?.call();
@@ -892,19 +1001,22 @@ class CallSignaling {
       // B-2 inventory note: this fixed type-1 path can never bootstrap a
       // session (no _receiveSession → no identity admission needed); a PreKey
       // envelope arriving here fails decrypt and returns null.
-      final plaintextBytes = await _sessionManager.decrypt(
-        senderId,
-        unsealed.senderDeviceId,
-        unsealed.drCiphertext,
-        1,
-        certifiedIdentityKey: unsealed.senderIdentityKey,
-        envelopeDeviceId: unsealed.senderDeviceId,
-      );
-      _sealedSenderService.markConsumed(unsealed);
+      final plaintextBytes = opened?.plaintext ??
+          await _sessionManager.decrypt(
+            senderId,
+            unsealed.senderDeviceId,
+            unsealed.drCiphertext,
+            1,
+            certifiedIdentityKey: unsealed.senderIdentityKey,
+            envelopeDeviceId: unsealed.senderDeviceId,
+          );
+      if (opened == null) _keepOpened(envelopeBase64, unsealed, plaintextBytes);
       // X1: an account this user blocked — nothing to accept or decline
       // towards (a decline sends nothing to it).
       if (await _isBlocked(senderId)) return null;
       final inner = jsonDecode(utf8.decode(plaintextBytes)) as Map<String, dynamic>;
+      final to = inner['to']; // P-11
+      if (to != null && to != (await _sessionManager.ownAddress()).snowId) return null;
       final type = inner['type'] as String? ?? '';
       final data = (inner['data'] as Map?)?.cast<String, dynamic>() ?? const <String, dynamic>{};
       // R-03 (F-27): the organisation's block policy here too — the invite's
@@ -914,7 +1026,8 @@ class CallSignaling {
       if (type == 'call_invite' && orgProof is String && onPeerOrgProof != null) {
         try {
           await onPeerOrgProof!(senderId, orgProof);
-        } catch (_) {
+        } catch (e) {
+          if (isDeviceFailure(e)) rethrow;
           // Judged with what is kept.
         }
       }
@@ -926,7 +1039,8 @@ class CallSignaling {
         timestamp: inner['timestamp'] as String? ?? '',
       );
     } catch (e) {
-      debugPrint('[CallSignaling] parseEnvelope decrypt failed: ${e.runtimeType}');
+      if (isDeviceFailure(e)) rethrow;
+      debugPrint('[CallSignaling] parseEnvelope decrypt failed: ${errorLabel(e)}');
       return null;
     }
   }

@@ -3,11 +3,11 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-03-30
-/// @lastUpdated 2026-05-12 (Moved off `metadata['localPath']` onto the
+/// @lastUpdated 2026-12-22 (comment: AttachmentDownloader). Earlier 2026-05-12 (Moved off `metadata['localPath']` onto the
 ///              attachmentWatchProvider stream — the same path
 ///              ImageMessageBubble / FileMessageBubble use. Sender now
 ///              writes a real attachment row in chat_provider; recipient
-///              gets one from MessageQueue._processIncomingAttachments
+///              gets one from AttachmentDownloader.take
 ///              after the encrypted blob downloads and decrypts. Until
 ///              this round voice was a special case that only ever
 ///              consulted in-memory metadata, so cross-device delivery +

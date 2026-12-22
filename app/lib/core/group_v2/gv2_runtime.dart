@@ -10,7 +10,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-11-13
-/// @lastUpdated 2026-12-11 (accountGone — an invite asks the identity directory first, QA-31). Earlier 2026-12-11 (orgUnconfirmed to the group actions — automatic links in an organisation build, R-03 /
+/// @lastUpdated 2026-12-22 (sessionsReady: nothing is handled before the 1:1 sessions are loaded; the wake-up follows Gv2Inbox.retryAtMs and survives a database that does not answer (design 2026-12-22-audit-fixes-design §3.1, §3.5)). Earlier 2026-12-11 (accountGone — an invite asks the identity directory first, QA-31). Earlier 2026-12-11 (orgUnconfirmed to the group actions — automatic links in an organisation build, R-03 /
 ///              F-02). Earlier 2026-12-09 (orgProof / memberOrgProof: organisation account proofs in member payloads — §6.4).
 ///              Earlier 2026-12-09 (public listings are kept up on every pump — maintainListings, §3.10; listingKey). Earlier 2026-12-09 (start overs are finished on every pump — finishStartOvers, §6.6). Earlier 2026-12-08 (join requests are handled on every pump — handleJoinRequests; the link store goes to the group actions; the endorsements a change notice carries go to Gv2Credentials.acceptEndorsements; nameCertificate / nameCertKeys: the name certificate in this account's member payload, the join names of the others). Earlier 2026-11-21 (X1: isBlocked — invites from blocked accounts are dropped; P5.6: pumps called during a run share it and run once more after; the outbox records what became of a message through the sink, in its own transaction; the pump wakes when the delayed backup write is due; P5.6: until this install has looked at the backup, envelopes of groups it may bring back are kept — groupsKnown for the inbox and the pairwise service). Earlier 2026-11-21 (invite rows of the inbox go to the group actions (messaging.attachInvites)). Earlier 2026-11-21 (P5.6: no autoAccept — every invite waits for the user). Earlier 2026-11-21 (a timer also for rows waiting for the change log (gv2SyncWaitRetry)). Earlier 2026-11-20 (the server keys this build trusts are passed to the credentials)
 ///
@@ -87,7 +87,11 @@ class Gv2Runtime {
 
   /// True once this install has looked at the backup (see the notes).
   bool _restored = false;
+
+  /// Own Sender Key records of builds up to 1031 were looked at once in this run.
+  bool _seedsDropped = false;
   final SnowDatabase _db;
+  final String _mySnowId;
   Timer? _wake;
 
   /// [db] is the account's database and [mySnowId] the account.
@@ -138,7 +142,10 @@ class Gv2Runtime {
     String? baseUrl,
     Duration Function()? backupWriteDelay,
     required Future<bool> Function(String snowId) isBlocked,
+    bool Function()? sessionsReady,
   }) : _db = db,
+       _mySnowId = mySnowId,
+       _sessionsReady = sessionsReady ?? (() => true),
        transport = Gv2Transport(
          authenticatedPost: authenticatedPost,
          baseUrl: baseUrl,
@@ -301,9 +308,18 @@ class Gv2Runtime {
     }
   }
 
+  /// Whether the 1:1 sessions are loaded (design 2026-12-22-audit-fixes-design
+  /// §3.1): until then nothing is handled — what is received is stored. The
+  /// owner pumps when they are.
+  final bool Function() _sessionsReady;
+
   Future<void> _pumpOnce() async {
-    if (_disposed) return;
+    if (_disposed || !_sessionsReady()) return;
     try {
+      if (!_seedsDropped) {
+        await _db.gv2SenderKeyStore.dropReplacedSeeds(_mySnowId);
+        _seedsDropped = true;
+      }
       // A new install first learns which groups it is in — when the server
       // can be asked; nothing else waits for that.
       if (!_restored) await _syncBackup();
@@ -398,6 +414,8 @@ class Gv2Runtime {
     try {
       final now = DateTime.now().millisecondsSinceEpoch;
       var at = await _db.gv2OutboxStore.nextWakeMs();
+      final failedDue = inbox.retryAtMs;
+      if (failedDue != null && (at == null || failedDue < at)) at = failedDue;
       if (await _db.gv2InboxStore.hasKeyWaits()) {
         final retry = now + gv2KeyWaitRetry.inMilliseconds;
         if (at == null || retry < at) at = retry;
@@ -425,7 +443,14 @@ class Gv2Runtime {
       final delay = Duration(milliseconds: (at - now).clamp(1000, 3600000));
       _wake = Timer(delay, () => unawaited(pump()));
     } catch (_) {
-      // No timer: the next connect or envelope works the queues.
+      // The database does not answer: looked at again later.
+      final at = inbox.retryAtMs;
+      final wait = at == null ? 0 : at - DateTime.now().millisecondsSinceEpoch;
+      _wake?.cancel();
+      _wake = _disposed
+          ? null
+          : Timer(Duration(milliseconds: wait.clamp(gv2DeviceRetryFirst.inMilliseconds, 3600000)),
+              () => unawaited(pump()));
     }
   }
 

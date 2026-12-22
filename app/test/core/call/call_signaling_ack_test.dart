@@ -6,7 +6,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-11-29
-/// @lastUpdated 2026-12-15 (a signal waits for the connection before it is sealed — gone when its call goes,
+/// @lastUpdated 2026-12-22 (audit fixes: the fakes follow the new session API). Earlier 2026-12-15 (a signal waits for the connection before it is sealed — gone when its call goes,
 ///              NOT_CONNECTED when the wait runs out; one line per recipient; call_answer / rtc_offer / rtc_answer with
 ///              no ack or dropped after sealing go once more as the same envelope, an ack timeout drops the socket first;
 ///              call_invite / call_end never twice). Earlier 2026-12-11 (QA-13: a signal names the callee key; RECIPIENT_KEY_CHANGED looks the callee up again and
@@ -51,6 +51,10 @@ class _Sessions extends Fake implements SignalSessionManager {
   _Sessions(this.signal);
 
   @override
+  Future<OwnAddress> ownAddress() async =>
+      (snowId: 'snow11111111111111111111111111111111', deviceId: '11111111-1111-4111-8111-111111111111');
+
+  @override
   final SignalProtocolService signal;
 
   final refreshed = <String>[];
@@ -91,7 +95,7 @@ class _Certificates extends Fake implements SenderCertificateManager {
   Future<SenderCertificate> getCertificate() async => certificate;
 
   @override
-  Future<SenderCertificate> certificateFor(Uint8List identityPublicKey) async => certificate;
+  Future<SenderCertificate> certificateFor(Uint8List identityPublicKey, OwnAddress own) async => certificate;
 }
 
 /// No answer at all to that send (an ack lost on a dead socket).

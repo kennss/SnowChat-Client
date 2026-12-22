@@ -5,7 +5,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-04-07
-/// @lastUpdated 2026-11-30 (no force_prekey_upload handling (Vuln 2 Stage B) — the server no longer sends it). Earlier 2026-11-22 (no message_deleted handler: the server sends no such event any more — its
+/// @lastUpdated 2026-12-22 (errors are logged by their label only). Earlier 2026-11-30 (no force_prekey_upload handling (Vuln 2 Stage B) — the server no longer sends it). Earlier 2026-11-22 (no message_deleted handler: the server sends no such event any more — its
 ///              unsend route is gone; a peer's delete-for-everyone is the sealed unsend control the
 ///              message queue applies — so the router takes no message / attachment DAO or ref).
 ///              Earlier 2026-11-22 (no RetryHandler: the server relays no retry requests any more — Part 3 E;
@@ -25,6 +25,7 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 
 import '../crypto/signal_session_manager.dart';
+import '../errors/device_failure.dart' show errorLabel;
 import '../network/socket_manager.dart';
 import 'message_queue.dart';
 
@@ -99,9 +100,10 @@ class GlobalMessageRouter {
 
       // Phase 10 P1-B (Mechanism 5): Replenish prekeys on every reconnect.
       // Signal checks prekey count on every socket connect to prevent
-      // prekey exhaustion during offline periods.
-      _sessionMgr.checkPreKeyCount().catchError((e) {
-        debugPrint('[GlobalMessageRouter] prekey check on reconnect failed: $e');
+      // prekey exhaustion during offline periods. The other checks of a start
+      // no server answered run here too.
+      _sessionMgr.connected().catchError((Object e) {
+        debugPrint('[GlobalMessageRouter] prekey check on reconnect failed: ${errorLabel(e)}');
       });
     } else {
       debugPrint('[DIAG:Router] socket disconnected');
@@ -113,8 +115,8 @@ class GlobalMessageRouter {
   /// below threshold. Trigger immediate prekey generation and upload.
   void _handlePrekeysLow() {
     debugPrint('[GlobalMessageRouter] prekeys_low event — triggering replenishment');
-    _sessionMgr.checkPreKeyCount().catchError((e) {
-      debugPrint('[GlobalMessageRouter] prekey replenishment failed: $e');
+    _sessionMgr.checkPreKeyCount().catchError((Object e) {
+      debugPrint('[GlobalMessageRouter] prekey replenishment failed: ${errorLabel(e)}');
     });
   }
 }

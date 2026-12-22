@@ -3,7 +3,10 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-03-29
-/// @lastUpdated 2026-12-20 (snowIdForRecoveryPhrase(): the SnowChat ID a phrase restores, derived only — the Welcome
+/// @lastUpdated 2026-12-22 (P-06, design 2026-12-22-audit-fixes-design §5.1: the account's epoch floor is taken only with
+///              the account's own signature over it, or up to a day ahead of the clock; deleteSignalIdentity() waits for
+///              the state store; the identity's public key — what says it exists — is written last).
+///              Earlier 2026-12-20 (snowIdForRecoveryPhrase(): the SnowChat ID a phrase restores, derived only — the Welcome
 ///              decision of the account-switch isolation design §4.3 compares it before anything is written; the
 ///              derived private key is wiped). Earlier 2026-12-15 (deleteSignalIdentity(): the whole Signal identity — X25519 pair, Ed25519 signing key, registration
 ///              id, binding — from storage and memory; deleteIdentity() uses it and drops the account's binding epochs,
@@ -33,6 +36,7 @@
 ///  - IdentityManager.invalidateIdentityBinding(): Force a re-sign on next use
 ///  - IdentityManager.recordAccountMaxBindingEpoch(): Persist the server's account-wide max epoch (H1)
 ///  - IdentityManager.accountMaxBindingEpoch(): Read it back
+///  - IdentityManager.plausibleEpoch(): whether an epoch nobody proved may be the account's
 ///  - IdentityManager._sign(): Private Ed25519 detached signing with the account key
 ///  - IdentityManager.deriveGroupMemberKey(): This account's member signing key in one v2 group
 ///  - IdentityManager.deriveGroupBackupKey(): The key sealing this account's backup of its v2 group keys
@@ -56,6 +60,7 @@ import 'package:pinenacl/ed25519.dart';
 import '../contacts/contact_backup.dart' as contact_backup;
 import '../group_v2/gv2_keys.dart';
 import '../storage/secure_storage.dart';
+import '../time/trusted_time.dart';
 import 'account_deletion_proof.dart';
 import 'identity_binding.dart';
 import 'key_derivation.dart';
@@ -109,6 +114,16 @@ class IdentityManager {
   /// mark, so without this it could mint below an epoch the account already
   /// used and be rejected as a regression.
   static const _accountMaxBindingEpochKey = 'identity_binding_v1_account_max';
+
+  /// The highest epoch the server showed WITH the binding of it, signed by this
+  /// account's key.
+  static const _accountMaxProvenEpochKey = 'identity_binding_v1_account_max_proven';
+
+  /// How far ahead an epoch without a proof may lie. Epochs are times: another
+  /// device of the account is never further ahead than its clock is wrong. A
+  /// number the server made up would have this device sign above it, up to
+  /// using up the epochs (P-06).
+  static const Duration _unprovenEpochAhead = Duration(hours: 24);
 
   /// Largest epoch representable on the wire (u64 field, but kept <= 2^63-1
   /// to match the server and Dart's native int).
@@ -550,19 +565,63 @@ class IdentityManager {
   /// B-2 H1: remember the account-wide max binding epoch reported by the
   /// server (monotonic — a lower value never overwrites a higher one).
   /// Accepts the raw wire value (decimal string or null).
-  Future<void> recordAccountMaxBindingEpoch(Object? raw) async {
+  ///
+  /// [proof]: `accountMaxIdentityBinding` of the same answer — the signed
+  /// binding of that epoch. Without a valid one an epoch counts only while it
+  /// is [plausibleEpoch].
+  Future<void> recordAccountMaxBindingEpoch(Object? raw, {Object? proof}) async {
     if (raw is! String) return;
     final epoch = IdentityBindingV1.parseEpoch(raw);
     if (epoch == null) return;
     final current = await accountMaxBindingEpoch();
+    if (await _provesEpoch(proof, epoch)) {
+      final proven = IdentityBindingV1.parseEpoch(await _secureStorage.read(_accountMaxProvenEpochKey));
+      if (proven == null || proven < epoch) {
+        await _secureStorage.write(_accountMaxProvenEpochKey, epoch.toString());
+      }
+      return;
+    }
     if (current != null && current >= epoch) return;
+    if (!plausibleEpoch(epoch)) {
+      debugPrint('[IdentityManager] the server names a binding epoch far ahead, without a proof — ignored');
+      return;
+    }
     await _secureStorage.write(_accountMaxBindingEpochKey, epoch.toString());
   }
 
-  /// Account-wide max binding epoch last reported by the server, or null.
-  Future<int?> accountMaxBindingEpoch() async =>
-      IdentityBindingV1.parseEpoch(
-          await _secureStorage.read(_accountMaxBindingEpochKey));
+  /// Judged by the phone's own clock: the server names the epoch, so its clock says nothing here.
+  static bool plausibleEpoch(int epoch) => epoch <= TrustedTime.phoneMs + _unprovenEpochAhead.inMilliseconds;
+
+  /// Whether [proof] is a binding of [epoch] signed by this account.
+  Future<bool> _provesEpoch(Object? proof, int epoch) async {
+    if (proof is! Map) return false;
+    final snowId = await getSnowChatId(), account = await getPublicKey();
+    if (snowId == null || account == null) return false;
+    try {
+      return proof['version'] == 1 &&
+          IdentityBindingV1.parseEpoch(proof['epoch'] as String) == epoch &&
+          IdentityBindingV1.verify(
+            snowId: snowId,
+            accountPublicKey: account,
+            deviceId: proof['deviceId'] as String,
+            epoch: epoch,
+            identityKey: base64Decode(proof['identityKey'] as String),
+            ed25519: base64Decode(proof['identityKeyEd25519'] as String),
+            signature: base64Decode(proof['sig'] as String),
+          );
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// Account-wide max binding epoch last reported by the server, or null. What
+  /// builds up to 1031 stored came without a proof.
+  Future<int?> accountMaxBindingEpoch() async {
+    final proven = IdentityBindingV1.parseEpoch(await _secureStorage.read(_accountMaxProvenEpochKey));
+    final claimed = IdentityBindingV1.parseEpoch(await _secureStorage.read(_accountMaxBindingEpochKey));
+    if (claimed == null || !plausibleEpoch(claimed)) return proven;
+    return proven == null || claimed > proven ? claimed : proven;
+  }
 
   /// Drop the stored local binding so the next [currentIdentityBinding] call
   /// re-signs with a fresh epoch. Called whenever the IK or Ed is regenerated.
@@ -584,15 +643,25 @@ class IdentityManager {
     }
 
     final keyPair = await signal.generateIdentityKeyPair();
+    try {
+      await _storeSignalIdentity(signal, keyPair);
+    } catch (_) {
+      // The next attempt starts from what is stored.
+      signal.forgetUnstoredIdentity();
+      rethrow;
+    }
+    return keyPair;
+  }
+
+  Future<void> _storeSignalIdentity(SignalProtocolService signal, Map<String, dynamic> keyPair) async {
     // B-2: new IK (and possibly new Ed) → the old binding no longer covers
     // our keys; force a re-sign with a new epoch on next use.
     await invalidateIdentityBinding();
     final publicKey = keyPair['publicKey'] as Uint8List;
     final privateKey = keyPair['privateKey'] as Uint8List;
 
-    // Store X25519 identity key pair
-    await _secureStorage.write(
-        _signalIdentityPublicKey, _bytesToHex(publicKey));
+    // Store X25519 identity key pair — the public key last: it says the
+    // identity exists.
     await _secureStorage.write(
         _signalIdentityPrivateKey, _bytesToHex(privateKey));
 
@@ -610,8 +679,8 @@ class IdentityManager {
       await _secureStorage.write(
           _signalRegistrationIdKey, signal.registrationId.toString());
     }
-
-    return keyPair;
+    await _secureStorage.write(
+        _signalIdentityPublicKey, _bytesToHex(publicKey));
   }
 
   /// Get the stored Signal identity public key.
@@ -673,13 +742,18 @@ class IdentityManager {
   /// W-21: part of [deleteIdentity], so an account made again on this install
   /// does not reuse the deleted one's Ed25519 key.
   Future<void> deleteSignalIdentity() async {
-    _signalService?.clearIdentity();
-    await _secureStorage.delete(_signalIdentityPublicKey);
-    await _secureStorage.delete(_signalIdentityPrivateKey);
-    await _secureStorage.delete(_signalSigningSeedKey);
-    await _secureStorage.delete(_signalVerifyKeyKey);
-    await _secureStorage.delete(_signalRegistrationIdKey);
-    await _secureStorage.delete(_localBindingKey);
+    try {
+      await _signalService?.clearIdentity();
+    } finally {
+      // Whatever became of the store: its records are bound to the identity
+      // (SignalProtocolService.bindIdentity) and go when the next one comes.
+      await _secureStorage.delete(_signalIdentityPublicKey);
+      await _secureStorage.delete(_signalIdentityPrivateKey);
+      await _secureStorage.delete(_signalSigningSeedKey);
+      await _secureStorage.delete(_signalVerifyKeyKey);
+      await _secureStorage.delete(_signalRegistrationIdKey);
+      await _secureStorage.delete(_localBindingKey);
+    }
   }
 
   /// Delete all identity data (dangerous!): the account key and everything
@@ -693,6 +767,7 @@ class IdentityManager {
     await deleteSignalIdentity();
     await _secureStorage.delete(_lastBindingEpochKey);
     await _secureStorage.delete(_accountMaxBindingEpochKey);
+    await _secureStorage.delete(_accountMaxProvenEpochKey);
   }
 
   // --- Hex helpers ---

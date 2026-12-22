@@ -4,7 +4,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-03-30
-/// @lastUpdated 2026-12-07 (insertLocalSystemMessage(idKey:) — a key in the row id, so two lines written in the
+/// @lastUpdated 2026-12-22 (the swap to the server id reads the row in its transaction: a message deleted meanwhile does not come back). Earlier 2026-12-22 (the swap to the server id moves the attachment rows in the same transaction). Earlier 2026-12-07 (insertLocalSystemMessage(idKey:) — a key in the row id, so two lines written in the
 ///              same millisecond for different peers do not replace each other). Earlier 2026-11-29 (A-15: markOutgoingAsDelivered() replaces markOutgoingDelivered() — the
 ///              delivered mark comes from the peer's sealed delivery receipt, batch, with the guard of
 ///              markOutgoingAsRead (this user's rows in the receipt sender's room, from 'sent' only)).
@@ -405,14 +405,18 @@ class MessageDao extends DatabaseAccessor<SnowDatabase>
   }) async {
     if (serverMessageId != null && serverMessageId != messageId) {
       // Local ID → server ID swap: delete the existing row, then re-insert under the new ID
-      final existing = await (select(localMessages)
-            ..where((m) => m.id.equals(messageId)))
-          .getSingleOrNull();
-      if (existing != null) {
-        await transaction(() async {
+      await transaction(() async {
+        // Read here: a message deleted meanwhile must not come back.
+        final existing = await (select(localMessages)
+              ..where((m) => m.id.equals(messageId)))
+            .getSingleOrNull();
+        if (existing != null) {
           await (delete(localMessages)
                 ..where((m) => m.id.equals(messageId)))
               .go();
+          final attachments = attachedDatabase.localAttachments;
+          await (update(attachments)..where((a) => a.messageId.equals(messageId)))
+              .write(LocalAttachmentsCompanion(messageId: Value(serverMessageId)));
           await into(localMessages).insertOnConflictUpdate(
             LocalMessagesCompanion(
               id: Value(serverMessageId),
@@ -439,8 +443,8 @@ class MessageDao extends DatabaseAccessor<SnowDatabase>
               peerClientId: Value(existing.peerClientId),
             ),
           );
-        });
-      }
+        }
+      });
     } else {
       await (update(localMessages)
             ..where((m) => m.id.equals(messageId)))

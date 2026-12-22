@@ -13,6 +13,10 @@
 ///                identity_bound_latch:<snowId>  → decimal max accepted epoch
 ///                                                 (presence = latched; NEVER
 ///                                                 deleted by remove())
+///                identity_latch_keys:<snowId>   → "epoch:digest" of the keys
+///                                                 accepted at that epoch; no
+///                                                 meaning at another latch
+///                                                 (NEVER deleted by remove())
 ///                identity_vouched:<snowId>      → the first way this user
 ///                                                 vouched (VouchSource name)
 ///                                                 (NEVER deleted by remove())
@@ -25,7 +29,9 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-11-10
-/// @lastUpdated 2026-11-27 (comment: the Ed25519 key signs SPKs and call fingerprints — no wallet).
+/// @lastUpdated 2026-12-22 (lanes: one operation at a time with an account, section() for several reads and writes that
+///              belong together; the digest of the keys of the latched epoch, identity_latch_keys: (L-23) — design
+///              2026-12-22-audit-fixes-design §2.2, §5.2). Earlier 2026-11-27 (comment: the Ed25519 key signs SPKs and call fingerprints — no wallet).
 ///              Earlier 2026-11-22 (friend graph off the server: the nickname lookup names the account,
 ///              so a request is vouched for when it is made — rememberNickRequest /
 ///              settleNickRequests are gone; VouchSource.restored — an account of this user's list
@@ -40,6 +46,7 @@
 ///  - VerifiedIdentityStore.get(): record for a snowId
 ///  - VerifiedIdentityStore.getFresh(): cache-bypassing read (cross-isolate safety)
 ///  - VerifiedIdentityStore.latchedEpoch(): highest bound epoch, null if never bound
+///  - VerifiedIdentityStore.section() / IdentitySection: several steps with one account, nothing in between
 ///  - VerifiedIdentityStore.put(): persist a record
 ///  - VerifiedIdentityStore.raiseLatch(): monotonic latch update
 ///  - VerifiedIdentityStore.remove(): drop the record (latch is kept)
@@ -53,8 +60,11 @@ library;
 
 import 'dart:async';
 import 'dart:convert';
+
+import 'package:crypto/crypto.dart' show sha256;
 import 'package:flutter/foundation.dart';
 
+import '../concurrency/lanes.dart';
 import '../storage/secure_storage.dart';
 import 'identity_binding.dart';
 import 'identity_binding_exception.dart';
@@ -228,11 +238,60 @@ enum VouchSource {
   restored,
 }
 
+/// What may be done to one account inside [VerifiedIdentityStore.section]. Reads bypass the cache: another isolate
+/// (VoIP background) may have changed the store.
+class IdentitySection {
+  final VerifiedIdentityStore _store;
+  final String snowId;
+  IdentitySection._(this._store, this.snowId);
+
+  Future<VerifiedIdentityRecord?> record() => _store._readRecord(snowId);
+  Future<int?> latch() => _store._readLatch(snowId);
+  Future<void> put(VerifiedIdentityRecord record) => _store._writeRecordRaw(record);
+
+  /// Monotonic latch: stores max(current, [epoch]). Never lowers.
+  Future<void> raiseLatch(int epoch) async {
+    final current = await latch();
+    if (current != null && current >= epoch) return;
+    _store._latchCache.remove(snowId);
+    await _store._storage.write('${VerifiedIdentityStore.latchPrefix}$snowId', epoch.toString());
+    _store._latchCache[snowId] = epoch;
+  }
+
+  /// The digest of the keys accepted at [epoch], or null.
+  Future<String?> keysAt(int epoch) async {
+    final raw = await _store._storage.read('${VerifiedIdentityStore.latchKeysPrefix}$snowId');
+    return raw != null && raw.startsWith('$epoch:') ? raw.substring('$epoch:'.length) : null;
+  }
+
+  Future<void> writeKeysAt(int epoch, String digest) =>
+      _store._storage.write('${VerifiedIdentityStore.latchKeysPrefix}$snowId', '$epoch:$digest');
+
+  static String digestOf(String deviceId, Uint8List identityKey, Uint8List ed25519) =>
+      sha256.convert([...identityKey, ...ed25519, ...utf8.encode(deviceId)]).toString();
+
+  /// What should follow a bound record and is missing: the digest of its keys (a write that failed, a record of a
+  /// build up to 1031), then the latch (L-02, L-23).
+  Future<void> settle(VerifiedIdentityRecord record) async {
+    final epoch = record.epoch;
+    if (!record.bound || epoch == null) return;
+    final latched = await latch();
+    if (latched != null && latched > epoch) return;
+    if (await keysAt(epoch) == null) {
+      await writeKeysAt(epoch, digestOf(record.deviceId!, record.identityKey!, record.ed25519!));
+    }
+    await raiseLatch(epoch);
+  }
+}
+
+/// Its lanes come last in the lock order (concurrency/lanes.dart): nothing here calls out.
 class VerifiedIdentityStore {
   final SecureStorageService _storage;
+  final OperationLanes _lanes = OperationLanes(LockRank.identity);
 
   static const String recordPrefix = 'verified_identity_v1:';
   static const String latchPrefix = 'identity_bound_latch:';
+  static const String latchKeysPrefix = 'identity_latch_keys:';
   static const String vouchedPrefix = 'identity_vouched:';
 
   final Map<String, VerifiedIdentityRecord?> _recordCache = {};
@@ -256,13 +315,15 @@ class VerifiedIdentityStore {
   // Reads
   // ---------------------------------------------------------------------------
 
+  /// [body] with nothing else done to [snowId] meanwhile.
+  Future<T> section<T>(String snowId, Future<T> Function(IdentitySection s) body) =>
+      _lanes.run(snowId, () => body(IdentitySection._(this, snowId)));
+
   /// Record for [snowId], or null.
   Future<VerifiedIdentityRecord?> get(String snowId) async {
     if (snowId.isEmpty) return null;
     if (_recordCache.containsKey(snowId)) return _recordCache[snowId];
-    final rec = await _readRecordRaw(snowId);
-    _recordCache[snowId] = rec;
-    return rec;
+    return getFresh(snowId);
   }
 
   /// Like [get] but bypasses the in-memory cache (re-reads secure storage).
@@ -270,8 +331,7 @@ class VerifiedIdentityStore {
   /// another isolate (VoIP background isolate) is never acted on stale.
   Future<VerifiedIdentityRecord?> getFresh(String snowId) async {
     if (snowId.isEmpty) return null;
-    _recordCache.remove(snowId);
-    return get(snowId);
+    return section(snowId, (s) => s.record());
   }
 
   /// Highest accepted binding epoch for [snowId]; null when the peer never
@@ -281,6 +341,10 @@ class VerifiedIdentityStore {
   Future<int?> latchedEpoch(String snowId, {bool fresh = false}) async {
     if (snowId.isEmpty) return null;
     if (!fresh && _latchCache.containsKey(snowId)) return _latchCache[snowId];
+    return section(snowId, (s) => s.latch());
+  }
+
+  Future<int?> _readLatch(String snowId) async {
     final raw = await _storage.read('$latchPrefix$snowId');
     final int? value =
         raw == null ? null : (IdentityBindingV1.parseEpoch(raw) ?? 0);
@@ -292,24 +356,24 @@ class VerifiedIdentityStore {
   // Writes
   // ---------------------------------------------------------------------------
 
-  Future<void> put(VerifiedIdentityRecord record) => _writeRecordRaw(record);
+  Future<void> put(VerifiedIdentityRecord record) => section(record.snowId, (s) => s.put(record));
 
   /// Monotonic latch: stores max(current, [epoch]). Never lowers.
-  Future<void> raiseLatch(String snowId, int epoch) async {
-    // Read-through so a latch raised by another isolate is never lowered.
-    final current = await latchedEpoch(snowId, fresh: true);
-    if (current != null && current >= epoch) return;
-    await _storage.write('$latchPrefix$snowId', epoch.toString());
-    _latchCache[snowId] = epoch;
-  }
+  Future<void> raiseLatch(String snowId, int epoch) => section(snowId, (s) => s.raiseLatch(epoch));
 
   /// Drop the record for [snowId] (contact removed / chat deleted). The latch
   /// is intentionally KEPT so a peer that once proved a binding can never be
-  /// silently downgraded to an unbound key afterwards.
+  /// silently downgraded to an unbound key afterwards, and so is the digest of
+  /// its keys: other keys of the same epoch are not taken later (L-23).
   Future<void> remove(String snowId) async {
     if (snowId.isEmpty) return;
-    await _storage.delete('$recordPrefix$snowId');
-    _recordCache[snowId] = null;
+    await section(snowId, (s) async {
+      final record = await s.record();
+      if (record != null) await s.settle(record);
+      _recordCache.remove(snowId);
+      await _storage.delete('$recordPrefix$snowId');
+      _recordCache[snowId] = null;
+    });
   }
 
   /// Pin [accountPublicKey] for [snowId] — from an invite link / QR the peer
@@ -322,23 +386,22 @@ class VerifiedIdentityStore {
     if (!IdentityBindingV1.accountKeyMatchesSnowId(accountPublicKey, snowId)) {
       return false;
     }
-    final existing = await get(snowId);
-    if (existing?.accountPublicKey != null &&
-        !constantTimeEquals(existing!.accountPublicKey, accountPublicKey)) {
-      return false;
-    }
-    final rec = existing == null
-        ? VerifiedIdentityRecord(
-            snowId: snowId,
-            accountPublicKey: accountPublicKey,
-            updatedAt: DateTime.now().millisecondsSinceEpoch,
-          )
-        : existing.copyWith(accountPublicKey: accountPublicKey);
-    await put(rec);
-    if (await latchedEpoch(snowId) == null) {
-      await raiseLatch(snowId, 0);
-    }
-    return true;
+    return section(snowId, (s) async {
+      final existing = await s.record();
+      if (existing?.accountPublicKey != null &&
+          !constantTimeEquals(existing!.accountPublicKey, accountPublicKey)) {
+        return false;
+      }
+      await s.put(existing == null
+          ? VerifiedIdentityRecord(
+              snowId: snowId,
+              accountPublicKey: accountPublicKey,
+              updatedAt: DateTime.now().millisecondsSinceEpoch,
+            )
+          : existing.copyWith(accountPublicKey: accountPublicKey));
+      if (await s.latch() == null) await s.raiseLatch(0);
+      return true;
+    });
   }
 
   /// Remember a server-supplied account key for a peer this device has no
@@ -350,12 +413,14 @@ class VerifiedIdentityStore {
     if (!IdentityBindingV1.accountKeyMatchesSnowId(accountPublicKey, snowId)) {
       return;
     }
-    if (await get(snowId) != null) return;
-    await put(VerifiedIdentityRecord(
-      snowId: snowId,
-      accountPublicKey: accountPublicKey,
-      updatedAt: DateTime.now().millisecondsSinceEpoch,
-    ));
+    await section(snowId, (s) async {
+      if (await s.record() != null) return;
+      await s.put(VerifiedIdentityRecord(
+        snowId: snowId,
+        accountPublicKey: accountPublicKey,
+        updatedAt: DateTime.now().millisecondsSinceEpoch,
+      ));
+    });
   }
 
   // ---------------------------------------------------------------------------
@@ -367,16 +432,20 @@ class VerifiedIdentityStore {
   /// whole store (an account reset). Not a snowId: ignored.
   Future<void> vouch(String snowId, VouchSource source) async {
     if (!IdentityBindingV1.isValidSnowId(snowId)) return;
-    if (await isVouched(snowId)) return;
-    await _storage.write('$vouchedPrefix$snowId', source.name);
-    _vouchedCache[snowId] = true;
+    await _lanes.run(snowId, () async {
+      if (await _readVouched(snowId)) return;
+      await _storage.write('$vouchedPrefix$snowId', source.name);
+      _vouchedCache[snowId] = true;
+    });
   }
 
   /// Whether this user ever vouched for [snowId] on this device.
   Future<bool> isVouched(String snowId) async {
     if (!IdentityBindingV1.isValidSnowId(snowId)) return false;
-    final cached = _vouchedCache[snowId];
-    if (cached != null) return cached;
+    return _vouchedCache[snowId] ?? await _lanes.run(snowId, () => _readVouched(snowId));
+  }
+
+  Future<bool> _readVouched(String snowId) async {
     final value = await _storage.read('$vouchedPrefix$snowId') != null;
     _vouchedCache[snowId] = value;
     return value;
@@ -397,6 +466,11 @@ class VerifiedIdentityStore {
   // Internal — raw IO
   // ---------------------------------------------------------------------------
 
+  Future<VerifiedIdentityRecord?> _readRecord(String snowId) async {
+    _recordCache.remove(snowId);
+    return _recordCache[snowId] = await _readRecordRaw(snowId);
+  }
+
   Future<VerifiedIdentityRecord?> _readRecordRaw(String snowId) async {
     final raw = await _storage.read('$recordPrefix$snowId');
     if (raw == null || raw.isEmpty) return null;
@@ -414,6 +488,8 @@ class VerifiedIdentityStore {
   }
 
   Future<void> _writeRecordRaw(VerifiedIdentityRecord rec) async {
+    // A failed write may have happened: the next read asks the storage.
+    _recordCache.remove(rec.snowId);
     await _storage.write(
         '$recordPrefix${rec.snowId}', jsonEncode(rec.toJson()));
     _recordCache[rec.snowId] = rec;

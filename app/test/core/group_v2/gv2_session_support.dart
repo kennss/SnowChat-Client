@@ -8,7 +8,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-11-13
-/// @lastUpdated 2026-12-10 (the counting crypto records receivedAtMs). Earlier 2026-12-09 (Sealed Sender v3: Gv2TestSessions gives the sealing identity, attributes failures as the session manager does and has a recovery budget). Earlier 2026-11-29 (A-14: decrypt takes the sealed certificate's identity key — certifiedIdentityKey). Earlier 2026-11-21 (refreshEndorsements says how it ended; revisionDiffers). Earlier 2026-11-21 (the counting crypto records whose sessions were dropped). Earlier 2026-11-20
+/// @lastUpdated 2026-12-22 (audit fixes: the fakes follow the changed interfaces). Earlier 2026-12-10 (the counting crypto records receivedAtMs). Earlier 2026-12-09 (Sealed Sender v3: Gv2TestSessions gives the sealing identity, attributes failures as the session manager does and has a recovery budget). Earlier 2026-11-29 (A-14: decrypt takes the sealed certificate's identity key — certifiedIdentityKey). Earlier 2026-11-21 (refreshEndorsements says how it ended; revisionDiffers). Earlier 2026-11-21 (the counting crypto records whose sessions were dropped). Earlier 2026-11-20
 ///
 /// @functions
 ///  - Gv2TestDirectory: who the test parties are (implemented by a test's
@@ -134,15 +134,23 @@ class Gv2TestSessions implements Gv2SignalSessions {
     String deviceId,
     Uint8List ciphertext,
     int messageType,
-    Uint8List certifiedIdentityKey,
-  ) => me.signal.decryptMessage(
+    Uint8List certifiedIdentityKey, {
+    Uint8List? keepOpenedAs,
+  }) => me.signal.decryptMessage(
     senderId: peer,
     deviceId: deviceId,
     ciphertext: ciphertext,
     messageType: messageType,
     certifiedIdentityKey: certifiedIdentityKey,
     envelopeDeviceId: deviceId,
+    keepOpenedAs: keepOpenedAs,
   );
+
+  @override
+  Uint8List? openedFor(Uint8List key) => me.signal.openedFor(key);
+
+  @override
+  void forgetOpened(Uint8List key) => me.signal.forgetOpened(key);
 
   int resets = 0;
   bool failResets = false;
@@ -191,6 +199,9 @@ class Gv2TestCountingCrypto implements Gv2PairwiseCrypto {
     lastReceivedAtMs = receivedAtMs;
     return inner.open(envelope, receivedAtMs: receivedAtMs);
   }
+
+  @override
+  void forgetOpened(Uint8List envelope) => inner.forgetOpened(envelope);
 
   @override
   Future<void> resetSession(String peer) => inner.resetSession(peer);

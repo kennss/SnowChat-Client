@@ -7,7 +7,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-03-30
-/// @lastUpdated 2026-11-20 (v1 groups removed: only wire format v4 remains — the v3 encrypt/decrypt,
+/// @lastUpdated 2026-12-22 (P-21: SenderKeyFailure.evicted — a message whose cached key was dropped is told from a copy; P-20: a replaced own chain loses its signing seed). Earlier 2026-11-20 (v1 groups removed: only wire format v4 remains — the v3 encrypt/decrypt,
 ///              rotation versions, the origin-SKDM cache, the session-store (de)serialization of the
 ///              manager, SKDM byte (de)serialization and the legacy record formats are gone).
 ///              Earlier 2026-11-13 (wire format v4 for group protocol v2; reading a message changes
@@ -109,8 +109,13 @@ enum SenderKeyFailure {
   /// receiver throw away a good key.
   signature,
 
-  /// The chain has moved past this message and its key is no longer cached.
+  /// The chain has moved past this message and its key is not here: read
+  /// before (a copy), or sent before the position this device was given.
   expired,
+
+  /// Signed by the sender and never read, but its key was dropped
+  /// ([maxCachedMessageKeys]): the message is lost.
+  evicted,
 
   /// The message is more than [maxForwardRatchetSteps] ahead of the chain.
   tooFarAhead,
@@ -155,13 +160,29 @@ class SenderKeyState {
   /// Ed25519 signing public key (used to authenticate sender).
   Uint8List signingKeyPublic;
 
-  /// Ed25519 signing private key seed (only present for our own sender key).
+  /// Ed25519 signing private key seed (only present for our own sender key,
+  /// and only while its chain is the current one).
   Uint8List? signingKeyPrivate;
 
   /// Out-of-order message key cache: iteration → derived message key.
   /// When receiving a message with a future iteration, intermediate keys
   /// are cached here for later out-of-order messages.
   final Map<int, Uint8List> cachedMessageKeys;
+
+  /// The iterations whose cached keys were dropped by [maxCachedMessageKeys],
+  /// as closed ranges [first, last], oldest first, at most
+  /// [maxEvictedRanges]. Such a message is not a copy: it was never read.
+  final List<(int, int)> evicted;
+  static const int maxEvictedRanges = 200;
+
+  void _markEvicted(int iteration) {
+    if (evicted.isNotEmpty && evicted.last.$2 + 1 == iteration) {
+      evicted.last = (evicted.last.$1, iteration);
+      return;
+    }
+    evicted.add((iteration, iteration));
+    if (evicted.length > maxEvictedRanges) evicted.removeAt(0);
+  }
 
   SenderKeyState({
     required this.chainId,
@@ -170,7 +191,9 @@ class SenderKeyState {
     required this.signingKeyPublic,
     this.signingKeyPrivate,
     Map<int, Uint8List>? cachedMessageKeys,
-  }) : cachedMessageKeys = cachedMessageKeys ?? {};
+    List<(int, int)>? evicted,
+  })  : cachedMessageKeys = cachedMessageKeys ?? {},
+        evicted = evicted ?? [];
 
   /// Derive the current message key from the chain key.
   /// messageKey = HMAC-SHA256(chainKey, 0x01)
@@ -200,6 +223,9 @@ class SenderKeyState {
         (k, v) => MapEntry(k.toString(), _bytesToHex(v)),
       );
     }
+    if (evicted.isNotEmpty) {
+      json['evicted'] = [for (final (first, last) in evicted) [first, last]];
+    }
     return json;
   }
 
@@ -221,6 +247,10 @@ class SenderKeyState {
           ? _hexToBytes(json['signingKeyPrivate'] as String)
           : null,
       cachedMessageKeys: cached,
+      evicted: [
+        for (final r in json['evicted'] as List? ?? const [])
+          ((r as List)[0] as int, r[1] as int),
+      ],
     );
   }
 }
@@ -235,11 +265,23 @@ class SenderKeyState {
 class SenderKeyRecord {
   final List<SenderKeyState> states;
 
-  SenderKeyRecord({required this.states});
+  SenderKeyRecord({required this.states}) {
+    _dropReplacedSeeds();
+  }
+
+  /// Only the current own chain signs. A seed kept with a replaced chain
+  /// would let whoever gets at it sign on that chain (audit P-20) — also the
+  /// ones builds up to 1031 stored.
+  void _dropReplacedSeeds() {
+    for (final s in states.skip(1)) {
+      s.signingKeyPrivate = null;
+    }
+  }
 
   /// Add a new state (newest first). Evicts oldest if over limit.
   void addState(SenderKeyState state) {
     states.insert(0, state);
+    _dropReplacedSeeds();
     while (states.length > maxSenderKeyStates) {
       states.removeLast();
     }
@@ -505,6 +547,10 @@ class SenderKeyManager {
     // Check for out-of-order (past message)
     if (messageIteration < state.iteration) {
       final cachedKey = state.cachedMessageKeys[messageIteration];
+      if (cachedKey == null &&
+          state.evicted.any((r) => r.$1 <= messageIteration && messageIteration <= r.$2)) {
+        throw const SenderKeyException(SenderKeyFailure.evicted, 'The key of this message was dropped.');
+      }
       if (cachedKey == null) {
         throw SenderKeyException(
           SenderKeyFailure.expired,
@@ -542,7 +588,9 @@ class SenderKeyManager {
     // bounds memory.
     state.cachedMessageKeys.addAll(skipped);
     while (state.cachedMessageKeys.length > maxCachedMessageKeys) {
-      state.cachedMessageKeys.remove(state.cachedMessageKeys.keys.first);
+      final oldest = state.cachedMessageKeys.keys.first;
+      state.cachedMessageKeys.remove(oldest);
+      state._markEvicted(oldest);
     }
 
     // Advance chain past this message

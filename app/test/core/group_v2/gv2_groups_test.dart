@@ -15,7 +15,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-11-13
-/// @lastUpdated 2026-12-11 (QA-20: an invite whose group ended is gone when it is answered; an invite held for a while is looked at again by resume(); QA-31: an account that no longer exists is not invited — create and inviteMany refuse
+/// @lastUpdated 2026-12-22 (audit fixes: the fakes follow the changed interfaces). Earlier 2026-12-11 (QA-20: an invite whose group ended is gone when it is answered; an invite held for a while is looked at again by resume(); QA-31: an account that no longer exists is not invited — create and inviteMany refuse
 ///              with noAccount before anything is signed; a directory that cannot answer is unavailable). Earlier same day (R-03, F-02: an automatic link in an organisation build invites only a confirmed requester —
 ///              orgUnconfirmed). Earlier 2026-12-09 (Sealed Sender v3: seal takes the sending identity; unseal the receiving one and the context; certificates for an identity key). Earlier 2026-12-09 (public listings — design 2026-12-08 §3.10: list, keep up, renew, withdraw, take over after a reinstall, search, report, hide; the fake server judges records as the real one). Earlier 2026-12-09 (start over: the new group, the moved notice once the server has it, who may, a refused new group; a moved group takes no content). Earlier 2026-12-08 (title format v2: a group is made chat-kind with a valid title; a rename merges into the valid title; noValidTitle and resetTitle; the owner's successor is an admin first; a change notice is followed without reading the log; a lost answer waits out the receive timeout; the group avatar; a community — roster kind, details, no messages, updateTitle; request links and join requests). Earlier 2026-11-22 (SC-18: Gv2OutboxSend takes the entries only; SealedSenderService takes trustedServerKeys). Earlier 2026-11-21 (X1: invites from a blocked account are dropped; P5.6: an invite row kept while an INVITE answer is unsettled; two changes of one group go one after the other; inviteMany; checkLeave). Earlier 2026-11-21 (P5.6: invites kept by the 1:1 queue are taken in by Gv2GroupActions.takeInvite on a drain). Earlier 2026-11-21 (P5.6: nothing is accepted by itself — acceptsInvites is a stand-in user who taps Accept; an invite passed on by someone else holds nothing). Earlier 2026-11-21 (the 256-account limit on create and invite). Earlier 2026-11-20 (P5.2: lost answers to REMOVE / LEAVE / role changes, the unanswered-change mark)
 ///
@@ -494,6 +494,15 @@ class _Sink implements Gv2MessageSink {
     required String groupId,
     required int beforeMs,
     required String bySnowId,
+  }) async {}
+
+  @override
+  Future<void> lost({
+    required String groupId,
+    required String localMessageId,
+    required String senderSnowId,
+    required int sentAtMs,
+    required int receivedAtMs,
   }) async {}
 
   @override

@@ -16,10 +16,13 @@
 ///              wallet_address_book, pending_transfers (the wallet was removed from the app)
 ///              Schema v20: peer_aliases — the name this user gives an account (ContactDao)
 ///              Schema v28: ai_messages goes (the in-app AI was removed from the app)
+///              Schema v29: signal_state — the Signal state, one row per record (SignalStateStore);
+///              local_attachments.verified
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-03-29
-/// @lastUpdated 2026-12-15 (v28: the ai_messages table and AiMessageDao are gone — an upgrade drops the table; the v5 step creates nothing now). Earlier 2026-12-11 (v27: org_peer_proofs.pending_proof — R-03 of the 2026-12-10 security report).
+/// @lastUpdated 2026-12-22 (v29: signal_state and local_attachments.verified, a step that can run again; insideTransaction
+///              — design 2026-12-22-audit-fixes-design §2.3, §6). Earlier 2026-12-15 (v28: the ai_messages table and AiMessageDao are gone — an upgrade drops the table; the v5 step creates nothing now). Earlier 2026-12-11 (v27: org_peer_proofs.pending_proof — R-03 of the 2026-12-10 security report).
 ///              Earlier 2026-12-10 (v26: sealed_consumed rebuilt with sender tags + index, gv2_inbox.server_day — Sealed Sender v3
 ///              design §15; v25 = sealed_consumed of the 2026-12-09 development builds, §7.1).
 ///              Earlier 2026-12-09 (v24: org_peer_proofs — organisation account proofs of other accounts, design 2026-12-08
@@ -36,6 +39,8 @@
 /// @functions
 ///  - SnowDatabase: Drift database main class
 ///  - _createCustomIndexes(): create partial indexes and composite indexes
+///  - _upgradeToV29(m): the v29 step, safe to run again
+///  - insideTransaction: whether the caller runs inside a transaction of this database
 ///  - keptConversationIdSql(column): SQL condition — a conversation id that is still valid (v14)
 
 import 'package:drift/drift.dart';
@@ -88,6 +93,7 @@ part 'database.g.dart';
     Conversations,
     SignalSessions,
     SignalPreKeys,
+    SignalState,
     LocalAttachments,
     IdentityVerifications,
     Gv2Groups,
@@ -138,7 +144,7 @@ class SnowDatabase extends _$SnowDatabase {
   SnowDatabase(super.e);
 
   @override
-  int get schemaVersion => 28;
+  int get schemaVersion => 29;
 
   @override
   MigrationStrategy get migration {
@@ -502,10 +508,36 @@ class SnowDatabase extends _$SnowDatabase {
           // table (IF EXISTS).
           await m.deleteTable('ai_messages');
         }
+        if (from < 29 && to >= 29) await _upgradeToV29(m);
         debugPrint('[Perf] 💾 drift onUpgrade complete: ${sw.elapsedMilliseconds}ms');
       },
     );
   }
+
+  /// v29 (design 2026-12-22-audit-fixes-design §2.3): the Signal state in the database, and whether a stored attachment
+  /// was checked. Runs again without harm: build 1031 installed over a newer one sets the version back to 28 with these
+  /// already there, and a kill can come between two statements of an upgrade. signal_state then keeps its rows — the
+  /// store file 1031 wrote meanwhile is merged into them (SignalProtocolService). What the two old tables held was
+  /// never read back; they stay, empty, for that 1031.
+  Future<void> _upgradeToV29(Migrator m) => transaction(() async {
+        await m.createTable(signalState); // IF NOT EXISTS
+        await customStatement('CREATE INDEX IF NOT EXISTS idx_signal_state_peer ON signal_state (peer)');
+        await customStatement('DELETE FROM signal_sessions');
+        await customStatement('DELETE FROM signal_pre_keys');
+        final columns = await customSelect("PRAGMA table_info('local_attachments')").get();
+        if (!columns.any((c) => c.read<String>('name') == localAttachments.verified.name)) {
+          await m.addColumn(localAttachments, localAttachments.verified);
+        } else {
+          // That 1031 names a file after the server's file id and stores a resumed download unchecked (P-01): it could
+          // write over a file already checked under such a name. Those are checked again.
+          await customStatement('UPDATE local_attachments SET verified = ${AttachmentCheck.unchecked} '
+              'WHERE verified = ${AttachmentCheck.verified} AND instr(local_path, lower(remote_file_id)) > 0');
+        }
+      });
+
+  /// Whether the caller runs inside a transaction of this database: a "commit" there is only a savepoint, undone when
+  /// the outer transaction is.
+  bool get insideTransaction => !identical(resolvedEngine, this);
 
   /// SQL condition: [column] holds a conversation id that is still valid —
   /// a peer's snowId ("snow" + 32 lowercase hex) or a group protocol v2 group

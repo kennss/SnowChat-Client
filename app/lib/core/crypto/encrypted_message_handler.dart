@@ -3,7 +3,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-03-29
-/// @lastUpdated 2026-12-11 (QA-19: the receive steps are MainIsolateProbe phases. QA-13: every sealed send names the recipient identity key it was sealed to; when the
+/// @lastUpdated 2026-12-22 (design 2026-12-22-audit-fixes-design §3, §5.3: a failure of this device, or an unknown one, reaches the queue as it is; a 1:1 payload names its recipient (`to`) and is refused by anyone else; the sender certificate must name this account and device). Earlier 2026-12-11 (QA-19: the receive steps are MainIsolateProbe phases. QA-13: every sealed send names the recipient identity key it was sealed to; when the
 ///              server answers RECIPIENT_KEY_CHANGED (the peer restored its account on a new device) the peer's
 ///              identity is looked up again (ensureFreshSession, one lookup per peer at a time) and the envelope
 ///              sent once more, sealed to the new key — a message, a sealed payload and a control; a group invite
@@ -64,7 +64,6 @@
 ///
 /// @functions
 ///  - EncryptedMessageHandler: E2EE message encrypt/decrypt handler class (sealed 1:1 only)
-///  - EncryptedMessageHandler.getDecryptedFileBytes(): Extract fileId/fileKey from message metadata, download and decrypt
 ///  - EncryptedMessageHandler.sendSealedMessage(): Send Sealed Sender 1:1 encrypted message (seal() wraps DR ciphertext)
 ///  - EncryptedMessageHandler.sendSealedPayload(): Seal a raw inner payload (contact notices) after refreshing the peer's identity
 ///  - EncryptedMessageHandler.sendSealedSessionReset(): Sealed control telling the peer this device re-established the session
@@ -87,23 +86,23 @@ import 'package:flutter/foundation.dart';
 
 import '../blocking/block_list.dart' show BlockedSenderException;
 import '../contacts/contact_notice.dart';
+import '../errors/device_failure.dart';
 import '../../features/chat/models/message.dart';
-import '../network/file_service.dart';
 import '../group_v2/gv2_invite.dart' show gv2InviteInnerType;
 import '../org/org_proof_service.dart' show maxOrgProofBase64Length;
 import '../group_v2/gv2_roster_link.dart' show gv2JoinRequestInnerType, gv2JoinRequestVersion;
 import '../link_preview/link_preview.dart';
 import '../network/socket_manager.dart';
 import '../privacy/privacy_switches.dart';
-import 'file_encryptor.dart';
 import 'identity_binding_exception.dart';
 import 'sealed_sender.dart';
 import 'sender_certificate_manager.dart';
 import 'signal_protocol_service.dart'
     show DuplicatePreKeyMessageException, MalformedMessageException, SignalProtocolException;
-import 'double_ratchet.dart' show DuplicateMessageException;
+import 'double_ratchet.dart' show DuplicateMessageException, MessageGapException, MessageKeyEvictedException;
 import 'sender_certificate.dart' show SenderCertificate;
 import 'signal_session_manager.dart';
+import 'signal_state_store.dart' show SignalNotReady;
 import '../diagnostics/log_ref.dart';
 import '../diagnostics/main_isolate_probe.dart';
 
@@ -237,7 +236,7 @@ class SealedPlaintextTooLargeException implements Exception {
 }
 
 /// SC-40 §2.2: whether a message with these fields fits once the send adds
-/// its own (cid, timestamp, the largest name certificate and organisation proof). A [linkPreview]
+/// its own (cid, timestamp, the recipient, the largest name certificate and organisation proof). A [linkPreview]
 /// counts at its wire size (SC-39 §2.1-4: the caller drops the preview, not
 /// the message, when only the preview does not fit). The check before a
 /// message is queued, so the user is told at once; [encodeSealedPlaintext]
@@ -261,6 +260,7 @@ bool sealedMessageFits({
     replyToId: replyToId,
     replyToPreview: replyToPreview,
     replyToSenderId: replyToSenderId,
+    to: 'A' * 36,
     nameCert: 'A' * maxNameCertBase64Length,
     orgProof: 'A' * maxOrgProofBase64Length,
     linkPreview: linkPreview,
@@ -283,7 +283,6 @@ bool sealedMessageFits({
 class EncryptedMessageHandler {
   final SignalSessionManager _sessionManager;
   final SocketManager _socketManager;
-  final FileService? _fileService;
   // Sealed Sender service + certificate manager are lazy-wired.
   // `sealedSenderServiceProvider` is null until an account is signed in —
   // it is derived from the sign-in and the server keys pinned in the build. Constructing this handler reads the
@@ -322,7 +321,6 @@ class EncryptedMessageHandler {
   EncryptedMessageHandler({
     required SignalSessionManager sessionManager,
     required SocketManager socketManager,
-    FileService? fileService,
     SealedSenderService? sealedSenderService,
     SenderCertificateManager? senderCertificateManager,
     required Future<bool> Function(String snowId) isBlocked,
@@ -332,7 +330,6 @@ class EncryptedMessageHandler {
     this.refuseUnconfirmed,
   })  : _sessionManager = sessionManager,
         _socketManager = socketManager,
-        _fileService = fileService,
         _sealedSenderService = sealedSenderService,
         _senderCertificateManager = senderCertificateManager,
         _isBlocked = isBlocked;
@@ -480,6 +477,7 @@ class EncryptedMessageHandler {
 
     // Step 3: Build the plaintext payload (JSON-encoded, never logged)
     final payload = _buildPayload(
+      to: recipientId,
       clientMessageId: clientMessageId,
       text: text,
       type: type,
@@ -646,7 +644,7 @@ class EncryptedMessageHandler {
     final encrypted = await _sessionManager.encrypt(
       recipientId,
       deviceId,
-      encodeSealedPlaintext({...payload, 'orgProof': ?orgProof}),
+      encodeSealedPlaintext({...payload, _toKey: recipientId, 'orgProof': ?orgProof}),
     );
     final sealedEnvelope = _sealedSenderService!.seal(
       recipientIdentityPubKey: recipientIdentityPubKey,
@@ -838,7 +836,7 @@ class EncryptedMessageHandler {
     }
     final deviceId = await _sessionManager.getDeviceIdForRecipient(recipientId);
 
-    final plaintextBytes = encodeSealedPlaintext(payload);
+    final plaintextBytes = encodeSealedPlaintext({...payload, _toKey: recipientId});
 
     final encrypted = await _sessionManager.encrypt(
       recipientId,
@@ -930,6 +928,7 @@ class EncryptedMessageHandler {
     final plaintextBytes = encodeSealedPlaintext({
       'type': gv2InviteInnerType,
       'invite': base64Encode(invite),
+      _toKey: recipientId,
       'orgProof': ?orgProof,
     });
     final encrypted = await _sessionManager.encrypt(
@@ -986,10 +985,9 @@ class EncryptedMessageHandler {
   /// server's certificate names another key after one refetch ([SealingIdentityMismatch]).
   Future<({SealingIdentity identity, SenderCertificate certificate})> _sealingReady() async {
     final identity = _sessionManager.signal.sealingIdentity;
-    if (identity == null) {
-      throw StateError('Sealed Sender: no identity key on this device');
-    }
-    final certificate = await _senderCertificateManager!.certificateFor(identity.publicKey);
+    if (identity == null) throw const SignalNotReady();
+    final certificate =
+        await _senderCertificateManager!.certificateFor(identity.publicKey, await _sessionManager.ownAddress());
     return (identity: identity, certificate: certificate);
   }
 
@@ -1008,7 +1006,7 @@ class EncryptedMessageHandler {
     Map<String, dynamic> socketEvent,
   ) async {
     if (_sealedSenderService == null) {
-      throw StateError('SealedSenderService not configured');
+      throw const SignalNotReady();
     }
 
     final messageId =
@@ -1052,21 +1050,14 @@ class EncryptedMessageHandler {
     // while the push-driven badge sits at N with nothing in drift to clear
     // it with.
     final sealedEnvelope = sealedEnvelopeOf(socketEvent);
-    if (sealedEnvelope == null) {
-      throw StateError('Sealed message missing sealedContent/encryptedContent');
-    }
+    if (sealedEnvelope == null) throw const SealedUnopenedException();
 
-    final timestamp = socketEvent['serverTimestamp'] != null
-        ? DateTime.parse(socketEvent['serverTimestamp'] as String)
-        : (socketEvent['timestamp'] != null
-            ? DateTime.parse(socketEvent['timestamp'] as String)
-            : DateTime.now());
+    final sentAt = socketEvent['serverTimestamp'] ?? socketEvent['timestamp'];
+    final timestamp = (sentAt is String ? DateTime.tryParse(sentAt) : null) ?? DateTime.now();
 
     // Step 2: Our own identity (the private key stays in the service).
     final receiver = _sessionManager.signal.sealingIdentity;
-    if (receiver == null) {
-      throw StateError('Sealed Sender: local identity keys not available');
-    }
+    if (receiver == null) throw const SignalNotReady();
 
     // Step 3: Unseal (v3: the static layer proves the certificate's identity
     // key made this envelope) — reveals sender identity + DR ciphertext.
@@ -1172,7 +1163,7 @@ class EncryptedMessageHandler {
             await MainIsolateProbe.phase('sealed.newInboundSession', () => noteSession(senderId));
           }
         } catch (e) {
-          debugPrint('[E2EE:Sealed] new session not noted: ${e.runtimeType}');
+          debugPrint('[E2EE:Sealed] new session not noted: ${errorLabel(e)}');
         }
       }
 
@@ -1187,6 +1178,11 @@ class EncryptedMessageHandler {
       } catch (_) {
         throw _refusePayload(senderId, ekHash);
       }
+      // Builds up to 1031 name no recipient.
+      final to = payload[_toKey];
+      if (to != null && to != (await _sessionManager.ownAddress()).snowId) {
+        throw _refusePayload(senderId, ekHash);
+      }
 
       // Stage 4 (§6.4): the sender's organisation proof, whatever the payload
       // is — checked for the sender's confirmed key, kept when it verifies.
@@ -1195,7 +1191,9 @@ class EncryptedMessageHandler {
         try {
           await MainIsolateProbe.phase('sealed.orgProof', () => onPeerOrgProof!(senderId, orgProof));
         } catch (e) {
-          debugPrint('[E2EE:Sealed] organisation proof not kept: ${e.runtimeType}');
+          // Judged without it, the message could be refused for good.
+          if (isDeviceFailure(e)) rethrow;
+          debugPrint('[E2EE:Sealed] organisation proof not kept: ${errorLabel(e)}');
         }
       }
       if (refuseUnconfirmed != null && await refuseUnconfirmed!(senderId)) {
@@ -1229,7 +1227,10 @@ class EncryptedMessageHandler {
     } on SealedPayloadRefusedException {
       // F-11 (R-06) — terminal: recorded and acknowledged by the queue.
       rethrow;
-    } catch (e, st) {
+    } catch (e) {
+      // §3.3: this device could not do its part — nothing about the message or
+      // its sender. The queue tries it again.
+      if (isDeviceFailure(e)) rethrow;
       // A1 (R-06): a Double Ratchet or prekey message that does not parse says
       // nothing about its sender — refused, nothing in anyone's name.
       if (e is MalformedMessageException) throw const SealedMalformedException();
@@ -1244,8 +1245,9 @@ class EncryptedMessageHandler {
       // X1 (Sealed Sender v3 design §6.3): a failure of an account this user
       // blocked leaves no trace either — no placeholder, retry or reset.
       if (await _isBlocked(senderId)) throw const BlockedSenderException();
-      debugPrint('[EncryptedMessageHandler:Sealed] Decryption failed for '
-          'message $messageId: $e\n$st');
+      debugPrint('[EncryptedMessageHandler:Sealed] message $messageId does not decrypt: ${errorLabel(e)}');
+      // Not a reason a message has: the queue tries it again as an unknown one.
+      if (e is! SignalProtocolException && e is! MessageGapException && e is! MessageKeyEvictedException) rethrow;
       // Sealed Sender v3 design §6.2: the failure carries the sender only when
       // it may be attributed to it (this device's bound record of the account
       // has the certificate's identity key). Otherwise the queue retries as
@@ -1524,59 +1526,6 @@ class EncryptedMessageHandler {
   }
 
   // ---------------------------------------------------------------------------
-  // File Download & Decryption
-  // ---------------------------------------------------------------------------
-
-  /// Download and decrypt a file attachment from a received message.
-  ///
-  /// [metadata] should contain: fileId, fileKey (base64), contentHash.
-  Future<Uint8List> downloadAndDecryptFile(
-    Map<String, dynamic> metadata,
-  ) async {
-    if (_fileService == null) {
-      throw StateError('FileService not configured');
-    }
-
-    final fileId = metadata['fileId'] as String;
-    final fileKeyB64 = metadata['fileKey'] as String;
-    final contentHash = metadata['contentHash'] as String?;
-
-    final fileKey = Uint8List.fromList(base64Decode(fileKeyB64));
-
-    // Download encrypted blob
-    final encryptedData = await _fileService.downloadEncryptedFile(fileId);
-
-    // Decrypt with fileKey (verifies contentHash if provided)
-    return FileEncryptor.decryptFile(
-      encryptedData,
-      fileKey,
-      expectedHash: contentHash,
-    );
-  }
-
-  // ---------------------------------------------------------------------------
-  // Convenience: Decrypt file from Message
-  // ---------------------------------------------------------------------------
-
-  /// Extract fileId/fileKey from a message's metadata, download, and decrypt.
-  ///
-  /// This is a convenience wrapper around [downloadAndDecryptFile] that
-  /// takes a [Message] directly. Useful for UI components that need to
-  /// display decrypted file content (e.g., image previews).
-  ///
-  /// Throws if the message has no metadata or is missing required fields.
-  Future<Uint8List> getDecryptedFileBytes(Message message) async {
-    final metadata = message.metadata;
-    if (metadata == null) {
-      throw ArgumentError('Message has no metadata');
-    }
-    if (metadata['fileId'] == null || metadata['fileKey'] == null) {
-      throw ArgumentError('Message metadata missing fileId or fileKey');
-    }
-    return downloadAndDecryptFile(metadata);
-  }
-
-  // ---------------------------------------------------------------------------
   // Private helpers
   // ---------------------------------------------------------------------------
 
@@ -1587,7 +1536,11 @@ class EncryptedMessageHandler {
   /// this account's name certificate, at the top level (§12.4).
   /// [linkPreview] goes at the top level as its fixed-size wire object
   /// (SC-39 §2.1-2): every preview adds the same number of bytes.
+  /// P-11: the account a payload is for, inside the encryption: a message put before anyone else is refused.
+  static const String _toKey = 'to';
+
   static Map<String, dynamic> _buildPayload({
+    required String to,
     required String clientMessageId,
     required String text,
     required MessageType type,
@@ -1603,6 +1556,7 @@ class EncryptedMessageHandler {
   }) {
     return {
       'cid': clientMessageId,
+      _toKey: to,
       'text': text,
       'type': type.name,
       'timestamp': DateTime.now().toIso8601String(),

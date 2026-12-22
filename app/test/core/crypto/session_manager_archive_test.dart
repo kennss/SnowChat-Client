@@ -8,7 +8,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-11-20
-/// @lastUpdated 2026-11-22 (SignalSessionManager takes no socket). Earlier 2026-11-20 (the first run writes its store through dispose — saveGroupState is gone with v1 groups)
+/// @lastUpdated 2026-12-22 (the state is in SignalStateStore: an archive is stored or throws; a deleted chat archives). Earlier 2026-11-22 (SignalSessionManager takes no socket). Earlier 2026-11-20 (the first run writes its store through dispose — saveGroupState is gone with v1 groups)
 ///
 /// @functions
 ///  - main(): the cases above
@@ -22,7 +22,7 @@
 ///    goes on without it, as it does on a device that is offline.
 library;
 
-import 'dart:io';
+import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
@@ -31,13 +31,14 @@ import 'package:pinenacl/ed25519.dart' as ed;
 import 'package:snowchat/core/crypto/identity_binding.dart' show bytesToHexLower;
 import 'package:snowchat/core/crypto/identity_manager.dart';
 import 'package:snowchat/core/crypto/key_derivation.dart';
-import 'package:snowchat/core/crypto/session_store.dart';
 import 'package:snowchat/core/crypto/signal_protocol_service.dart';
 import 'package:snowchat/core/crypto/signal_session_manager.dart';
+import 'package:snowchat/core/crypto/signal_state_store.dart';
 import 'package:snowchat/core/crypto/verified_identity_store.dart';
 import 'package:snowchat/core/network/api_client.dart';
 
 import 'identity_test_support.dart';
+import 'memory_state_store.dart';
 
 const _pendingKey = 'signal_pending_peer_archives';
 const _epoch = 1000;
@@ -65,12 +66,6 @@ class _OfflineApi extends Fake implements ApiClient {
   Future<Response<T>> put<T>(String path, {dynamic data}) async => _fail(path);
 }
 
-
-class _SessionStore extends Fake implements SessionStore {
-  @override
-  Future<void> initialize() async {}
-}
-
 /// Secure storage whose writes of [failing] keys fail.
 class _Storage extends InMemorySecureStorage {
   final Set<String> failing = {};
@@ -90,11 +85,8 @@ class _Device {
   SignalProtocolService get signal => manager.signal;
 
   /// The account of [storage] (made the first time) as one run of the app.
-  /// [storePath] is read at each use (a test may move the store).
-  static Future<_Device> start(
-    _Storage storage,
-    String Function() storePath,
-  ) async {
+  /// Run after run on the same [state], as on the phone's database.
+  static Future<_Device> start(_Storage storage, MemorySignalStateStore state) async {
     if (!storage.data.containsKey('identity_private_key')) {
       final seed = Uint8List.fromList(List.filled(32, 21));
       final pub = Uint8List.fromList(ed.SigningKey(seed: seed).verifyKey);
@@ -105,6 +97,7 @@ class _Device {
     }
     final signal = SignalProtocolService(
       identityStore: VerifiedIdentityStore(storage),
+      stateStore: state,
     );
     final identity = IdentityManager(storage)..setSignalService(signal);
     if (!storage.data.keys.any((k) => k.startsWith('signal_identity'))) {
@@ -115,8 +108,6 @@ class _Device {
       apiClient: _OfflineApi(),
       secureStorage: storage,
       identityManager: identity,
-      sessionStore: _SessionStore(),
-      sessionStorePath: () async => storePath(),
     );
     return _Device._(storage, manager);
   }
@@ -135,15 +126,13 @@ class _Device {
 }
 
 void main() {
-  late Directory dir;
-  late String storePath;
+  late MemorySignalStateStore state;
   late _Storage storage;
   late TestParty bob;
   late TestParty carol;
 
   setUp(() async {
-    dir = Directory.systemTemp.createTempSync('session_manager_archive');
-    storePath = '${dir.path}/signal_session_store.bin';
+    state = MemorySignalStateStore();
     storage = _Storage();
     bob = await TestParty.create(
       seedByte: 2,
@@ -154,12 +143,10 @@ void main() {
       deviceId: '33333333-3333-4333-8333-333333333333',
     );
   });
-  tearDown(() => dir.deleteSync(recursive: true));
 
-  /// A run of the app that sets up sessions with bob and carol and ends —
-  /// its shutdown (dispose) writes the session store to disk.
+  /// A run of the app that sets up sessions with bob and carol and ends.
   Future<void> withSessions() async {
-    final first = await _Device.start(storage, () => storePath);
+    final first = await _Device.start(storage, state);
     await first.manager.initialize();
     expect(first.manager.isInitialized, isTrue);
     await first.connect(bob);
@@ -170,7 +157,7 @@ void main() {
   test('an initialized manager archives at once, writes the store and keeps '
       'no record', () async {
     await withSessions();
-    final device = await _Device.start(storage, () => storePath);
+    final device = await _Device.start(storage, state);
     await device.manager.initialize();
     expect(await device.hasSessionWith(bob), isTrue);
 
@@ -180,85 +167,73 @@ void main() {
     expect(storage.data.containsKey(_pendingKey), isFalse);
 
     // The next run of the app reads the archived state from disk.
-    final restarted = await _Device.start(storage, () => storePath);
+    final restarted = await _Device.start(storage, state);
     await restarted.manager.initialize();
     expect(await restarted.hasSessionWith(bob), isFalse);
     expect(await restarted.hasSessionWith(carol), isTrue);
   });
 
-  test('asked for before the store is loaded, the archive is recorded and '
-      'applied when it is', () async {
+  test('asked for before the manager is ready, it is archived as well', () async {
     await withSessions();
-    final device = await _Device.start(storage, () => storePath);
+    final device = await _Device.start(storage, state);
     expect(device.manager.isInitialized, isFalse);
 
     await device.manager.archivePeerSessions(bob.snowId);
-    expect(storage.data[_pendingKey], contains(bob.snowId));
+    await device.manager.initialize();
+    expect(await device.hasSessionWith(bob), isFalse);
+    expect(await device.hasSessionWith(carol), isTrue);
+  });
 
+  test('what a build up to 1031 recorded and never applied is applied at the start', () async {
+    await withSessions();
+    storage.data[_pendingKey] = jsonEncode([bob.snowId]);
+    final device = await _Device.start(storage, state);
     await device.manager.initialize();
     expect(await device.hasSessionWith(bob), isFalse);
     expect(await device.hasSessionWith(carol), isTrue);
     expect(storage.data.containsKey(_pendingKey), isFalse);
-
-    final restarted = await _Device.start(storage, () => storePath);
-    await restarted.manager.initialize();
-    expect(await restarted.hasSessionWith(bob), isFalse);
   });
 
-  test('a record that cannot be made throws — the caller tries again — and '
-      'archives nothing', () async {
+  for (final fail in FailedCommit.values) {
+    test('an archive that could not be stored throws — the caller tries again (${fail.name})', () async {
+      await withSessions();
+      final device = await _Device.start(storage, state);
+      await device.manager.initialize();
+      state.failNext = fail;
+      await expectLater(device.manager.archivePeerSessions(bob.snowId), throwsA(isA<SignalStoreUnavailable>()));
+      // Memory says what the store says, whichever it is.
+      expect(await device.hasSessionWith(bob), fail == FailedCommit.notWritten);
+
+      await device.manager.archivePeerSessions(bob.snowId);
+      expect(await device.hasSessionWith(bob), isFalse);
+      final restarted = await _Device.start(storage, state);
+      await restarted.manager.initialize();
+      expect(await restarted.hasSessionWith(bob), isFalse);
+      expect(await restarted.hasSessionWith(carol), isTrue);
+    });
+  }
+
+  test('a deleted chat archives the sessions: what is on its way still has them', () async {
     await withSessions();
-    final device = await _Device.start(storage, () => storePath);
+    final device = await _Device.start(storage, state);
     await device.manager.initialize();
-    storage.failing.add(_pendingKey);
-    await expectLater(
-      device.manager.archivePeerSessions(bob.snowId),
-      throwsStateError,
-    );
+    await device.manager.deleteSessionForPeer(bob.snowId);
+    expect(await device.hasSessionWith(bob), isFalse);
+    expect(state.of(StateKind.archive).where((r) => r.peer!.startsWith(bob.snowId)), isNotEmpty);
+  });
+
+  test('a reset whose archive could not be stored throws and starts no cooldown', () async {
+    await withSessions();
+    final device = await _Device.start(storage, state);
+    await device.manager.initialize();
+    state.failNext = FailedCommit.notWritten;
+    await expectLater(device.manager.archiveAndResetSession(bob.snowId), throwsA(isA<SignalStoreUnavailable>()));
     expect(await device.hasSessionWith(bob), isTrue);
-
-    storage.failing.clear();
-    await device.manager.archivePeerSessions(bob.snowId);
-    expect(await device.hasSessionWith(bob), isFalse);
-  });
-
-  test('an archive whose store could not be written keeps its record, and '
-      'the next start applies it', () async {
-    await withSessions();
-    final device = await _Device.start(storage, () => storePath);
-    await device.manager.initialize();
-    final good = storePath;
-    // A place no file can be written to: its "directory" is a file.
-    File('${dir.path}/blocked').writeAsStringSync('');
-    storePath = '${dir.path}/blocked/signal_session_store.bin';
-    await device.manager.archivePeerSessions(bob.snowId);
-    expect(storage.data[_pendingKey], contains(bob.snowId));
-
-    // On disk bob's session is still there; the next start puts it aside.
-    storePath = good;
-    final restarted = await _Device.start(storage, () => storePath);
-    await restarted.manager.initialize();
-    expect(await restarted.hasSessionWith(bob), isFalse);
-    expect(storage.data.containsKey(_pendingKey), isFalse);
-  });
-
-  test('archives of several peers asked for at once are all kept', () async {
-    await withSessions();
-    final device = await _Device.start(storage, () => storePath);
-    await Future.wait([
-      device.manager.archivePeerSessions(bob.snowId),
-      device.manager.archivePeerSessions(carol.snowId),
-    ]);
-    expect(storage.data[_pendingKey], allOf(contains(bob.snowId), contains(carol.snowId)));
-    await device.manager.initialize();
-    expect(await device.hasSessionWith(bob), isFalse);
-    expect(await device.hasSessionWith(carol), isFalse);
-    expect(storage.data.containsKey(_pendingKey), isFalse);
   });
 
   test('a new session with the peer can be set up after the archive', () async {
     await withSessions();
-    final device = await _Device.start(storage, () => storePath);
+    final device = await _Device.start(storage, state);
     await device.manager.initialize();
     await device.manager.archivePeerSessions(bob.snowId);
     await device.connect(bob);

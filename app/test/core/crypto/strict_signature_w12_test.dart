@@ -17,7 +17,7 @@ import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:pinenacl/ed25519.dart' as ed;
-import 'package:snowchat/core/crypto/prekey_bundle.dart';
+import 'package:snowchat/core/crypto/ed25519_strict.dart';
 import 'package:snowchat/core/crypto/sender_certificate.dart';
 import 'package:snowchat/core/crypto/x25519.dart';
 
@@ -65,13 +65,7 @@ void main() {
     late Uint8List spk;
     late Uint8List sig;
 
-    PreKeyBundle bundle(Uint8List signature) => PreKeyBundle(
-          identityKey: X25519KeyPair.generate().publicKey,
-          signedPreKey: spk,
-          signedPreKeySignature: signature,
-          signedPreKeyId: 1,
-          registrationId: 1,
-        );
+    bool accepts(Uint8List key, Uint8List signature) => verifyEd25519Strict(key, spk, signature);
 
     setUp(() {
       spk = X25519KeyPair.generate().publicKey;
@@ -79,18 +73,18 @@ void main() {
     });
 
     test('a genuine signature passes', () {
-      expect(bundle(sig).verifySignature(signerPub), isTrue);
+      expect(accepts(signerPub, sig), isTrue);
     });
 
     test('S + L is refused (TweetNaCl alone accepts it)', () {
       final mal = _malleate(sig);
       expect(_laxAccepts(signerPub, spk, mal), isTrue);
-      expect(bundle(mal).verifySignature(signerPub), isFalse);
+      expect(accepts(signerPub, mal), isFalse);
     });
 
     test('a small-order key with the trivial signature is refused', () {
       expect(_laxAccepts(_smallOrderKey, spk, _trivialSignature), isTrue);
-      expect(bundle(_trivialSignature).verifySignature(_smallOrderKey), isFalse);
+      expect(accepts(_smallOrderKey, _trivialSignature), isFalse);
     });
   });
 

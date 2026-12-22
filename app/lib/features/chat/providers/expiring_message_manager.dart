@@ -4,7 +4,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-04-02
-/// @lastUpdated 2026-04-26 (header English translation; previous: 2026-04-02)
+/// @lastUpdated 2026-12-22 (an expired message goes with its files: they were looked for under the relative path as it was stored, and stayed on disk — audit P-09). Earlier 2026-04-26 (header English translation; previous: 2026-04-02)
 ///
 /// @functions
 ///  - ExpiringMessageManager: expiring-message management class
@@ -15,11 +15,11 @@
 ///  - _deleteExpiredMessage(): physical deletion (message + attachments + local files)
 
 import 'dart:async';
-import 'dart:io';
 
 import 'package:flutter/foundation.dart';
-import '../../../core/storage/daos/attachment_dao.dart';
+import '../../../core/errors/device_failure.dart' show errorLabel;
 import '../../../core/storage/daos/message_dao.dart';
+import '../../../core/storage/message_removal.dart';
 
 /// Signal's ExpiringMessageManager adapted for Flutter/drift.
 ///
@@ -28,14 +28,9 @@ import '../../../core/storage/daos/message_dao.dart';
 /// When a timer fires, physically deletes the message + attachments + local files.
 class ExpiringMessageManager {
   final MessageDao _messageDao;
-  final AttachmentDao _attachmentDao;
   final Map<String, Timer> _timers = {};
 
-  ExpiringMessageManager({
-    required MessageDao messageDao,
-    required AttachmentDao attachmentDao,
-  })  : _messageDao = messageDao,
-        _attachmentDao = attachmentDao;
+  ExpiringMessageManager({required MessageDao messageDao}) : _messageDao = messageDao;
 
   /// Load all pending expirations from drift and schedule timers.
   /// Called once on app startup (after auth).
@@ -66,7 +61,7 @@ class ExpiringMessageManager {
             '$scheduledCount scheduled');
       }
     } catch (e) {
-      debugPrint('[ExpiringManager] Initialize failed: $e');
+      debugPrint('[ExpiringManager] Initialize failed: ${errorLabel(e)}');
     }
   }
 
@@ -104,7 +99,7 @@ class ExpiringMessageManager {
         _scheduleTimer(newId, Duration(milliseconds: remainingMs));
       }
     } catch (e) {
-      debugPrint('[ExpiringManager] Rekey failed for $newId: $e');
+      debugPrint('[ExpiringManager] Rekey failed: ${errorLabel(e)}');
     }
   }
 
@@ -139,29 +134,10 @@ class ExpiringMessageManager {
   /// Physically delete an expired message and its attachments + local files.
   Future<void> _deleteExpiredMessage(String messageId) async {
     try {
-      // 1. Get and delete local attachment files
-      final attachments = await _attachmentDao.getForMessage(messageId);
-      for (final att in attachments) {
-        if (att.localPath != null) {
-          try {
-            final file = File(att.localPath!);
-            if (file.existsSync()) file.deleteSync();
-          } catch (_) {}
-        }
-      }
-
-      // 2. Delete attachment rows
-      if (attachments.isNotEmpty) {
-        await _attachmentDao.deleteForMessage(messageId);
-      }
-
-      // 3. Delete message row (triggers drift watch → UI update)
-      await _messageDao.deleteMessage(messageId);
-
-      debugPrint('[ExpiringManager] Deleted expired message $messageId '
-          '(${attachments.length} attachments)');
+      await removeMessages(_messageDao.attachedDatabase, [messageId]);
+      debugPrint('[ExpiringManager] Deleted an expired message');
     } catch (e) {
-      debugPrint('[ExpiringManager] Delete failed for $messageId: $e');
+      debugPrint('[ExpiringManager] Delete failed: ${errorLabel(e)}');
     }
   }
 }

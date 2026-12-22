@@ -3,7 +3,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-03-29
-/// @lastUpdated 2026-12-20 (the idle call notifier's stand-in is UnavailableCallService (core/call/unavailable_call_service.dart),
+/// @lastUpdated 2026-12-22 (design 2026-12-22-audit-fixes-design §3.1: the message queue and the session manager are woken on resume and on every socket connect). Earlier 2026-12-22 (the Signal layer writes its own state: DriftSignalStateStore, OldSignalStore; sessionStoreProvider is gone). Earlier 2026-12-20 (the idle call notifier's stand-in is UnavailableCallService (core/call/unavailable_call_service.dart),
 ///              every member written out — the old _UnavailableCallService forwarded unknown members to a throwing
 ///              noSuchMethod, so reconnectingEvents (added 2026-12-17) threw when _IdleCallNotifier subscribed: no
 ///              session = callProvider failed = an ErrorWidget over the lock's keypad, found in the emulator test of
@@ -130,7 +130,6 @@
 ///  - accountStorageWipeProvider: the storage half of the account wipe (account-switch isolation §4.4)
 ///  - messageDaoProvider: MessageDao provider (drift DB SSoT)
 ///  - conversationDaoProvider: ConversationDao provider (drift DB SSoT)
-///  - sessionStoreProvider: SessionStore provider
 ///  - signalSessionManagerProvider: SignalSessionManager provider
 ///  - fileServiceProvider: FileService provider
 ///  - encryptedMessageHandlerProvider: EncryptedMessageHandler provider
@@ -155,6 +154,7 @@ import 'dart:io';
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:drift/drift.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:path_provider/path_provider.dart';
@@ -188,6 +188,8 @@ import '../core/group_v2/gv2_outbox.dart' show Gv2MessageSent;
 import '../core/group_v2/gv2_pairwise_crypto.dart';
 import '../core/group_v2/gv2_runtime.dart';
 import '../core/group_v2/gv2_trusted_keys.dart';
+import '../core/errors/device_failure.dart' show errorLabel;
+import '../core/messaging/attachment_downloader.dart';
 import '../core/messaging/delivery_receipts.dart';
 import '../core/messaging/direct_outbox.dart';
 import '../core/messaging/global_message_router.dart';
@@ -200,7 +202,8 @@ import '../core/notifications/push_service.dart';
 import '../core/crypto/identity_manager.dart';
 import '../core/crypto/restore_pending.dart';
 import '../core/crypto/verified_identity_store.dart';
-import '../core/crypto/session_store.dart';
+import '../core/crypto/old_signal_store.dart';
+import '../core/crypto/signal_state_store.dart';
 import '../core/crypto/signal_protocol_service.dart';
 import '../core/crypto/signal_session_manager.dart';
 import '../core/network/api_client.dart';
@@ -273,7 +276,7 @@ Future<void> _runFreshInstallSecureStoragePurge(
             'secure storage purged (iOS Keychain cleanup)');
       } catch (e) {
         debugPrint('[AppStartup] deleteAll during fresh-install '
-            'cleanup failed (non-fatal): $e');
+            'cleanup failed (non-fatal): ${errorLabel(e)}');
       }
       // Write the marker so subsequent launches are recognised as normal
       // restarts, not fresh installs.
@@ -284,7 +287,7 @@ Future<void> _runFreshInstallSecureStoragePurge(
         );
       } catch (e) {
         debugPrint('[AppStartup] install_marker write failed '
-            '(non-fatal): $e');
+            '(non-fatal): ${errorLabel(e)}');
       }
     }
   } catch (e) {
@@ -293,7 +296,7 @@ Future<void> _runFreshInstallSecureStoragePurge(
     // because identity / PIN are absent on Android, and iOS will just
     // retry on next launch.
     debugPrint('[AppStartup] install marker check failed '
-        '(non-fatal): $e');
+        '(non-fatal): ${errorLabel(e)}');
   }
 }
 
@@ -388,6 +391,14 @@ final appStartupProvider = FutureProvider<AppStartupOutcome>((ref) async {
     return AppStartupOutcome.waitingForUnlock;
   }
 
+  if (ref.read(attachmentFilesAtStartProvider) == null) {
+    try {
+      ref.read(attachmentFilesAtStartProvider.notifier).state = await AttachmentStorage.fileNames();
+    } catch (e) {
+      debugPrint('[AppStartup] attachment files not listed: ${errorLabel(e)}');
+    }
+  }
+
   // SC-37: the lock is decided before anything else reads an identity or
   // talks to the server. A read that fails is not "no passcode": the
   // keychain is unavailable (BFU) and startup waits.
@@ -409,7 +420,7 @@ final appStartupProvider = FutureProvider<AppStartupOutcome>((ref) async {
   // (iOS backup exclusion + CompleteUnlessOpen, sweep of existing files).
   unawaited(AttachmentStorage.ensureDirectory().then((_) {},
       onError: (Object e) =>
-          debugPrint('[AppStartup] attachments dir protection failed: $e')));
+          debugPrint('[AppStartup] attachments dir protection failed: ${errorLabel(e)}')));
 
   // SC-24: what builds before 1006 stored for the passcode (an unsalted PIN
   // hash, a wall-clock wait) is deleted — never read.
@@ -578,7 +589,7 @@ final appStartupProvider = FutureProvider<AppStartupOutcome>((ref) async {
       // as for an offline start, so a resumed account opens where it stopped.
       debugPrint('[AppStartup] Account suspended — the suspension screen covers the app');
     } catch (e) {
-      debugPrint('[AppStartup] Auth restore failed: $e');
+      debugPrint('[AppStartup] Auth restore failed: ${errorLabel(e)}');
       final statusCode = e is DioException ? e.response?.statusCode : null;
 
       if (statusCode == 404 || statusCode == 403) {
@@ -630,7 +641,7 @@ final appStartupProvider = FutureProvider<AppStartupOutcome>((ref) async {
       await ref.read(signalSessionManagerProvider).initialize();
       debugPrint('[AppStartup] E2EE initialized');
     } catch (e) {
-      debugPrint('[AppStartup] E2EE init failed (non-fatal): $e');
+      debugPrint('[AppStartup] E2EE init failed (non-fatal): ${errorLabel(e)}');
     }
 
     // Step 4.5 — FCM token registration is handled by pushTokenAutoSyncProvider,
@@ -684,6 +695,11 @@ final verifiedIdentityStoreProvider = Provider<VerifiedIdentityStore>((ref) {
 final signalProtocolServiceProvider = Provider<SignalProtocolService>((ref) {
   return SignalProtocolService(
     identityStore: ref.read(verifiedIdentityStoreProvider),
+    stateStore: DriftSignalStateStore(ref.read(snowDatabaseProvider)),
+    oldStore: OldSignalStore(
+      path: () async => p.join((await getApplicationDocumentsDirectory()).path, OldSignalStore.fileName),
+      identityPrivateKey: () => IdentityManager(ref.read(secureStorageProvider)).getSignalPrivateKey(),
+    ),
   );
 });
 
@@ -938,7 +954,7 @@ final socketManagerProvider = Provider<SocketManager>((ref) {
             reason: 'socket-connect', rejectedAccess: rejectedAccess);
         return s.access;
       } catch (e) {
-        debugPrint('[Socket] ensureFreshToken failed: $e');
+        debugPrint('[Socket] ensureFreshToken failed: ${errorLabel(e)}');
         return null;
       }
     },
@@ -1092,18 +1108,7 @@ final identityChangeHandlerProvider = Provider<IdentityChangeHandler>((ref) {
 // --- Expiring Message Manager (Signal pattern) ---
 final expiringMessageManagerProvider =
     Provider<ExpiringMessageManager>((ref) {
-  return ExpiringMessageManager(
-    messageDao: ref.read(messageDaoProvider),
-    attachmentDao: ref.read(attachmentDaoProvider),
-  );
-});
-
-// --- Session Store (E2EE session persistence) ---
-final sessionStoreProvider = Provider<SessionStore>((ref) {
-  return SessionStore(
-    database: ref.read(snowDatabaseProvider),
-    secureStorage: ref.read(secureStorageProvider),
-  );
+  return ExpiringMessageManager(messageDao: ref.read(messageDaoProvider));
 });
 
 // --- Signal Session Manager ---
@@ -1113,7 +1118,6 @@ final signalSessionManagerProvider = Provider<SignalSessionManager>((ref) {
     apiClient: ref.read(apiClientProvider),
     secureStorage: ref.read(secureStorageProvider),
     identityManager: ref.read(identityManagerProvider),
-    sessionStore: ref.read(sessionStoreProvider),
   );
 });
 
@@ -1121,6 +1125,26 @@ final signalSessionManagerProvider = Provider<SignalSessionManager>((ref) {
 final fileServiceProvider = Provider<FileService>((ref) {
   return FileService(apiClient: ref.read(apiClientProvider));
 });
+
+// --- Attachments of received messages ---
+final attachmentDownloaderProvider = Provider<AttachmentDownloader>((ref) {
+  return AttachmentDownloader(
+    attachments: ref.read(attachmentDaoProvider),
+    messages: ref.read(messageDaoProvider),
+    fetch: ref.read(fileServiceProvider).downloadEncryptedFile,
+    myId: () => ref.read(currentSnowIdProvider) ?? '',
+    unmetered: () async {
+      final now = await Connectivity().checkConnectivity();
+      return !now.contains(ConnectivityResult.mobile) &&
+          (now.contains(ConnectivityResult.wifi) || now.contains(ConnectivityResult.ethernet));
+    },
+  );
+});
+
+/// The attachment files that were on this device when the app started, before
+/// anything could be sent or downloaded: only these can be left over
+/// (AttachmentDownloader.maintain). Null until startup has looked.
+final attachmentFilesAtStartProvider = StateProvider<List<String>?>((_) => null);
 
 // --- Phase 10.1: Sealed Sender Service ---
 // Present while an account is signed in and this build pins the server's
@@ -1404,7 +1428,7 @@ final Provider<OrgKeysRefresher?> orgKeysRefresherProvider = Provider<OrgKeysRef
   final connection = ref.read(socketManagerProvider).onConnectionChange.listen((connected) {
     if (connected) unawaited(refresher.refresh());
   });
-  final lifecycle = _OrgKeysOnResume(refresher);
+  final lifecycle = _OnResume(() => unawaited(refresher.refresh()));
   WidgetsBinding.instance.addObserver(lifecycle);
   ref.onDispose(() {
     unawaited(connection.cancel());
@@ -1413,14 +1437,14 @@ final Provider<OrgKeysRefresher?> orgKeysRefresherProvider = Provider<OrgKeysRef
   return refresher;
 });
 
-/// Refreshes the organisation key state when the app comes to the foreground.
-class _OrgKeysOnResume with WidgetsBindingObserver {
-  _OrgKeysOnResume(this._refresher);
-  final OrgKeysRefresher _refresher;
+/// Runs [_onResume] when the app comes to the foreground.
+class _OnResume with WidgetsBindingObserver {
+  _OnResume(this._onResume);
+  final void Function() _onResume;
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed) unawaited(_refresher.refresh());
+    if (state == AppLifecycleState.resumed) _onResume();
   }
 }
 
@@ -1430,7 +1454,6 @@ final encryptedMessageHandlerProvider =
   final handler = EncryptedMessageHandler(
     sessionManager: ref.read(signalSessionManagerProvider),
     socketManager: ref.read(socketManagerProvider),
-    fileService: ref.read(fileServiceProvider),
     sealedSenderService: ref.read(sealedSenderServiceProvider),
     senderCertificateManager: ref.read(senderCertificateManagerProvider),
     isBlocked: ref.read(blockListProvider).isBlocked,
@@ -1485,7 +1508,7 @@ final messageQueueProvider = Provider<MessageQueue>((ref) {
     messageDao: ref.read(messageDaoProvider),
     conversationDao: ref.read(conversationDaoProvider),
     attachmentDao: ref.read(attachmentDaoProvider),
-    fileService: ref.read(fileServiceProvider),
+    downloader: ref.read(attachmentDownloaderProvider),
     expiringManager: ref.read(expiringMessageManagerProvider),
     database: ref.read(snowDatabaseProvider),
     apiClient: ref.read(apiClientProvider),
@@ -1555,9 +1578,31 @@ final messageQueueProvider = Provider<MessageQueue>((ref) {
       .listen((connected) {
     if (connected) unawaited(receipts.flush());
   });
+  // What waits for this device — the Signal layer, messages it could not
+  // store — is tried again when the app or the connection comes back.
+  final sessions = ref.read(signalSessionManagerProvider);
+  void wake() {
+    sessions.wake();
+    queue.wake();
+  }
+
+  final wakeOnConnect = ref.read(socketManagerProvider).onConnectionChange.listen((connected) {
+    if (!connected) return;
+    wake();
+    // After the messages that waited; null when startup could not look.
+    final filesAtStart = ref.read(attachmentFilesAtStartProvider);
+    if (filesAtStart != null) {
+      unawaited(queue.waitForIdle().then((_) => ref.read(attachmentDownloaderProvider).maintain(filesAtStart)));
+    }
+  });
+  final lifecycle = _OnResume(wake);
+  WidgetsBinding.instance.addObserver(lifecycle);
   ref.onDispose(() {
     unawaited(receiptsOnConnect.cancel());
     receipts.dispose();
+    unawaited(wakeOnConnect.cancel());
+    WidgetsBinding.instance.removeObserver(lifecycle);
+    queue.dispose();
   });
   // B-2: instantiating the handler subscribes it to identity store events.
   ref.read(identityChangeHandlerProvider);
@@ -1674,7 +1719,6 @@ final gv2RuntimeProvider = Provider<Gv2Runtime?>((ref) {
     conversations: ref.read(conversationDaoProvider),
     attachments: ref.read(attachmentDaoProvider),
     viewing: MarkReadHelper.isConversationActive,
-    documentsDir: () async => (await getApplicationDocumentsDirectory()).path,
     onStored: (m) => queue.gv2MessageStored(
       groupId: m.groupId,
       messageId: m.messageId,
@@ -1711,9 +1755,10 @@ final gv2RuntimeProvider = Provider<Gv2Runtime?>((ref) {
     pinnedAccountKey: (peer) async => (await verified.get(peer))?.accountPublicKey,
     crypto: Gv2SealedPairwiseCrypto(
       sealed: sealed,
-      certificate: certificates.certificateFor,
+      certificate: (key) async => certificates.certificateFor(key, await sessions.ownAddress()),
       sessions: Gv2SessionManagerSessions(sessions),
     ),
+    sessionsReady: () => sessions.isInitialized,
     myDeviceId: sessions.getDeviceId,
     memberKey: identity.deriveGroupMemberKey,
     listingKey: identity.deriveListingKey,
@@ -1804,7 +1849,7 @@ final gv2RuntimeProvider = Provider<Gv2Runtime?>((ref) {
   // What waited — on the server while this was not running, and on this
   // device from the last run.
   unawaited(queue.fetchPending());
-  unawaited(runtime.pump());
+  unawaited(sessions.whenReady.then((_) => runtime.pump()));
   ref.onDispose(() {
     queue.onGv2Rows = null;
     queue.onGv2InviteKept = null;
@@ -1890,7 +1935,7 @@ final pushTokenAutoSyncProvider = Provider<void>((ref) {
       debugPrint('[PushTokenAutoSync] registration via $reason succeeded');
     } catch (e) {
       registered = false; // allow retry on next event
-      debugPrint('[PushTokenAutoSync] registration ($reason) failed (non-fatal): $e');
+      debugPrint('[PushTokenAutoSync] registration ($reason) failed (non-fatal): ${errorLabel(e)}');
     }
   }
 

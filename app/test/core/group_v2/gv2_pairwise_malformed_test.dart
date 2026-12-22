@@ -6,7 +6,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-12-10
-/// @lastUpdated 2026-12-10 (created for R-06)
+/// @lastUpdated 2026-12-22 (audit fixes: the fakes follow the changed interfaces). Earlier 2026-12-10 (created for R-06)
 ///
 /// @functions
 ///  - _Sessions: the 1:1 sessions of "me" — real identity keys, a decrypt that throws what the test sets
@@ -49,8 +49,9 @@ class _Sessions extends Fake implements Gv2SignalSessions {
     String deviceId,
     Uint8List ciphertext,
     int messageType,
-    Uint8List certifiedIdentityKey,
-  ) async =>
+    Uint8List certifiedIdentityKey, {
+    Uint8List? keepOpenedAs,
+  }) async =>
       throw failWith;
 }
 

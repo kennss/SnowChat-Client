@@ -8,13 +8,14 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-12-09
-/// @lastUpdated 2026-12-09
+/// @lastUpdated 2026-12-22 (the state is in SignalStateStore). Earlier 2026-12-09
 ///
 /// @functions
 ///  - _CountingApi: an ApiClient that counts every call (and answers certificates when given)
 ///  - main(): the cases above
 library;
 
+import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
@@ -26,19 +27,22 @@ import 'package:snowchat/core/crypto/identity_manager.dart';
 import 'package:snowchat/core/crypto/key_derivation.dart';
 import 'package:snowchat/core/crypto/sender_certificate.dart';
 import 'package:snowchat/core/crypto/sender_certificate_manager.dart';
-import 'package:snowchat/core/crypto/session_store.dart';
 import 'package:snowchat/core/crypto/signal_protocol_service.dart';
 import 'package:snowchat/core/crypto/signal_session_manager.dart';
 import 'package:snowchat/core/crypto/verified_identity_store.dart';
 import 'package:snowchat/core/network/api_client.dart';
 
 import 'identity_test_support.dart';
+import 'memory_state_store.dart';
 
 class _CountingApi extends Fake implements ApiClient {
   int calls = 0;
 
   /// Certificates answered by POST, in order.
   final List<SenderCertificate> certificates = [];
+
+  /// The next POST answers once this completes.
+  Future<void>? hold;
 
   Never _fail(String path) => throw DioException.connectionError(
         requestOptions: RequestOptions(path: path),
@@ -54,6 +58,7 @@ class _CountingApi extends Fake implements ApiClient {
   @override
   Future<Response<T>> post<T>(String path, {dynamic data, Map<String, dynamic>? queryParameters, Options? options}) async {
     calls++;
+    if (hold case final wait?) await wait;
     if (certificates.isEmpty) _fail(path);
     final cert = certificates.removeAt(0);
     return Response<T>(
@@ -67,11 +72,6 @@ class _CountingApi extends Fake implements ApiClient {
     calls++;
     _fail(path);
   }
-}
-
-class _SessionStore extends Fake implements SessionStore {
-  @override
-  Future<void> initialize() async {}
 }
 
 SenderCertificate _certificate(Uint8List identityKey) {
@@ -107,7 +107,7 @@ void main() {
       storage.data['snow_chat_id'] = KeyDerivation.deriveSnowChatId(pub);
       storage.data['device_id'] = 'aaaaaaaa-1111-4111-8111-111111111111';
       store = VerifiedIdentityStore(storage);
-      final signal = SignalProtocolService(identityStore: store);
+      final signal = SignalProtocolService(identityStore: store, stateStore: MemorySignalStateStore());
       final identity = IdentityManager(storage)..setSignalService(signal);
       await identity.generateSignalIdentityKey();
       api = _CountingApi();
@@ -116,7 +116,6 @@ void main() {
         apiClient: api,
         secureStorage: storage,
         identityManager: identity,
-        sessionStore: _SessionStore(),
       );
       bob = await TestParty.create(seedByte: 2, deviceId: '22222222-2222-4222-8222-222222222222');
     });
@@ -167,13 +166,27 @@ void main() {
   group('certificateFor', () {
     final mine = Uint8List.fromList(List.filled(32, 0x0c));
     final stale = Uint8List.fromList(List.filled(32, 0x0d));
+    const own = (snowId: 'snow11111111111111111111111111111111', deviceId: '11111111-1111-4111-8111-111111111111');
+
+    test('P-11: a certificate for another account or device is never sealed with', () async {
+      for (final other in [
+        (snowId: 'snow22222222222222222222222222222222', deviceId: own.deviceId),
+        (snowId: own.snowId, deviceId: '22222222-2222-4222-8222-222222222222'),
+      ]) {
+        final api = _CountingApi()..certificates.addAll([_certificate(mine), _certificate(mine)]);
+        final manager = SenderCertificateManager(apiClient: api);
+        addTearDown(manager.dispose);
+        await expectLater(manager.certificateFor(mine, other), throwsA(isA<SealingIdentityMismatch>()));
+        expect(api.calls, 2);
+      }
+    });
 
     test('the cached certificate names this key: no second fetch', () async {
       final api = _CountingApi()..certificates.addAll([_certificate(mine)]);
       final manager = SenderCertificateManager(apiClient: api);
       addTearDown(manager.dispose);
-      expect((await manager.certificateFor(mine)).senderIdentityKey, mine);
-      expect((await manager.certificateFor(mine)).senderIdentityKey, mine);
+      expect((await manager.certificateFor(mine, own)).senderIdentityKey, mine);
+      expect((await manager.certificateFor(mine, own)).senderIdentityKey, mine);
       expect(api.calls, 1);
     });
 
@@ -181,7 +194,28 @@ void main() {
       final api = _CountingApi()..certificates.addAll([_certificate(stale), _certificate(mine)]);
       final manager = SenderCertificateManager(apiClient: api);
       addTearDown(manager.dispose);
-      expect((await manager.certificateFor(mine)).senderIdentityKey, mine);
+      expect((await manager.certificateFor(mine, own)).senderIdentityKey, mine);
+      expect(api.calls, 2);
+    });
+
+    test('disposed while a fetch runs: its certificate is neither kept nor renewed', () async {
+      final answer = Completer<void>();
+      final api = _CountingApi()
+        ..certificates.addAll([_certificate(mine), _certificate(mine)])
+        ..hold = answer.future;
+      final manager = SenderCertificateManager(apiClient: api);
+      final timers = <Duration>[];
+      await runZoned(() async {
+        final fetched = manager.getCertificate();
+        manager.dispose();
+        answer.complete();
+        await fetched;
+      }, zoneSpecification: ZoneSpecification(createTimer: (self, parent, zone, delay, run) {
+        if (delay > const Duration(minutes: 1)) timers.add(delay);
+        return parent.createTimer(zone, delay, run);
+      }));
+      expect(timers, isEmpty, reason: 'no renewal is planned');
+      await manager.getCertificate();
       expect(api.calls, 2);
     });
 
@@ -189,7 +223,7 @@ void main() {
       final api = _CountingApi()..certificates.addAll([_certificate(stale), _certificate(stale), _certificate(mine)]);
       final manager = SenderCertificateManager(apiClient: api);
       addTearDown(manager.dispose);
-      await expectLater(manager.certificateFor(mine), throwsA(isA<SealingIdentityMismatch>()));
+      await expectLater(manager.certificateFor(mine, own), throwsA(isA<SealingIdentityMismatch>()));
       expect(api.calls, 2);
     });
   });

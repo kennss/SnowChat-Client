@@ -11,7 +11,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-11-13
-/// @lastUpdated 2026-12-09 (debug-only step timing of notices and syncs — gv2Trace, I-6). Earlier 2026-12-09 (the moved notice, design 2026-12-08 §6.6 / A.9: sendMoved() sends it — also into a roster, the one content a roster carries — and marks the group moved here; one received from a confirmed member marks the group moved, a chat group's goes on to the sink for its line; one of a version this build does not read is dropped; a moved group takes no more content from this device). Earlier 2026-12-08 (a roster carries no messages: send() refuses, content is dropped; change notice v2: the next revision a notice carries is followed without asking the server — Gv2LogSync.applyNotice — and the endorsements it carries are taken; anything else is the hint to sync it was, design 2026-12-08 §3.11). Earlier 2026-11-21 (P5.6: at most gv2KeyWaitRowsPerSender rows of a group wait for one claimed sender's key; key requests spaced by how long the message waited; Gv2MessageSink.outgoing — the status of a message of this account, written with its outbox row leaving; a member notice is acted on once — by its signed message id; a member's reset drops its sessions and confirms its head at most once in ten minutes; a change notice ahead and a header ahead hold their lane until the sync — holdsLane; invite rows go to the group actions — attachInvites). Earlier 2026-11-21 (rows waiting for the log are given up only after a sync that started after they arrived reached the head (Gv2InboxItem.syncReachedSince) — a failed sync no longer drops a new member's message; gv2NotAMember()). Earlier 2026-11-20
+/// @lastUpdated 2026-12-22 (P-21: signed content that did not open is not tried again, and a message whose key was dropped gets a place that says so (_lost, Gv2MessageSink.lost)). Earlier 2026-12-09 (debug-only step timing of notices and syncs — gv2Trace, I-6). Earlier 2026-12-09 (the moved notice, design 2026-12-08 §6.6 / A.9: sendMoved() sends it — also into a roster, the one content a roster carries — and marks the group moved here; one received from a confirmed member marks the group moved, a chat group's goes on to the sink for its line; one of a version this build does not read is dropped; a moved group takes no more content from this device). Earlier 2026-12-08 (a roster carries no messages: send() refuses, content is dropped; change notice v2: the next revision a notice carries is followed without asking the server — Gv2LogSync.applyNotice — and the endorsements it carries are taken; anything else is the hint to sync it was, design 2026-12-08 §3.11). Earlier 2026-11-21 (P5.6: at most gv2KeyWaitRowsPerSender rows of a group wait for one claimed sender's key; key requests spaced by how long the message waited; Gv2MessageSink.outgoing — the status of a message of this account, written with its outbox row leaving; a member notice is acted on once — by its signed message id; a member's reset drops its sessions and confirms its head at most once in ten minutes; a change notice ahead and a header ahead hold their lane until the sync — holdsLane; invite rows go to the group actions — attachInvites). Earlier 2026-11-21 (rows waiting for the log are given up only after a sync that started after they arrived reached the head (Gv2InboxItem.syncReachedSince) — a failed sync no longer drops a new member's message; gv2NotAMember()). Earlier 2026-11-20
 ///
 /// @functions
 ///  - Gv2Messaging.handleGroupEnvelope() / handlePairwise() / syncGroup():
@@ -242,6 +242,17 @@ abstract interface class Gv2MessageSink {
     required int receivedAtMs,
   });
 
+  /// A message of [senderSnowId] arrived whose key this device had to drop:
+  /// it can never be read. Its sender signed it. Keep a place under
+  /// [localMessageId] that says so.
+  Future<void> lost({
+    required String groupId,
+    required String localMessageId,
+    required String senderSnowId,
+    required int sentAtMs,
+    required int receivedAtMs,
+  });
+
   /// A message of this account left for [groupId] ([sent]) or was given
   /// up. Runs INSIDE the transaction that takes it out of the outbox, so
   /// the two never disagree. A message that is not stored (unsent, cleared)
@@ -323,6 +334,17 @@ class Gv2Messaging implements Gv2InboxHandler {
 
   /// When the last sync of each group ended (local clock).
   final Map<String, int> _syncedAtMs = {};
+
+  /// Digests of content its sender signed but that did not open, newest
+  /// last, by group: finding that out can cost 25,000 chain steps, and the
+  /// same content sealed again must not cost them again (audit P-21).
+  final Map<String, Set<String>> _unopened = {};
+  static const int _unopenedKept = 1000;
+
+  void _noteUnopened(String groupId, String digest) {
+    final kept = _unopened.putIfAbsent(groupId, () => {})..add(digest);
+    if (kept.length > _unopenedKept) kept.remove(kept.first);
+  }
 
   /// How the last sync of each group ended (in this run of the app).
   final Map<String, Gv2SyncResult> _lastSync = {};
@@ -476,6 +498,49 @@ class Gv2Messaging implements Gv2InboxHandler {
     return _memberNotice(group, from, envelope, item);
   }
 
+  /// A signed message whose key was dropped (SenderKeyFailure.evicted): its
+  /// place in the chat says that it cannot be read.
+  Future<Gv2InboxOutcome> _lost(
+    Gv2GroupRow group,
+    String sender,
+    Gv2EnvelopeStamp stamp,
+    Gv2InboxItem item,
+  ) async {
+    if (gv2KindOfRow(group) == Gv2GroupKind.roster) return const Gv2Dropped();
+    final place = await _placeInLog(group, sender, stamp, item);
+    if (place.wait) return const Gv2WaitForSync(holdsLane: true);
+    final groupId = group.groupId;
+    final localId = gv2LocalMessageId(
+      groupId: gv2Unhex(groupId),
+      senderAccountId: stamp.senderAccountId,
+      messageId: stamp.messageId,
+    );
+    final day = _day();
+    var placed = false;
+    return Gv2Handled(
+      conversationId: groupId,
+      write: () async {
+        placed = false;
+        for (final write in place.writes) {
+          await write();
+        }
+        if (!await _inboxStore.markMessage(localId, day: day)) return;
+        await _sink.lost(
+          groupId: groupId,
+          localMessageId: gv2Hex(localId),
+          senderSnowId: sender,
+          sentAtMs: stamp.timestampMs,
+          receivedAtMs: item.receivedAtMs,
+        );
+        placed = true;
+      },
+      afterCommit: () {
+        if (place.writes.isNotEmpty) _queued();
+        if (placed) _sink.committed(Gv2MessageWaiting(groupId: groupId, localMessageId: gv2Hex(localId)));
+      },
+    );
+  }
+
   Future<Gv2InboxOutcome> _content(
     Gv2GroupRow group,
     Gv2MemberRow from,
@@ -494,13 +559,17 @@ class Gv2Messaging implements Gv2InboxHandler {
 
     // A trial read: decides what becomes of the row. Nothing is stored — the
     // read that counts happens in the outcome's transaction.
+    final digest = gv2Hex(gv2ContentDigest(envelope));
+    if (_unopened[groupId]?.contains(digest) ?? false) return const Gv2Dropped();
     final Uint8List plaintext;
     try {
       plaintext = open(await _keys.manager(groupId, sender));
     } on SenderKeyException catch (e) {
+      if (e.reason == SenderKeyFailure.evicted) return _lost(group, sender, stamp, item);
       if (e.reason != SenderKeyFailure.noKey) {
         // Not signed by the sender, already read, or beyond reach: dropped.
         // The sender's key is untouched.
+        if (e.reason == SenderKeyFailure.decrypt) _noteUnopened(groupId, digest);
         return const Gv2Dropped();
       }
       // The chain the message names (unauthenticated): ask for its key.

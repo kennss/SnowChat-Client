@@ -3,7 +3,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-04-11
-/// @lastUpdated 2026-12-09 (certificateFor(identity): a certificate for this device's identity key or one fresh fetch, then
+/// @lastUpdated 2026-12-22 (certificateFor(identity, own): the account and device it names are checked too — P-11; nothing is kept once disposed). Earlier 2026-12-09 (certificateFor(identity): a certificate for this device's identity key or one fresh fetch, then
 ///              SealingIdentityMismatch — checked before encrypting, Sealed Sender v3 design §5). Earlier 2026-11-23 (no account, conversation or community id in a log line — logRef). Earlier 2026-04-26 (header English translation)
 ///
 /// @functions
@@ -23,6 +23,7 @@ import '../diagnostics/log_ref.dart';
 import '../network/api_client.dart';
 import 'identity_binding.dart' show constantTimeEquals;
 import 'sender_certificate.dart';
+import '../errors/device_failure.dart' show errorLabel;
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -52,7 +53,7 @@ const int _renewalMarginMs = 60 * 60 * 1000; // 1 hour
 /// final cert = await manager.getCertificate();
 /// // cert is guaranteed non-expired (or an exception is thrown)
 /// ```
-/// The server's sender certificate names another identity key than this device's (Sealed Sender v3 design §5):
+/// The server's sender certificate names another identity key, account or device than this one's (Sealed Sender v3 design §5):
 /// nothing can be sealed until it does. Thrown before anything is encrypted.
 class SealingIdentityMismatch implements Exception {
   const SealingIdentityMismatch();
@@ -60,6 +61,9 @@ class SealingIdentityMismatch implements Exception {
   @override
   String toString() => 'SealingIdentityMismatch';
 }
+
+/// This device: what a sender certificate of ours must name.
+typedef OwnAddress = ({String snowId, String deviceId});
 
 class SenderCertificateManager {
   final ApiClient _apiClient;
@@ -73,6 +77,9 @@ class SenderCertificateManager {
 
   /// Timer for proactive renewal before expiry.
   Timer? _renewalTimer;
+
+  /// A fetch that ends after [dispose] keeps nothing and plans nothing.
+  bool _disposed = false;
 
   SenderCertificateManager({
     required ApiClient apiClient,
@@ -106,11 +113,11 @@ class SenderCertificateManager {
 
     try {
       final cert = await _fetchFromServer();
-      _cached = cert;
-      _scheduleRenewal(cert);
+      _keep(cert);
       completer.complete(cert);
       return cert;
     } catch (e) {
+      completer.future.ignore(); // nobody may be waiting
       completer.completeError(e);
       rethrow;
     } finally {
@@ -122,12 +129,19 @@ class SenderCertificateManager {
   /// Sender v3 design §5). The cached certificate when it matches; otherwise the cache is dropped and one fresh
   /// certificate fetched (the server issues it for the device's current identity key); when that still does not
   /// match, [SealingIdentityMismatch].
-  Future<SenderCertificate> certificateFor(Uint8List identityPublicKey) async {
+  ///
+  /// P-11: the same for the account and the device it names — [own], this
+  /// device's. The receiver files the message under them.
+  Future<SenderCertificate> certificateFor(Uint8List identityPublicKey, OwnAddress own) async {
+    bool isOurs(SenderCertificate c) =>
+        c.senderSnowchatId == own.snowId &&
+        c.senderDeviceId == own.deviceId &&
+        constantTimeEquals(c.senderIdentityKey, identityPublicKey);
     final cert = await getCertificate();
-    if (constantTimeEquals(cert.senderIdentityKey, identityPublicKey)) return cert;
+    if (isOurs(cert)) return cert;
     invalidate();
     final fresh = await getCertificate();
-    if (constantTimeEquals(fresh.senderIdentityKey, identityPublicKey)) return fresh;
+    if (isOurs(fresh)) return fresh;
     throw const SealingIdentityMismatch();
   }
 
@@ -140,6 +154,7 @@ class SenderCertificateManager {
 
   /// Cancel renewal timer and release resources.
   void dispose() {
+    _disposed = true;
     _renewalTimer?.cancel();
     _renewalTimer = null;
     _cached = null;
@@ -182,6 +197,12 @@ class SenderCertificateManager {
     return cert;
   }
 
+  void _keep(SenderCertificate cert) {
+    if (_disposed) return;
+    _cached = cert;
+    _scheduleRenewal(cert);
+  }
+
   /// Schedule a background renewal at (expiry - margin).
   void _scheduleRenewal(SenderCertificate cert) {
     _renewalTimer?.cancel();
@@ -199,13 +220,12 @@ class SenderCertificateManager {
       debugPrint('[SenderCertificateManager] Auto-renewing certificate');
       try {
         final newCert = await _fetchFromServer();
-        _cached = newCert;
-        _scheduleRenewal(newCert);
+        _keep(newCert);
       } catch (e) {
         // Renewal failure is non-fatal. The next getCertificate() call will
         // retry. Log and move on.
         debugPrint(
-          '[SenderCertificateManager] Auto-renewal failed: $e '
+          '[SenderCertificateManager] Auto-renewal failed: ${errorLabel(e)} '
           '(will retry on next getCertificate())',
         );
         _cached = null;

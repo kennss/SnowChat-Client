@@ -9,7 +9,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-11-13
-/// @lastUpdated 2026-12-10 (a queue row's day — when the server took it in — rides to the handler, Sealed Sender v3
+/// @lastUpdated 2026-12-22 (design 2026-12-22-audit-fixes-design §3.5: a failure of this device counts no attempt — the row is the only copy; retryAtMs tells the runtime when to drain again). Earlier 2026-12-10 (a queue row's day — when the server took it in — rides to the handler, Sealed Sender v3
 ///              §15.2). Earlier 2026-12-09 (a pairwise row is told by the sealed sender version constant, 0x03 — Sealed Sender v3).
 ///              Earlier 2026-11-21 (the daily pruning of log points and own key records; drainGroup(): a group's lane before a removal of this device; P5.6: a group envelope that matches no group stays (unclassified) until this install has looked at the backup of its groups — groupsKnown; a reinstall whose backup fetch failed dropped them). Earlier 2026-11-21 (P5.6: a row that says the log moved past this device (Gv2WaitForSync.holdsLane) holds its lane — the rows after it are judged after the sync, so a member removed meanwhile cannot post under the old roster). Earlier 2026-11-21 (invite rows (Gv2InboxKind.invite) handled through Gv2InboxHandler.handleInvite). Earlier 2026-11-21 (no afterSync: a handler decides from Gv2InboxItem.syncReachedSince(lastSyncAtMs) — a sync that was only tried says nothing; gv2SyncWaitRetry). Earlier 2026-11-20
 ///
@@ -74,6 +74,7 @@ import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart' as hash;
 
+import '../errors/device_failure.dart';
 import '../storage/database.dart';
 import '../storage/tables/gv2_tables.dart';
 import '../crypto/sealed_sender.dart' show sealedSenderVersion;
@@ -99,6 +100,10 @@ const int _snowIdLength = 36;
 /// rate limited, a server error — is tried again without waiting for the
 /// next envelope or connect.
 const Duration gv2SyncWaitRetry = Duration(minutes: 2);
+
+/// The wait after a failure of this device: the first, and the longest.
+const Duration gv2DeviceRetryFirst = Duration(seconds: 30);
+const Duration gv2DeviceRetryLongest = Duration(minutes: 10);
 
 /// A handler that throws this many times on one row has the row dropped.
 const int gv2InboxMaxAttempts = 5;
@@ -524,7 +529,23 @@ class Gv2Inbox {
   /// Rows waiting for a key are looked at again every [gv2KeyWaitRetry] (and
   /// on the first drain after a start): their handler asks for the key
   /// again when the first request, or its answer, was lost.
+  ///
+  /// Throws a failure of this device; [retryAtMs] is set by then.
   Future<void> drain() async {
+    _failedThisDrain = false;
+    try {
+      await _drain();
+    } catch (e) {
+      if (isDeviceFailure(e)) _deviceFailed();
+      rethrow;
+    }
+    if (!_failedThisDrain) {
+      _retryAtMs = null;
+      _retryWait = Duration.zero;
+    }
+  }
+
+  Future<void> _drain() async {
     await _expire();
     await _classify();
     final now = _nowMs();
@@ -785,8 +806,8 @@ class Gv2Inbox {
         outcome = await _handler.handlePairwise(item);
       }
       _check(outcome, row);
-    } catch (_) {
-      return _failed(row);
+    } catch (e) {
+      return _failed(row, e);
     }
 
     final target = switch (outcome) {
@@ -868,9 +889,9 @@ class Gv2Inbox {
             }
         }
       });
-    } catch (_) {
+    } catch (e) {
       // The outcome's writes (or the inbox's) failed and were rolled back.
-      return _failed(row);
+      return _failed(row, e);
     }
     final afterCommit = switch (outcome) {
       Gv2Handled(:final afterCommit) => afterCommit,
@@ -909,12 +930,39 @@ class Gv2Inbox {
 
   /// The handler threw, or what it decided could not be written: one more
   /// attempt counted, the row dropped after [gv2InboxMaxAttempts].
-  Future<_Step> _failed(Gv2InboxRow row) async {
-    if (await _store.failed(row.localId) >= gv2InboxMaxAttempts) {
-      await _store.finish(row, day: _day());
-      return _Step.settled;
+  ///
+  /// Not when this device failed: the row was acknowledged, so it is the only
+  /// copy. It waits for [retryAtMs], as often as it takes ([gv2InboxRetention]).
+  Future<_Step> _failed(Gv2InboxRow row, Object error) async {
+    try {
+      if (isDeviceFailure(error)) {
+        _deviceFailed();
+      } else if (await _store.failed(row.localId) >= gv2InboxMaxAttempts) {
+        await _store.finish(row, day: _day());
+        return _Step.settled;
+      }
+    } catch (e) {
+      if (!isDeviceFailure(e)) rethrow;
+      _deviceFailed();
     }
     return _Step.later;
+  }
+
+  /// When to drain again after a failure of this device (local clock): 30 s,
+  /// doubling up to 10 minutes. Null when nothing failed since.
+  int? get retryAtMs => _retryAtMs;
+  int? _retryAtMs;
+  Duration _retryWait = Duration.zero;
+  bool _failedThisDrain = false;
+
+  void _deviceFailed() {
+    if (_failedThisDrain) return;
+    _failedThisDrain = true;
+    final next = _retryWait * 2;
+    _retryWait = next < gv2DeviceRetryFirst
+        ? gv2DeviceRetryFirst
+        : (next > gv2DeviceRetryLongest ? gv2DeviceRetryLongest : next);
+    _retryAtMs = _nowMs() + _retryWait.inMilliseconds;
   }
 
   /// A row never changes group, and a waiting row has one.

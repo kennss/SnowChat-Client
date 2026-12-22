@@ -8,7 +8,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-12-20
-/// @lastUpdated 2026-12-20
+/// @lastUpdated 2026-12-22 (signal_state is judged by the kind of its records). Earlier 2026-12-20
 ///
 /// @functions
 ///  - _Storage: InMemorySecureStorage that can refuse readAll
@@ -81,6 +81,22 @@ void main() {
     await db.into(db.blockedAccounts).insert(
         BlockedAccountsCompanion.insert(snowId: _peer, blocked: true, updatedAtMs: 0));
     expect(await probe(() async => db).hasAccountData(), isTrue);
+  });
+
+  test('a session record of the Signal state is data; prekeys and meta records are not', () async {
+    final db = SnowDatabase(NativeDatabase.memory());
+    addTearDown(db.close);
+    Future<void> put(String kind, String key) => db.into(db.signalState).insert(
+        SignalStateCompanion.insert(kind: kind, key: key, value: '{}', updatedAtMs: 0));
+    for (final kind in const ['spk', 'opk', 'meta']) {
+      await put(kind, '1');
+    }
+    expect(await probe(() async => db).hasAccountData(), isFalse);
+    for (final kind in const ['session', 'archive', 'base', 'remote', 'opened']) {
+      await put(kind, _peer);
+      expect(await probe(() async => db).hasAccountData(), isTrue, reason: kind);
+      await (db.delete(db.signalState)..where((t) => t.kind.equals(kind))).go();
+    }
   });
 
   test('a peer\'s verification record or the removed-chat list in secure storage is data', () async {

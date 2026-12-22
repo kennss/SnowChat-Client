@@ -15,7 +15,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-11-22
-/// @lastUpdated 2026-12-11 (QA-13: every sealed send names the recipient key it was sealed to; a
+/// @lastUpdated 2026-12-22 (P-11: every sealed send names its recipient inside the encryption). Earlier 2026-12-11 (QA-13: every sealed send names the recipient key it was sealed to; a
 ///              RECIPIENT_KEY_CHANGED looks the peer up again and sends once more — a message, a payload, a
 ///              control — the second refusal goes to the caller, a group invite is false and not resent).
 ///              Earlier 2026-12-09 (Sealed Sender v3: the sender fakes give the sealing identity and certificateFor). Earlier 2026-12-08 (a community join request travels as a silent control and surfaces as _isRosterJoinRequest; the fake session manager has ensureFreshSession). Earlier 2026-12-01 (SC-39: a message's link preview is read back without `pad` and only when it passes the
@@ -57,7 +57,7 @@ import 'identity_test_support.dart';
 /// The server's certificate names another identity key, even after the refetch.
 class _MismatchCertificates extends Fake implements SenderCertificateManager {
   @override
-  Future<SenderCertificate> certificateFor(Uint8List identityPublicKey) async =>
+  Future<SenderCertificate> certificateFor(Uint8List identityPublicKey, OwnAddress own) async =>
       throw const SealingIdentityMismatch();
 }
 
@@ -77,6 +77,10 @@ class _SenderSessions extends Fake implements SignalSessionManager {
   final encrypted = <Uint8List>[];
   final refreshed = <String>[];
   _SenderSessions(this._signal);
+
+  @override
+  Future<OwnAddress> ownAddress() async =>
+      (snowId: 'snow11111111111111111111111111111111', deviceId: '11111111-1111-4111-8111-111111111111');
 
   @override
   Future<void> ensureFreshSession(String snowId) async => refreshed.add(snowId);
@@ -149,7 +153,7 @@ class _Certificates extends Fake implements SenderCertificateManager {
   Future<SenderCertificate> getCertificate() async => certificate;
 
   @override
-  Future<SenderCertificate> certificateFor(Uint8List identityPublicKey) async => certificate;
+  Future<SenderCertificate> certificateFor(Uint8List identityPublicKey, OwnAddress own) async => certificate;
 }
 
 /// The recipient's Signal layer: real identity keys; decrypt gives back the
@@ -157,6 +161,9 @@ class _Certificates extends Fake implements SenderCertificateManager {
 class _ReceiverSessions extends Fake implements SignalSessionManager {
   final TestParty me;
   _ReceiverSessions(this.me);
+
+  @override
+  Future<OwnAddress> ownAddress() async => (snowId: me.snowId, deviceId: me.deviceId);
 
   @override
   SignalProtocolService get signal => me.signal;
@@ -265,6 +272,10 @@ void main() {
     );
     expect(socket.sent, hasLength(8));
     expect(socket.sent.every((out) => out.recipientId == bob.snowId), isTrue);
+    // P-11: each names its recipient, inside the encryption.
+    for (final bytes in aliceSessions.encrypted) {
+      expect(jsonDecode(utf8.decode(bytes))['to'], bob.snowId);
+    }
     // The local id travels inside the E2EE payload only.
     final message = jsonDecode(utf8.decode(aliceSessions.encrypted[5]));
     expect(message['cid'], 'msg_1700000000000_voice');

@@ -3278,6 +3278,363 @@ class SignalPreKeysCompanion extends UpdateCompanion<SignalPreKey> {
   }
 }
 
+class $SignalStateTable extends SignalState
+    with TableInfo<$SignalStateTable, SignalStateData> {
+  @override
+  final GeneratedDatabase attachedDatabase;
+  final String? _alias;
+  $SignalStateTable(this.attachedDatabase, [this._alias]);
+  static const VerificationMeta _kindMeta = const VerificationMeta('kind');
+  @override
+  late final GeneratedColumn<String> kind = GeneratedColumn<String>(
+    'kind',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _keyMeta = const VerificationMeta('key');
+  @override
+  late final GeneratedColumn<String> key = GeneratedColumn<String>(
+    'key',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _peerMeta = const VerificationMeta('peer');
+  @override
+  late final GeneratedColumn<String> peer = GeneratedColumn<String>(
+    'peer',
+    aliasedName,
+    true,
+    type: DriftSqlType.string,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _valueMeta = const VerificationMeta('value');
+  @override
+  late final GeneratedColumn<String> value = GeneratedColumn<String>(
+    'value',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _updatedAtMsMeta = const VerificationMeta(
+    'updatedAtMs',
+  );
+  @override
+  late final GeneratedColumn<int> updatedAtMs = GeneratedColumn<int>(
+    'updated_at_ms',
+    aliasedName,
+    false,
+    type: DriftSqlType.int,
+    requiredDuringInsert: true,
+  );
+  @override
+  List<GeneratedColumn> get $columns => [kind, key, peer, value, updatedAtMs];
+  @override
+  String get aliasedName => _alias ?? actualTableName;
+  @override
+  String get actualTableName => $name;
+  static const String $name = 'signal_state';
+  @override
+  VerificationContext validateIntegrity(
+    Insertable<SignalStateData> instance, {
+    bool isInserting = false,
+  }) {
+    final context = VerificationContext();
+    final data = instance.toColumns(true);
+    if (data.containsKey('kind')) {
+      context.handle(
+        _kindMeta,
+        kind.isAcceptableOrUnknown(data['kind']!, _kindMeta),
+      );
+    } else if (isInserting) {
+      context.missing(_kindMeta);
+    }
+    if (data.containsKey('key')) {
+      context.handle(
+        _keyMeta,
+        key.isAcceptableOrUnknown(data['key']!, _keyMeta),
+      );
+    } else if (isInserting) {
+      context.missing(_keyMeta);
+    }
+    if (data.containsKey('peer')) {
+      context.handle(
+        _peerMeta,
+        peer.isAcceptableOrUnknown(data['peer']!, _peerMeta),
+      );
+    }
+    if (data.containsKey('value')) {
+      context.handle(
+        _valueMeta,
+        value.isAcceptableOrUnknown(data['value']!, _valueMeta),
+      );
+    } else if (isInserting) {
+      context.missing(_valueMeta);
+    }
+    if (data.containsKey('updated_at_ms')) {
+      context.handle(
+        _updatedAtMsMeta,
+        updatedAtMs.isAcceptableOrUnknown(
+          data['updated_at_ms']!,
+          _updatedAtMsMeta,
+        ),
+      );
+    } else if (isInserting) {
+      context.missing(_updatedAtMsMeta);
+    }
+    return context;
+  }
+
+  @override
+  Set<GeneratedColumn> get $primaryKey => {kind, key};
+  @override
+  SignalStateData map(Map<String, dynamic> data, {String? tablePrefix}) {
+    final effectivePrefix = tablePrefix != null ? '$tablePrefix.' : '';
+    return SignalStateData(
+      kind: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}kind'],
+      )!,
+      key: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}key'],
+      )!,
+      peer: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}peer'],
+      ),
+      value: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}value'],
+      )!,
+      updatedAtMs: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}updated_at_ms'],
+      )!,
+    );
+  }
+
+  @override
+  $SignalStateTable createAlias(String alias) {
+    return $SignalStateTable(attachedDatabase, alias);
+  }
+}
+
+class SignalStateData extends DataClass implements Insertable<SignalStateData> {
+  final String kind;
+  final String key;
+  final String? peer;
+  final String value;
+  final int updatedAtMs;
+  const SignalStateData({
+    required this.kind,
+    required this.key,
+    this.peer,
+    required this.value,
+    required this.updatedAtMs,
+  });
+  @override
+  Map<String, Expression> toColumns(bool nullToAbsent) {
+    final map = <String, Expression>{};
+    map['kind'] = Variable<String>(kind);
+    map['key'] = Variable<String>(key);
+    if (!nullToAbsent || peer != null) {
+      map['peer'] = Variable<String>(peer);
+    }
+    map['value'] = Variable<String>(value);
+    map['updated_at_ms'] = Variable<int>(updatedAtMs);
+    return map;
+  }
+
+  SignalStateCompanion toCompanion(bool nullToAbsent) {
+    return SignalStateCompanion(
+      kind: Value(kind),
+      key: Value(key),
+      peer: peer == null && nullToAbsent ? const Value.absent() : Value(peer),
+      value: Value(value),
+      updatedAtMs: Value(updatedAtMs),
+    );
+  }
+
+  factory SignalStateData.fromJson(
+    Map<String, dynamic> json, {
+    ValueSerializer? serializer,
+  }) {
+    serializer ??= driftRuntimeOptions.defaultSerializer;
+    return SignalStateData(
+      kind: serializer.fromJson<String>(json['kind']),
+      key: serializer.fromJson<String>(json['key']),
+      peer: serializer.fromJson<String?>(json['peer']),
+      value: serializer.fromJson<String>(json['value']),
+      updatedAtMs: serializer.fromJson<int>(json['updatedAtMs']),
+    );
+  }
+  @override
+  Map<String, dynamic> toJson({ValueSerializer? serializer}) {
+    serializer ??= driftRuntimeOptions.defaultSerializer;
+    return <String, dynamic>{
+      'kind': serializer.toJson<String>(kind),
+      'key': serializer.toJson<String>(key),
+      'peer': serializer.toJson<String?>(peer),
+      'value': serializer.toJson<String>(value),
+      'updatedAtMs': serializer.toJson<int>(updatedAtMs),
+    };
+  }
+
+  SignalStateData copyWith({
+    String? kind,
+    String? key,
+    Value<String?> peer = const Value.absent(),
+    String? value,
+    int? updatedAtMs,
+  }) => SignalStateData(
+    kind: kind ?? this.kind,
+    key: key ?? this.key,
+    peer: peer.present ? peer.value : this.peer,
+    value: value ?? this.value,
+    updatedAtMs: updatedAtMs ?? this.updatedAtMs,
+  );
+  SignalStateData copyWithCompanion(SignalStateCompanion data) {
+    return SignalStateData(
+      kind: data.kind.present ? data.kind.value : this.kind,
+      key: data.key.present ? data.key.value : this.key,
+      peer: data.peer.present ? data.peer.value : this.peer,
+      value: data.value.present ? data.value.value : this.value,
+      updatedAtMs: data.updatedAtMs.present
+          ? data.updatedAtMs.value
+          : this.updatedAtMs,
+    );
+  }
+
+  @override
+  String toString() {
+    return (StringBuffer('SignalStateData(')
+          ..write('kind: $kind, ')
+          ..write('key: $key, ')
+          ..write('peer: $peer, ')
+          ..write('value: $value, ')
+          ..write('updatedAtMs: $updatedAtMs')
+          ..write(')'))
+        .toString();
+  }
+
+  @override
+  int get hashCode => Object.hash(kind, key, peer, value, updatedAtMs);
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      (other is SignalStateData &&
+          other.kind == this.kind &&
+          other.key == this.key &&
+          other.peer == this.peer &&
+          other.value == this.value &&
+          other.updatedAtMs == this.updatedAtMs);
+}
+
+class SignalStateCompanion extends UpdateCompanion<SignalStateData> {
+  final Value<String> kind;
+  final Value<String> key;
+  final Value<String?> peer;
+  final Value<String> value;
+  final Value<int> updatedAtMs;
+  final Value<int> rowid;
+  const SignalStateCompanion({
+    this.kind = const Value.absent(),
+    this.key = const Value.absent(),
+    this.peer = const Value.absent(),
+    this.value = const Value.absent(),
+    this.updatedAtMs = const Value.absent(),
+    this.rowid = const Value.absent(),
+  });
+  SignalStateCompanion.insert({
+    required String kind,
+    required String key,
+    this.peer = const Value.absent(),
+    required String value,
+    required int updatedAtMs,
+    this.rowid = const Value.absent(),
+  }) : kind = Value(kind),
+       key = Value(key),
+       value = Value(value),
+       updatedAtMs = Value(updatedAtMs);
+  static Insertable<SignalStateData> custom({
+    Expression<String>? kind,
+    Expression<String>? key,
+    Expression<String>? peer,
+    Expression<String>? value,
+    Expression<int>? updatedAtMs,
+    Expression<int>? rowid,
+  }) {
+    return RawValuesInsertable({
+      if (kind != null) 'kind': kind,
+      if (key != null) 'key': key,
+      if (peer != null) 'peer': peer,
+      if (value != null) 'value': value,
+      if (updatedAtMs != null) 'updated_at_ms': updatedAtMs,
+      if (rowid != null) 'rowid': rowid,
+    });
+  }
+
+  SignalStateCompanion copyWith({
+    Value<String>? kind,
+    Value<String>? key,
+    Value<String?>? peer,
+    Value<String>? value,
+    Value<int>? updatedAtMs,
+    Value<int>? rowid,
+  }) {
+    return SignalStateCompanion(
+      kind: kind ?? this.kind,
+      key: key ?? this.key,
+      peer: peer ?? this.peer,
+      value: value ?? this.value,
+      updatedAtMs: updatedAtMs ?? this.updatedAtMs,
+      rowid: rowid ?? this.rowid,
+    );
+  }
+
+  @override
+  Map<String, Expression> toColumns(bool nullToAbsent) {
+    final map = <String, Expression>{};
+    if (kind.present) {
+      map['kind'] = Variable<String>(kind.value);
+    }
+    if (key.present) {
+      map['key'] = Variable<String>(key.value);
+    }
+    if (peer.present) {
+      map['peer'] = Variable<String>(peer.value);
+    }
+    if (value.present) {
+      map['value'] = Variable<String>(value.value);
+    }
+    if (updatedAtMs.present) {
+      map['updated_at_ms'] = Variable<int>(updatedAtMs.value);
+    }
+    if (rowid.present) {
+      map['rowid'] = Variable<int>(rowid.value);
+    }
+    return map;
+  }
+
+  @override
+  String toString() {
+    return (StringBuffer('SignalStateCompanion(')
+          ..write('kind: $kind, ')
+          ..write('key: $key, ')
+          ..write('peer: $peer, ')
+          ..write('value: $value, ')
+          ..write('updatedAtMs: $updatedAtMs, ')
+          ..write('rowid: $rowid')
+          ..write(')'))
+        .toString();
+  }
+}
+
 class $LocalAttachmentsTable extends LocalAttachments
     with TableInfo<$LocalAttachmentsTable, LocalAttachment> {
   @override
@@ -3426,6 +3783,18 @@ class $LocalAttachmentsTable extends LocalAttachments
     requiredDuringInsert: false,
     defaultValue: const Constant(2),
   );
+  static const VerificationMeta _verifiedMeta = const VerificationMeta(
+    'verified',
+  );
+  @override
+  late final GeneratedColumn<int> verified = GeneratedColumn<int>(
+    'verified',
+    aliasedName,
+    false,
+    type: DriftSqlType.int,
+    requiredDuringInsert: false,
+    defaultValue: const Constant(0),
+  );
   static const VerificationMeta _blurHashMeta = const VerificationMeta(
     'blurHash',
   );
@@ -3478,6 +3847,7 @@ class $LocalAttachmentsTable extends LocalAttachments
     remoteDigest,
     localPath,
     transferState,
+    verified,
     blurHash,
     thumbnailPath,
     isVoiceNote,
@@ -3590,6 +3960,12 @@ class $LocalAttachmentsTable extends LocalAttachments
         ),
       );
     }
+    if (data.containsKey('verified')) {
+      context.handle(
+        _verifiedMeta,
+        verified.isAcceptableOrUnknown(data['verified']!, _verifiedMeta),
+      );
+    }
     if (data.containsKey('blur_hash')) {
       context.handle(
         _blurHashMeta,
@@ -3675,6 +4051,10 @@ class $LocalAttachmentsTable extends LocalAttachments
         DriftSqlType.int,
         data['${effectivePrefix}transfer_state'],
       )!,
+      verified: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}verified'],
+      )!,
       blurHash: attachedDatabase.typeMapping.read(
         DriftSqlType.string,
         data['${effectivePrefix}blur_hash'],
@@ -3710,6 +4090,10 @@ class LocalAttachment extends DataClass implements Insertable<LocalAttachment> {
   final String? remoteDigest;
   final String? localPath;
   final int transferState;
+
+  /// Whether the stored file is known to be what the sender sent ([AttachmentCheck]). 0 for the rows from before v29:
+  /// a resumed download could then be stored unchecked (P-01).
+  final int verified;
   final String? blurHash;
   final String? thumbnailPath;
   final bool isVoiceNote;
@@ -3727,6 +4111,7 @@ class LocalAttachment extends DataClass implements Insertable<LocalAttachment> {
     this.remoteDigest,
     this.localPath,
     required this.transferState,
+    required this.verified,
     this.blurHash,
     this.thumbnailPath,
     required this.isVoiceNote,
@@ -3757,6 +4142,7 @@ class LocalAttachment extends DataClass implements Insertable<LocalAttachment> {
       map['local_path'] = Variable<String>(localPath);
     }
     map['transfer_state'] = Variable<int>(transferState);
+    map['verified'] = Variable<int>(verified);
     if (!nullToAbsent || blurHash != null) {
       map['blur_hash'] = Variable<String>(blurHash);
     }
@@ -3792,6 +4178,7 @@ class LocalAttachment extends DataClass implements Insertable<LocalAttachment> {
           ? const Value.absent()
           : Value(localPath),
       transferState: Value(transferState),
+      verified: Value(verified),
       blurHash: blurHash == null && nullToAbsent
           ? const Value.absent()
           : Value(blurHash),
@@ -3821,6 +4208,7 @@ class LocalAttachment extends DataClass implements Insertable<LocalAttachment> {
       remoteDigest: serializer.fromJson<String?>(json['remoteDigest']),
       localPath: serializer.fromJson<String?>(json['localPath']),
       transferState: serializer.fromJson<int>(json['transferState']),
+      verified: serializer.fromJson<int>(json['verified']),
       blurHash: serializer.fromJson<String?>(json['blurHash']),
       thumbnailPath: serializer.fromJson<String?>(json['thumbnailPath']),
       isVoiceNote: serializer.fromJson<bool>(json['isVoiceNote']),
@@ -3843,6 +4231,7 @@ class LocalAttachment extends DataClass implements Insertable<LocalAttachment> {
       'remoteDigest': serializer.toJson<String?>(remoteDigest),
       'localPath': serializer.toJson<String?>(localPath),
       'transferState': serializer.toJson<int>(transferState),
+      'verified': serializer.toJson<int>(verified),
       'blurHash': serializer.toJson<String?>(blurHash),
       'thumbnailPath': serializer.toJson<String?>(thumbnailPath),
       'isVoiceNote': serializer.toJson<bool>(isVoiceNote),
@@ -3863,6 +4252,7 @@ class LocalAttachment extends DataClass implements Insertable<LocalAttachment> {
     Value<String?> remoteDigest = const Value.absent(),
     Value<String?> localPath = const Value.absent(),
     int? transferState,
+    int? verified,
     Value<String?> blurHash = const Value.absent(),
     Value<String?> thumbnailPath = const Value.absent(),
     bool? isVoiceNote,
@@ -3880,6 +4270,7 @@ class LocalAttachment extends DataClass implements Insertable<LocalAttachment> {
     remoteDigest: remoteDigest.present ? remoteDigest.value : this.remoteDigest,
     localPath: localPath.present ? localPath.value : this.localPath,
     transferState: transferState ?? this.transferState,
+    verified: verified ?? this.verified,
     blurHash: blurHash.present ? blurHash.value : this.blurHash,
     thumbnailPath: thumbnailPath.present
         ? thumbnailPath.value
@@ -3911,6 +4302,7 @@ class LocalAttachment extends DataClass implements Insertable<LocalAttachment> {
       transferState: data.transferState.present
           ? data.transferState.value
           : this.transferState,
+      verified: data.verified.present ? data.verified.value : this.verified,
       blurHash: data.blurHash.present ? data.blurHash.value : this.blurHash,
       thumbnailPath: data.thumbnailPath.present
           ? data.thumbnailPath.value
@@ -3937,6 +4329,7 @@ class LocalAttachment extends DataClass implements Insertable<LocalAttachment> {
           ..write('remoteDigest: $remoteDigest, ')
           ..write('localPath: $localPath, ')
           ..write('transferState: $transferState, ')
+          ..write('verified: $verified, ')
           ..write('blurHash: $blurHash, ')
           ..write('thumbnailPath: $thumbnailPath, ')
           ..write('isVoiceNote: $isVoiceNote')
@@ -3959,6 +4352,7 @@ class LocalAttachment extends DataClass implements Insertable<LocalAttachment> {
     remoteDigest,
     localPath,
     transferState,
+    verified,
     blurHash,
     thumbnailPath,
     isVoiceNote,
@@ -3980,6 +4374,7 @@ class LocalAttachment extends DataClass implements Insertable<LocalAttachment> {
           other.remoteDigest == this.remoteDigest &&
           other.localPath == this.localPath &&
           other.transferState == this.transferState &&
+          other.verified == this.verified &&
           other.blurHash == this.blurHash &&
           other.thumbnailPath == this.thumbnailPath &&
           other.isVoiceNote == this.isVoiceNote);
@@ -3999,6 +4394,7 @@ class LocalAttachmentsCompanion extends UpdateCompanion<LocalAttachment> {
   final Value<String?> remoteDigest;
   final Value<String?> localPath;
   final Value<int> transferState;
+  final Value<int> verified;
   final Value<String?> blurHash;
   final Value<String?> thumbnailPath;
   final Value<bool> isVoiceNote;
@@ -4017,6 +4413,7 @@ class LocalAttachmentsCompanion extends UpdateCompanion<LocalAttachment> {
     this.remoteDigest = const Value.absent(),
     this.localPath = const Value.absent(),
     this.transferState = const Value.absent(),
+    this.verified = const Value.absent(),
     this.blurHash = const Value.absent(),
     this.thumbnailPath = const Value.absent(),
     this.isVoiceNote = const Value.absent(),
@@ -4036,6 +4433,7 @@ class LocalAttachmentsCompanion extends UpdateCompanion<LocalAttachment> {
     this.remoteDigest = const Value.absent(),
     this.localPath = const Value.absent(),
     this.transferState = const Value.absent(),
+    this.verified = const Value.absent(),
     this.blurHash = const Value.absent(),
     this.thumbnailPath = const Value.absent(),
     this.isVoiceNote = const Value.absent(),
@@ -4057,6 +4455,7 @@ class LocalAttachmentsCompanion extends UpdateCompanion<LocalAttachment> {
     Expression<String>? remoteDigest,
     Expression<String>? localPath,
     Expression<int>? transferState,
+    Expression<int>? verified,
     Expression<String>? blurHash,
     Expression<String>? thumbnailPath,
     Expression<bool>? isVoiceNote,
@@ -4076,6 +4475,7 @@ class LocalAttachmentsCompanion extends UpdateCompanion<LocalAttachment> {
       if (remoteDigest != null) 'remote_digest': remoteDigest,
       if (localPath != null) 'local_path': localPath,
       if (transferState != null) 'transfer_state': transferState,
+      if (verified != null) 'verified': verified,
       if (blurHash != null) 'blur_hash': blurHash,
       if (thumbnailPath != null) 'thumbnail_path': thumbnailPath,
       if (isVoiceNote != null) 'is_voice_note': isVoiceNote,
@@ -4097,6 +4497,7 @@ class LocalAttachmentsCompanion extends UpdateCompanion<LocalAttachment> {
     Value<String?>? remoteDigest,
     Value<String?>? localPath,
     Value<int>? transferState,
+    Value<int>? verified,
     Value<String?>? blurHash,
     Value<String?>? thumbnailPath,
     Value<bool>? isVoiceNote,
@@ -4116,6 +4517,7 @@ class LocalAttachmentsCompanion extends UpdateCompanion<LocalAttachment> {
       remoteDigest: remoteDigest ?? this.remoteDigest,
       localPath: localPath ?? this.localPath,
       transferState: transferState ?? this.transferState,
+      verified: verified ?? this.verified,
       blurHash: blurHash ?? this.blurHash,
       thumbnailPath: thumbnailPath ?? this.thumbnailPath,
       isVoiceNote: isVoiceNote ?? this.isVoiceNote,
@@ -4165,6 +4567,9 @@ class LocalAttachmentsCompanion extends UpdateCompanion<LocalAttachment> {
     if (transferState.present) {
       map['transfer_state'] = Variable<int>(transferState.value);
     }
+    if (verified.present) {
+      map['verified'] = Variable<int>(verified.value);
+    }
     if (blurHash.present) {
       map['blur_hash'] = Variable<String>(blurHash.value);
     }
@@ -4196,6 +4601,7 @@ class LocalAttachmentsCompanion extends UpdateCompanion<LocalAttachment> {
           ..write('remoteDigest: $remoteDigest, ')
           ..write('localPath: $localPath, ')
           ..write('transferState: $transferState, ')
+          ..write('verified: $verified, ')
           ..write('blurHash: $blurHash, ')
           ..write('thumbnailPath: $thumbnailPath, ')
           ..write('isVoiceNote: $isVoiceNote, ')
@@ -18344,6 +18750,7 @@ abstract class _$SnowDatabase extends GeneratedDatabase {
   late final $ConversationsTable conversations = $ConversationsTable(this);
   late final $SignalSessionsTable signalSessions = $SignalSessionsTable(this);
   late final $SignalPreKeysTable signalPreKeys = $SignalPreKeysTable(this);
+  late final $SignalStateTable signalState = $SignalStateTable(this);
   late final $LocalAttachmentsTable localAttachments = $LocalAttachmentsTable(
     this,
   );
@@ -18395,6 +18802,10 @@ abstract class _$SnowDatabase extends GeneratedDatabase {
   late final Index idxMessagesPeerClient = Index(
     'idx_messages_peer_client',
     'CREATE UNIQUE INDEX idx_messages_peer_client ON local_messages (sender_snowchat_id, peer_client_id)',
+  );
+  late final Index idxSignalStatePeer = Index(
+    'idx_signal_state_peer',
+    'CREATE INDEX idx_signal_state_peer ON signal_state (peer)',
   );
   late final Index idxGv2MembersSnow = Index(
     'idx_gv2_members_snow',
@@ -18449,6 +18860,7 @@ abstract class _$SnowDatabase extends GeneratedDatabase {
     conversations,
     signalSessions,
     signalPreKeys,
+    signalState,
     localAttachments,
     identityVerifications,
     gv2Groups,
@@ -18479,6 +18891,7 @@ abstract class _$SnowDatabase extends GeneratedDatabase {
     orgPeerProofs,
     sealedConsumed,
     idxMessagesPeerClient,
+    idxSignalStatePeer,
     idxGv2MembersSnow,
     idxGv2InboxLane,
     idxGv2SeenRow,
@@ -20023,6 +20436,217 @@ typedef $$SignalPreKeysTableProcessedTableManager =
       SignalPreKey,
       PrefetchHooks Function()
     >;
+typedef $$SignalStateTableCreateCompanionBuilder =
+    SignalStateCompanion Function({
+      required String kind,
+      required String key,
+      Value<String?> peer,
+      required String value,
+      required int updatedAtMs,
+      Value<int> rowid,
+    });
+typedef $$SignalStateTableUpdateCompanionBuilder =
+    SignalStateCompanion Function({
+      Value<String> kind,
+      Value<String> key,
+      Value<String?> peer,
+      Value<String> value,
+      Value<int> updatedAtMs,
+      Value<int> rowid,
+    });
+
+class $$SignalStateTableFilterComposer
+    extends Composer<_$SnowDatabase, $SignalStateTable> {
+  $$SignalStateTableFilterComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  ColumnFilters<String> get kind => $composableBuilder(
+    column: $table.kind,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get key => $composableBuilder(
+    column: $table.key,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get peer => $composableBuilder(
+    column: $table.peer,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get value => $composableBuilder(
+    column: $table.value,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<int> get updatedAtMs => $composableBuilder(
+    column: $table.updatedAtMs,
+    builder: (column) => ColumnFilters(column),
+  );
+}
+
+class $$SignalStateTableOrderingComposer
+    extends Composer<_$SnowDatabase, $SignalStateTable> {
+  $$SignalStateTableOrderingComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  ColumnOrderings<String> get kind => $composableBuilder(
+    column: $table.kind,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get key => $composableBuilder(
+    column: $table.key,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get peer => $composableBuilder(
+    column: $table.peer,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get value => $composableBuilder(
+    column: $table.value,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<int> get updatedAtMs => $composableBuilder(
+    column: $table.updatedAtMs,
+    builder: (column) => ColumnOrderings(column),
+  );
+}
+
+class $$SignalStateTableAnnotationComposer
+    extends Composer<_$SnowDatabase, $SignalStateTable> {
+  $$SignalStateTableAnnotationComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  GeneratedColumn<String> get kind =>
+      $composableBuilder(column: $table.kind, builder: (column) => column);
+
+  GeneratedColumn<String> get key =>
+      $composableBuilder(column: $table.key, builder: (column) => column);
+
+  GeneratedColumn<String> get peer =>
+      $composableBuilder(column: $table.peer, builder: (column) => column);
+
+  GeneratedColumn<String> get value =>
+      $composableBuilder(column: $table.value, builder: (column) => column);
+
+  GeneratedColumn<int> get updatedAtMs => $composableBuilder(
+    column: $table.updatedAtMs,
+    builder: (column) => column,
+  );
+}
+
+class $$SignalStateTableTableManager
+    extends
+        RootTableManager<
+          _$SnowDatabase,
+          $SignalStateTable,
+          SignalStateData,
+          $$SignalStateTableFilterComposer,
+          $$SignalStateTableOrderingComposer,
+          $$SignalStateTableAnnotationComposer,
+          $$SignalStateTableCreateCompanionBuilder,
+          $$SignalStateTableUpdateCompanionBuilder,
+          (
+            SignalStateData,
+            BaseReferences<_$SnowDatabase, $SignalStateTable, SignalStateData>,
+          ),
+          SignalStateData,
+          PrefetchHooks Function()
+        > {
+  $$SignalStateTableTableManager(_$SnowDatabase db, $SignalStateTable table)
+    : super(
+        TableManagerState(
+          db: db,
+          table: table,
+          createFilteringComposer: () =>
+              $$SignalStateTableFilterComposer($db: db, $table: table),
+          createOrderingComposer: () =>
+              $$SignalStateTableOrderingComposer($db: db, $table: table),
+          createComputedFieldComposer: () =>
+              $$SignalStateTableAnnotationComposer($db: db, $table: table),
+          updateCompanionCallback:
+              ({
+                Value<String> kind = const Value.absent(),
+                Value<String> key = const Value.absent(),
+                Value<String?> peer = const Value.absent(),
+                Value<String> value = const Value.absent(),
+                Value<int> updatedAtMs = const Value.absent(),
+                Value<int> rowid = const Value.absent(),
+              }) => SignalStateCompanion(
+                kind: kind,
+                key: key,
+                peer: peer,
+                value: value,
+                updatedAtMs: updatedAtMs,
+                rowid: rowid,
+              ),
+          createCompanionCallback:
+              ({
+                required String kind,
+                required String key,
+                Value<String?> peer = const Value.absent(),
+                required String value,
+                required int updatedAtMs,
+                Value<int> rowid = const Value.absent(),
+              }) => SignalStateCompanion.insert(
+                kind: kind,
+                key: key,
+                peer: peer,
+                value: value,
+                updatedAtMs: updatedAtMs,
+                rowid: rowid,
+              ),
+          withReferenceMapper: (p0) => p0
+              .map(
+                (e) => (
+                  e.readTable<$SignalStateTable, SignalStateData>(table),
+                  BaseReferences<
+                    _$SnowDatabase,
+                    $SignalStateTable,
+                    SignalStateData
+                  >(db, table, e),
+                ),
+              )
+              .toList(),
+          prefetchHooksCallback: null,
+        ),
+      );
+}
+
+typedef $$SignalStateTableProcessedTableManager =
+    ProcessedTableManager<
+      _$SnowDatabase,
+      $SignalStateTable,
+      SignalStateData,
+      $$SignalStateTableFilterComposer,
+      $$SignalStateTableOrderingComposer,
+      $$SignalStateTableAnnotationComposer,
+      $$SignalStateTableCreateCompanionBuilder,
+      $$SignalStateTableUpdateCompanionBuilder,
+      (
+        SignalStateData,
+        BaseReferences<_$SnowDatabase, $SignalStateTable, SignalStateData>,
+      ),
+      SignalStateData,
+      PrefetchHooks Function()
+    >;
 typedef $$LocalAttachmentsTableCreateCompanionBuilder =
     LocalAttachmentsCompanion Function({
       required String id,
@@ -20038,6 +20662,7 @@ typedef $$LocalAttachmentsTableCreateCompanionBuilder =
       Value<String?> remoteDigest,
       Value<String?> localPath,
       Value<int> transferState,
+      Value<int> verified,
       Value<String?> blurHash,
       Value<String?> thumbnailPath,
       Value<bool> isVoiceNote,
@@ -20058,6 +20683,7 @@ typedef $$LocalAttachmentsTableUpdateCompanionBuilder =
       Value<String?> remoteDigest,
       Value<String?> localPath,
       Value<int> transferState,
+      Value<int> verified,
       Value<String?> blurHash,
       Value<String?> thumbnailPath,
       Value<bool> isVoiceNote,
@@ -20135,6 +20761,11 @@ class $$LocalAttachmentsTableFilterComposer
 
   ColumnFilters<int> get transferState => $composableBuilder(
     column: $table.transferState,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<int> get verified => $composableBuilder(
+    column: $table.verified,
     builder: (column) => ColumnFilters(column),
   );
 
@@ -20228,6 +20859,11 @@ class $$LocalAttachmentsTableOrderingComposer
     builder: (column) => ColumnOrderings(column),
   );
 
+  ColumnOrderings<int> get verified => $composableBuilder(
+    column: $table.verified,
+    builder: (column) => ColumnOrderings(column),
+  );
+
   ColumnOrderings<String> get blurHash => $composableBuilder(
     column: $table.blurHash,
     builder: (column) => ColumnOrderings(column),
@@ -20302,6 +20938,9 @@ class $$LocalAttachmentsTableAnnotationComposer
     builder: (column) => column,
   );
 
+  GeneratedColumn<int> get verified =>
+      $composableBuilder(column: $table.verified, builder: (column) => column);
+
   GeneratedColumn<String> get blurHash =>
       $composableBuilder(column: $table.blurHash, builder: (column) => column);
 
@@ -20366,6 +21005,7 @@ class $$LocalAttachmentsTableTableManager
                 Value<String?> remoteDigest = const Value.absent(),
                 Value<String?> localPath = const Value.absent(),
                 Value<int> transferState = const Value.absent(),
+                Value<int> verified = const Value.absent(),
                 Value<String?> blurHash = const Value.absent(),
                 Value<String?> thumbnailPath = const Value.absent(),
                 Value<bool> isVoiceNote = const Value.absent(),
@@ -20384,6 +21024,7 @@ class $$LocalAttachmentsTableTableManager
                 remoteDigest: remoteDigest,
                 localPath: localPath,
                 transferState: transferState,
+                verified: verified,
                 blurHash: blurHash,
                 thumbnailPath: thumbnailPath,
                 isVoiceNote: isVoiceNote,
@@ -20404,6 +21045,7 @@ class $$LocalAttachmentsTableTableManager
                 Value<String?> remoteDigest = const Value.absent(),
                 Value<String?> localPath = const Value.absent(),
                 Value<int> transferState = const Value.absent(),
+                Value<int> verified = const Value.absent(),
                 Value<String?> blurHash = const Value.absent(),
                 Value<String?> thumbnailPath = const Value.absent(),
                 Value<bool> isVoiceNote = const Value.absent(),
@@ -20422,6 +21064,7 @@ class $$LocalAttachmentsTableTableManager
                 remoteDigest: remoteDigest,
                 localPath: localPath,
                 transferState: transferState,
+                verified: verified,
                 blurHash: blurHash,
                 thumbnailPath: thumbnailPath,
                 isVoiceNote: isVoiceNote,
@@ -27727,6 +28370,8 @@ class $SnowDatabaseManager {
       $$SignalSessionsTableTableManager(_db, _db.signalSessions);
   $$SignalPreKeysTableTableManager get signalPreKeys =>
       $$SignalPreKeysTableTableManager(_db, _db.signalPreKeys);
+  $$SignalStateTableTableManager get signalState =>
+      $$SignalStateTableTableManager(_db, _db.signalState);
   $$LocalAttachmentsTableTableManager get localAttachments =>
       $$LocalAttachmentsTableTableManager(_db, _db.localAttachments);
   $$IdentityVerificationsTableTableManager get identityVerifications =>

@@ -3,7 +3,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-03-29
-/// @lastUpdated 2026-12-20 (the unfinished sign-up mark (SignupPending, the QA-26 key) is written before the sign-up
+/// @lastUpdated 2026-12-22 (the old session store goes through OldSignalStore, temporary files too). Earlier 2026-12-22 (the old session store goes through OldSignalStore, temporary files too). Earlier 2026-12-20 (the unfinished sign-up mark (SignupPending, the QA-26 key) is written before the sign-up
 ///              creates its identity, so the Welcome decision can tell this sign-up's identity from a restored or
 ///              finished account's). Earlier 2026-12-20 (account-switch isolation §4.1 / §4.7: an identity hosted here is recorded as the owner of
 ///              this phone's data (DeviceDataOwner, awaited) and as present for the app lock; the decision about
@@ -69,7 +69,6 @@
 ///  - _undoUnfinishedRestore(): DR-4 — remove a restore's identity that never logged in (RestorePending)
 
 import 'dart:async';
-import 'dart:io';
 
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
@@ -84,7 +83,9 @@ import '../../core/network/api_endpoints.dart';
 import '../../core/security/passcode.dart';
 import '../../core/diagnostics/log_ref.dart';
 import '../../core/org/org_enrollment.dart';
+import '../../core/crypto/old_signal_store.dart';
 import '../../core/crypto/restore_pending.dart';
+import '../../core/errors/device_failure.dart';
 import '../../core/storage/device_data_owner.dart';
 import '../../core/network/account_suspension.dart';
 import 'signup_pending.dart';
@@ -266,18 +267,18 @@ class OnboardingNotifier extends StateNotifier<OnboardingState> {
     );
   }
 
-  /// Delete orphaned session store file to prevent stale Double Ratchet
-  /// sessions from surviving across server DB resets.
+  /// Delete the session store file a build up to 1031 left without its account.
+  /// (What the database holds of another identity goes when this one is made —
+  /// SignalProtocolService.bindIdentity.)
   Future<void> _deleteStaleSessionStore() async {
     try {
-      final dir = await getApplicationDocumentsDirectory();
-      final file = File('${dir.path}/signal_session_store.bin');
-      if (await file.exists()) {
-        await file.delete();
-        debugPrint('[Onboarding] Deleted stale signal_session_store.bin');
-      }
+      final docs = await getApplicationDocumentsDirectory();
+      await OldSignalStore(
+        path: () async => '${docs.path}/${OldSignalStore.fileName}',
+        identityPrivateKey: () async => null,
+      ).deleteFiles();
     } catch (e) {
-      debugPrint('[Onboarding] Failed to delete session store: $e');
+      debugPrint('[Onboarding] old session store not deleted: ${errorLabel(e)}');
     }
   }
 

@@ -20,7 +20,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-11-13
-/// @lastUpdated 2026-12-08 (a community join request is kept before its ack — onJoinRequest; one whose link is no link is consumed). Earlier 2026-12-01 (privacy switches on — SC-44 §3.1 gates receipts). Earlier 2026-11-29 (A-14: decrypt takes the sealed certificate's identity key — certifiedIdentityKey). Earlier 2026-11-22 (the answer mark, wasContactNotice, the read receipt's room). Earlier
+/// @lastUpdated 2026-12-22 (audit fixes: the fakes follow the changed interfaces). Earlier 2026-12-08 (a community join request is kept before its ack — onJoinRequest; one whose link is no link is consumed). Earlier 2026-12-01 (privacy switches on — SC-44 §3.1 gates receipts). Earlier 2026-11-29 (A-14: decrypt takes the sealed certificate's identity key — certifiedIdentityKey). Earlier 2026-11-22 (the answer mark, wasContactNotice, the read receipt's room). Earlier
 ///              2026-11-22 (sealed only; contact notices, unknown types and name certificates). Earlier
 ///              2026-11-21 (X1: what a blocked account sent is acknowledged and dropped, never retried). Earlier 2026-11-21 (a fetch asked for during one is not skipped). Earlier 2026-11-21 (a v2 invite is kept, with its message id, before it is acknowledged). Earlier 2026-11-20 (v1 groups removed: no Sender Key / name key cases; the room of a 1:1
 ///              message and the retry response are checked on a real in-memory database)
@@ -44,7 +44,7 @@ import 'package:snowchat/core/group_v2/gv2_roster_link.dart';
 import 'package:snowchat/core/messaging/message_queue.dart';
 import 'package:snowchat/core/network/api_client.dart';
 import 'package:snowchat/core/network/api_endpoints.dart';
-import 'package:snowchat/core/network/file_service.dart';
+import 'package:snowchat/core/messaging/attachment_downloader.dart';
 import 'package:snowchat/core/network/socket_manager.dart';
 import 'package:snowchat/core/storage/daos/attachment_dao.dart';
 import 'package:snowchat/core/storage/daos/conversation_dao.dart';
@@ -97,6 +97,9 @@ class _Socket extends Fake implements SocketManager {
 
 /// Decrypts every 1:1 wrapper to [wrapper].
 class _Sessions extends Fake implements SignalSessionManager {
+  @override
+  bool get isInitialized => true;
+
   Uint8List wrapper = Uint8List(0);
   int decrypts = 0;
 
@@ -151,7 +154,7 @@ class _Conversations extends Fake implements ConversationDao {}
 
 class _Attachments extends Fake implements AttachmentDao {}
 
-class _Files extends Fake implements FileService {}
+class _Files extends Fake implements AttachmentDownloader {}
 
 class _Expiring extends Fake implements ExpiringMessageManager {}
 
@@ -179,7 +182,7 @@ void main() {
       messageDao: _Messages(),
       conversationDao: _Conversations(),
       attachmentDao: _Attachments(),
-      fileService: _Files(),
+      downloader: _Files(),
       expiringManager: _Expiring(),
       database: _Db(),
       apiClient: api,
@@ -544,7 +547,7 @@ void main() {
         messageDao: db.messageDao,
         conversationDao: db.conversationDao,
         attachmentDao: _Attachments(),
-        fileService: _Files(),
+        downloader: _Files(),
         expiringManager: _Expiring(),
         database: db,
         apiClient: api,

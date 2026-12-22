@@ -20,7 +20,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-11-21
-/// @lastUpdated 2026-12-11 (QA-25: a session that cannot be set up because the account does not exist fails the message (and a control job) and reports the recipient). Earlier 2026-12-01 (SC-39: a link preview that fits goes with the message and stays in its row; one that
+/// @lastUpdated 2026-12-22 (P-09: the file of a deleted message goes with its job). Earlier 2026-12-11 (QA-25: a session that cannot be set up because the account does not exist fails the message (and a control job) and reports the recipient). Earlier 2026-12-01 (SC-39: a link preview that fits goes with the message and stays in its row; one that
 ///              would make the message too large is left out — the message goes; a failed message is sent again
 ///              with the preview its row keeps). Earlier 2026-12-01 (SC-40: a message too large to seal fails at once). Earlier 2026-11-29 (A-15: no server status events and no wire id; the delivered case is the
 ///              peer receipt's DAO guard). Earlier 2026-11-22 (review fixes: the delivered mark from status events, the bounded wait for a
@@ -51,9 +51,13 @@ import 'package:snowchat/core/link_preview/link_preview.dart';
 import 'package:snowchat/core/messaging/direct_outbox.dart';
 import 'package:snowchat/core/network/account_not_found.dart';
 import 'package:snowchat/core/storage/database.dart';
+import 'package:snowchat/core/storage/local_file_protection.dart' show AttachmentStorage;
+import 'package:snowchat/core/storage/message_removal.dart';
 import 'package:snowchat/features/chat/models/message.dart';
 
 import '../contacts/name_cert_support.dart';
+import '../storage/documents_directory.dart';
+import '../storage/failing_database.dart';
 
 /// One send the outbox made: a message ([messageId] its local id) or a
 /// control ([payload] its inner JSON, [messageId] 'control').
@@ -137,6 +141,7 @@ const _alice = 'snow0123456789abcdef0123456789abcdef';
 const _bob = 'snow1123456789abcdef0123456789abcdef';
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
   late SnowDatabase db;
   late _Handler handler;
   late _Clock clock;
@@ -145,6 +150,7 @@ void main() {
   late List<(Uint8List, String)> uploads;
   late Future<String> Function(Uint8List, String) uploader;
   late Directory docs;
+  Directory? attachmentsHome; // instead of [docs]: where AttachmentStorage keeps its files
   late DirectOutbox outbox;
 
   NameCertService? names;
@@ -163,7 +169,7 @@ void main() {
         isConnected: () => connected,
         connectionChanges: connection.stream,
         upload: (data, hash) => uploader(data, hash),
-        documentsPath: () async => docs.path,
+        documentsPath: () async => (attachmentsHome ?? docs).path,
         now: () => clock.now,
         ackTimeout: ackTimeout,
       );
@@ -181,6 +187,7 @@ void main() {
     };
     docs = await Directory.systemTemp.createTemp('outbox');
     names = null;
+    attachmentsHome = null;
     checked = [];
     outbox = make();
   });
@@ -486,6 +493,23 @@ void main() {
     await outbox.drain();
     expect(handler.sent, isEmpty);
     expect(await db.directOutboxDao.allJobs(), isEmpty);
+  });
+
+  test('the kept copy of a deleted message goes with its job', () async {
+    connected = false;
+    final scratch = useScratchDocuments();
+    final rel = await AttachmentStorage.store(Uint8List(3), 'a.png');
+    await stored('m1', _alice);
+    await outbox.enqueueAttachment(
+      messageId: 'm1', peer: _alice, kind: MessageType.file, text: 'a.png',
+      relativePath: rel, fileName: 'a.png', mimeType: 'image/png', size: 3,
+    );
+    await removeMessages(db, ['m1']);
+    expect(File('${scratch.path}/$rel').existsSync(), isTrue, reason: 'the job still names it');
+    connected = true;
+    await outbox.drain();
+    expect(await db.directOutboxDao.allJobs(), isEmpty);
+    expect(File('${scratch.path}/$rel').existsSync(), isFalse);
   });
 
   group('attachments', () {
@@ -814,4 +838,163 @@ void main() {
       expect(handler.sent.map((s) => s.nameCert != null), [true, false, true]);
     });
   });
+
+  group('this device fails while a send is settled', () {
+    late FailingDatabase disk;
+    setUp(() async {
+      await db.close();
+      disk = FailingDatabase();
+      db = failingMemoryDatabase(disk);
+      outbox = make();
+    });
+
+    Future<void> until(Future<bool> Function() done) async {
+      for (var i = 0; i < 400; i++) {
+        if (await done()) return;
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+      }
+      fail('not within 4 s');
+    }
+
+    for (final (name, statement) in [
+      ('the status', 'DELETE FROM "local_messages"'),
+      ('the end of the job', 'DELETE FROM "direct_outbox'),
+    ]) {
+      test('$name cannot be written: both stay, and the message is settled later without a reconnect', () async {
+        await stored('m1', _alice);
+        var full = true, hits = 0;
+        disk.fail = (sql, _) {
+          if (!full || (hits == 0 && !sql.startsWith(statement))) return null;
+          hits++;
+          return sql.startsWith('SELECT') ? null : diskFull();
+        };
+        await outbox.enqueueText(messageId: 'm1', peer: _alice, text: 'hello');
+        await until(() async => hits > 1);
+        await outbox.drain();
+        expect((await db.messageDao.getMessageById('m1'))?.outgoingStatus, 'sending');
+        expect(await db.directOutboxDao.job('m1'), isNotNull);
+        full = false;
+        clock.advance(DirectOutbox.baseBackoff);
+        await until(() async => (await db.messageDao.getMessageById('srv_m1'))?.outgoingStatus == 'sent');
+        expect(await db.directOutboxDao.allJobs(), isEmpty);
+        expect(handler.sent.map((s) => s.messageId).toSet(), {'m1'}, reason: 'the same id: the server knows it');
+      });
+    }
+  });
+
+  test('a peer whose wait ended while another send took its time is tried right after', () async {
+    handler.answer = (s) => {'error': {'code': 'INTERNAL_ERROR'}};
+    await stored('a1', _alice);
+    await outbox.enqueueText(messageId: 'a1', peer: _alice, text: 'x');
+    await outbox.drain();
+    expect(handler.sent, hasLength(1));
+    handler.answer = (s) {
+      if (s.messageId == 'b1') clock.advance(const Duration(seconds: 20));
+      return {'error': {'code': 'INTERNAL_ERROR'}};
+    };
+    connected = false;
+    await stored('b1', _bob);
+    await outbox.enqueueText(messageId: 'b1', peer: _bob, text: 'y');
+    await outbox.drain();
+    await db.directOutboxDao.postpone('b1', attempts: 12, nextAttemptAtMs: 0); // its next wait is 5 minutes
+    connected = true;
+    await outbox.drain();
+    await Future<void>.delayed(const Duration(milliseconds: 1500));
+    expect(handler.sent.map((s) => s.messageId), ['a1', 'b1', 'a1']);
+  });
+
+  test('an answer that is not a map is no acknowledgement: later, not at once', () async {
+    await stored('m1', _alice);
+    handler.answer = (s) => 'ok';
+    await outbox.enqueueText(messageId: 'm1', peer: _alice, text: 'x');
+    await outbox.drain();
+    expect(handler.sent, hasLength(1));
+    expect((await db.directOutboxDao.job('m1'))!.nextAttemptAtMs, greaterThan(clock.now.millisecondsSinceEpoch));
+  });
+
+  group('the kept copy of a deleted message goes with the end of its job:', () {
+    late Directory scratch;
+    late String kept;
+
+    Future<void> sendFile() async {
+      scratch = useScratchDocuments();
+      await outbox.stop();
+      attachmentsHome = scratch;
+      outbox = make();
+      kept = await AttachmentStorage.store(Uint8List(3), 'a.png');
+      await stored('m1', _alice, type: 'file');
+      handler.answer = (s) => null;
+      await outbox.enqueueAttachment(
+          messageId: 'm1',
+          peer: _alice,
+          kind: MessageType.file,
+          text: 'a.png',
+          relativePath: kept,
+          fileName: 'a.png',
+          mimeType: 'image/png',
+          size: 3);
+      for (var i = 0; i < 100 && handler.sent.isEmpty; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+      }
+      expect(handler.sent, hasLength(1));
+    }
+
+    bool exists() => File('${scratch.path}/$kept').existsSync();
+
+    test('the server took it', () async {
+      await sendFile();
+      await removeMessages(db, ['m1']);
+      expect(exists(), isTrue);
+      handler.sent.single.onAck!({'messageId': 'srv_m1'});
+      await outbox.drain();
+      expect(await db.directOutboxDao.allJobs(), isEmpty);
+      expect(exists(), isFalse);
+    });
+
+    test('the server refused it', () async {
+      await sendFile();
+      await removeMessages(db, ['m1']);
+      handler.sent.single.onAck!({'error': {'code': 'USER_NOT_FOUND'}});
+      await outbox.drain();
+      expect(await db.directOutboxDao.allJobs(), isEmpty);
+      expect(exists(), isFalse);
+    });
+
+    test('its peer was blocked', () async {
+      await sendFile();
+      await removeMessages(db, ['m1']);
+      await outbox.dropPeer(_alice);
+      expect(exists(), isFalse);
+      handler.sent.single.onAck!({'messageId': 'srv_m1'});
+      await outbox.drain();
+    });
+
+    test('a message still there keeps it', () async {
+      await sendFile();
+      await db.attachmentDao.insertAttachment(LocalAttachmentsCompanion.insert(
+          id: 'att_m1_0', messageId: 'm1', contentType: 'image/png', localPath: Value(kept)));
+      handler.sent.single.onAck!({'messageId': 'srv_m1'});
+      await outbox.drain();
+      expect(await db.messageDao.getMessageById('srv_m1'), isNotNull);
+      expect(exists(), isTrue);
+    });
+  });
+
+  for (var turns = 0; turns < 10; turns++) {
+    test('a message deleted $turns turns after its swap to the server id began does not come back without its file',
+        () async {
+      useScratchDocuments();
+      await stored('m1', _alice);
+      await db.attachmentDao.insertAttachment(
+          LocalAttachmentsCompanion.insert(id: 'att_m1_0', messageId: 'm1', contentType: 'text/plain'));
+      final swap = db.messageDao.updateOutgoingStatus('m1', 'sent', serverMessageId: 'srv_m1');
+      for (var i = 0; i < turns; i++) {
+        await Future<void>.microtask(() {});
+      }
+      await removeMessages(db, ['m1']);
+      await swap;
+      final row = await db.messageDao.getMessageById('srv_m1');
+      expect(row != null, (await db.attachmentDao.getForMessage('srv_m1')).isNotEmpty);
+    });
+  }
 }

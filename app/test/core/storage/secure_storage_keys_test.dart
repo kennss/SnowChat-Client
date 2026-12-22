@@ -5,7 +5,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-12-20
-/// @lastUpdated 2026-12-20 (code re-review R2-1 / R2-3: the saved device keys file name and the image_picker file prefix
+/// @lastUpdated 2026-12-22 (names of the Signal state store are not secure-storage keys). Earlier 2026-12-20 (code re-review R2-1 / R2-3: the saved device keys file name and the image_picker file prefix
 ///              are not secure-storage keys)
 ///
 /// @functions
@@ -29,7 +29,10 @@ const _notSecureStorage = {
   'linkPreview', // a message field
   'nameCert', // a payload field (a Map's containsKey)
   'route:', // a notification payload prefix
-  'PREKEY_NOT_DECRYPTED', // a server code
+  'to', // a payload field
+  'BAD_PREKEY_BUNDLE', // an error code
+  'PREKEY_NOT_DECRYPTED', // an error code
+  'SIGNED_PREKEY_NOT_HELD', // an error code
   'RECIPIENT_KEY_CHANGED', // a server code
   'GV2_HEAD_PUBLIC_KEY', // a dart-define name
   'ORG_KEYS',
@@ -43,6 +46,11 @@ const _notSecureStorage = {
   '/keys/prekeys/fetch',
   'account_wipe_device_keys.json', // a file name (the wipe's saved device-level values)
   'image_picker_', // a file name prefix (iOS tmp/)
+  'movedFile', // names in the Signal state store (the database)
+  'refusedFile',
+  'preKeyBatches',
+  'identityPublicKey',
+  'skippedAt', // a field of a stored session
 };
 
 final _constant = RegExp(

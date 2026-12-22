@@ -8,7 +8,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-11-29
-/// @lastUpdated 2026-12-01 (SC-37: "seen at once" is the full viewing predicate — the helper's route
+/// @lastUpdated 2026-12-22 (audit fixes: the fakes follow the changed interfaces). Earlier 2026-12-01 (SC-37: "seen at once" is the full viewing predicate — the helper's route
 ///              is uncovered and the app shows content; set for the read-at-once case)
 ///
 /// @functions
@@ -24,7 +24,7 @@ import 'package:snowchat/core/crypto/signal_session_manager.dart';
 import 'package:snowchat/core/messaging/delivery_receipts.dart';
 import 'package:snowchat/core/messaging/message_queue.dart';
 import 'package:snowchat/core/network/api_client.dart';
-import 'package:snowchat/core/network/file_service.dart';
+import 'package:snowchat/core/messaging/attachment_downloader.dart';
 import 'package:snowchat/core/network/socket_manager.dart';
 import 'package:snowchat/core/storage/database.dart';
 import 'package:snowchat/features/chat/models/message.dart';
@@ -41,7 +41,10 @@ class _Socket extends Fake implements SocketManager {
   void sendMessageAck(List<String> messageIds) => acked.addAll(messageIds);
 }
 
-class _Sessions extends Fake implements SignalSessionManager {}
+class _Sessions extends Fake implements SignalSessionManager {
+  @override
+  bool get isInitialized => true;
+}
 
 class _Handler extends Fake implements EncryptedMessageHandler {
   Message? next;
@@ -72,7 +75,7 @@ class _Handler extends Fake implements EncryptedMessageHandler {
       readReceipts.addAll(readIds);
 }
 
-class _Files extends Fake implements FileService {}
+class _Files extends Fake implements AttachmentDownloader {}
 
 class _Expiring extends Fake implements ExpiringMessageManager {}
 
@@ -111,7 +114,7 @@ void main() {
       messageDao: db.messageDao,
       conversationDao: db.conversationDao,
       attachmentDao: db.attachmentDao,
-      fileService: _Files(),
+      downloader: _Files(),
       expiringManager: _Expiring(),
       database: db,
       apiClient: _Api(),

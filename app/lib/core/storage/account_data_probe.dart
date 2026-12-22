@@ -7,10 +7,12 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-12-20
-/// @lastUpdated 2026-12-20
+/// @lastUpdated 2026-12-22 (signal_state is sorted by the kind of its records: prekeys are on every install, a session is
+///              evidence; signal_sessions is empty since v29). Earlier 2026-12-20
 ///
 /// @functions
 ///  - AccountDataTables.evidence / support: every drift table of SnowDatabase, sorted (a test checks all are)
+///  - AccountDataTables.signalStateEvidence: the kinds of signal_state records that are the account's data
 ///  - AccountDataProbe.hasAccountData(): the answer (attachments first, then secure storage, then the database)
 ///
 /// Notes:
@@ -28,6 +30,7 @@ import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
+import '../crypto/signal_state_store.dart' show StateKind;
 import 'database.dart';
 import 'local_file_protection.dart';
 import 'secure_storage.dart';
@@ -48,7 +51,6 @@ abstract final class AccountDataTables {
     'blocked_accounts',
     'identity_verifications',
     'org_peer_proofs', // peers an organisation confirmed
-    'signal_sessions', // the account talked to someone
     'gv2_groups',
     'gv2_members',
     'gv2_pending',
@@ -62,7 +64,9 @@ abstract final class AccountDataTables {
   /// This device's own keys, caches and protocol state — present for any
   /// account, even one with no chat.
   static const Set<String> support = {
-    'signal_pre_keys',
+    'signal_state', // its own rule: signalStateEvidence
+    'signal_sessions', // empty since v29
+    'signal_pre_keys', // empty since v29
     'gv2_server_keys',
     'gv2_auth_credentials',
     'gv2_endorsements',
@@ -76,6 +80,16 @@ abstract final class AccountDataTables {
     'gv2_listings',
     'contact_sync_state',
     'sealed_consumed',
+  };
+
+  /// Records of signal_state that exist only because the account talked to
+  /// someone; its prekeys and meta records are on every install.
+  static const Set<String> signalStateEvidence = {
+    StateKind.session,
+    StateKind.archive,
+    StateKind.base,
+    StateKind.remote,
+    StateKind.opened,
   };
 }
 
@@ -136,7 +150,11 @@ class AccountDataProbe {
             .get();
         if (rows.isNotEmpty) return true;
       }
-      return false;
+      final talked = await (db.select(db.signalState)
+            ..where((t) => t.kind.isIn(AccountDataTables.signalStateEvidence))
+            ..limit(1))
+          .get();
+      return talked.isNotEmpty;
     } catch (e) {
       debugPrint('[AccountDataProbe] database unreadable (${e.runtimeType})');
       return true;

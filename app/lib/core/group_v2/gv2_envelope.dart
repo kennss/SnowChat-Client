@@ -10,7 +10,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-11-13
-/// @lastUpdated 2026-12-09 (comments: a sealed sender envelope starts with 0x03 — Sealed Sender v3). Earlier 2026-12-08 (change notice v2: the body carries the entry that made the revision, the server's
+/// @lastUpdated 2026-12-22 (gv2ContentDigest()). Earlier 2026-12-09 (comments: a sealed sender envelope starts with 0x03 — Sealed Sender v3). Earlier 2026-12-08 (change notice v2: the body carries the entry that made the revision, the server's
 ///              head signature and the endorsements of that revision — gv2OpenChangeNotice; a member one revision
 ///              behind applies it without asking the server, design 2026-12-08-enterprise-admin-hidden-communities
 ///              §3.11). Earlier 2026-11-13
@@ -22,6 +22,7 @@
 ///  - gv2SealEnvelope() / gv2OpenEnvelope() / gv2OpenEnvelopeAmong()
 ///  - gv2NewMessageId() / gv2LocalMessageId(): message identifiers
 ///  - gv2ContentBinding(): what ties a Sender Key message to its header
+///  - gv2ContentDigest(): names the content of an opened envelope
 ///  - gv2SealContentEnvelope() / gv2OpenContent(): kind 0x01
 ///  - gv2SealChangeNoticeEnvelope() / gv2OpenChangeNotice() / Gv2ChangeNotice: kind 0x04
 ///  - gv2SealMemberNoticeEnvelope() / gv2VerifyMemberNotice(): kind 0x05
@@ -453,6 +454,11 @@ Uint8List gv2ContentBinding(Uint8List groupId, Uint8List headerBytes) =>
       ..._exact(groupId, gv2GroupIdLen, 'groupId'),
       ..._exact(headerBytes, gv2EnvelopeHeaderLen, 'header'),
     ]).bytes);
+
+/// SHA256(header ‖ body) of an opened envelope: the same for the same content
+/// however often it is sealed.
+Uint8List gv2ContentDigest(Gv2OpenedEnvelope envelope) =>
+    Uint8List.fromList(hash.sha256.convert([...envelope.headerBytes, ...envelope.body]).bytes);
 
 /// Encrypt [plaintext] with the sender's own Sender Key for this group and
 /// seal it in an envelope whose header that key signs.

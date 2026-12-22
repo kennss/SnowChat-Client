@@ -7,7 +7,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-12-20
-/// @lastUpdated 2026-12-20
+/// @lastUpdated 2026-12-22 (identity_latch_keys:, the proven epoch of the account, when a binding was refused). Earlier 2026-12-20
 ///
 /// @functions
 ///  - deviceDataOwnerStorageKey: the snowId of the account this phone's data belongs to (§4.1)
@@ -71,6 +71,8 @@ abstract final class SecureStorageKeys {
     'identity_binding_v1_local',
     'identity_binding_v1_last_epoch',
     'identity_binding_v1_account_max',
+    'identity_binding_v1_account_max_proven',
+    'identity_binding_refused_at',
     'signal_next_prekey_id',
     'signal_next_signed_prekey_id',
     'signal_displaced_archive_done',
@@ -124,6 +126,7 @@ abstract final class SecureStorageKeys {
   static const List<String> accountPrefixes = [
     'verified_identity_v1:',
     'identity_bound_latch:',
+    'identity_latch_keys:',
     'identity_vouched:',
   ];
 

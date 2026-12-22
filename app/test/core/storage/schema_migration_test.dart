@@ -9,7 +9,8 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-11-13
-/// @lastUpdated 2026-12-15 (v27 → v28: ai_messages goes — the in-app AI was removed). Earlier 2026-12-11 (v26 → v27: org_peer_proofs.pending_proof — R-03; the v23 step is checked at v27, where
+/// @lastUpdated 2026-12-22 (v28 → v29: signal_state, local_attachments.verified; the step runs again after build 1031 set
+///              the version back and after a kill inside it). Earlier 2026-12-15 (v27 → v28: ai_messages goes — the in-app AI was removed). Earlier 2026-12-11 (v26 → v27: org_peer_proofs.pending_proof — R-03; the v23 step is checked at v27, where
 ///              the table it creates in its current shape belongs). Earlier 2026-12-09 (v24 → v25: sealed_consumed; v25 → v26: sealed_consumed rebuilt with sender tags, gv2_inbox.server_day — Sealed
 ///              Sender v3 §7.1, §15). Earlier 2026-12-09 (v23 → v24: org_peer_proofs — organisation account proofs, §6.4). Earlier 2026-12-09 (v22 → v23: gv2_listings, gv2_hidden_listings, gv2_links.listing — public listings). Earlier 2026-12-09 (v21 → v22: gv2_groups.moved_by_snow_id and moving_to — start over). Earlier 2026-12-08 (v21 also makes gv2_links, gv2_join_requests and gv2_removed_accounts; v20 → v21: the groups of format v1 go with their rows and chats, the 1:1 rooms stay; gv2_groups.valid_title_payload and gv2_members.join_name come). Earlier 2026-12-07 (v19 → v20: peer_aliases comes, empty; the contact rows stay). Earlier 2026-11-27 (v18 → v19: the four wallet tables and their indexes go, the other rows
 ///              stay; the fresh install makes seven hand-made indexes, not ten). Earlier 2026-11-22 (v17 → v18 marks the contact restore done with the block replace due — an
@@ -183,6 +184,7 @@ void main() {
       'gv2_hidden_listings',
       'org_peer_proofs',
       'sealed_consumed',
+      'signal_state',
     });
     // v18 dropped the never-written contacts table, v19 the wallet tables,
     // v28 the in-app AI's history.
@@ -195,16 +197,16 @@ void main() {
       'ai_messages',
     };
     expect(before.keys.toSet().difference(now.keys.toSet()), dropped);
-    // Everything else v10 had is unchanged, but for the one column v17
-    // added to local_messages (the receiver's duplicate guard).
+    // Everything else v10 had is unchanged, but for the column v17 added to
+    // local_messages (the receiver's duplicate guard) and the one v29 added
+    // to local_attachments (whether the stored file was checked).
+    const added = {'local_messages': 'peer_client_id ', 'local_attachments': 'verified '};
     for (final e in before.entries) {
       if (dropped.contains(e.key)) continue;
-      if (e.key == 'local_messages') {
-        expect(now[e.key]!.where((c) => !c.startsWith('peer_client_id ')),
-            e.value);
-        continue;
-      }
-      expect(now[e.key], e.value, reason: e.key);
+      final column = added[e.key];
+      expect(now[e.key]!.where((c) => column == null || !c.startsWith(column)),
+          e.value,
+          reason: e.key);
     }
   });
 
@@ -254,6 +256,87 @@ void main() {
             "SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'idx_gv2_members_snow'")
         .get();
     expect(index, hasLength(1));
+  });
+
+  group('v28 → v29', () {
+    /// A v28 database with one attachment row and the rows the old Signal tables could hold.
+    Future<InitializedSchema> v28() async {
+      final schema = await verifier.schemaAt(28);
+      addTearDown(schema.rawDatabase.dispose);
+      schema.rawDatabase
+        ..execute("INSERT INTO local_attachments (id, message_id, content_type) VALUES ('a1', 'm1', 'image/jpeg')")
+        ..execute("INSERT INTO signal_sessions VALUES ('p:1', x'00', 1)")
+        ..execute("INSERT INTO signal_pre_keys (key_id, public_key, created_at) VALUES (1, x'00', 1)");
+      return schema;
+    }
+
+    Future<SnowDatabase> upgrade(InitializedSchema schema) async {
+      final db = SnowDatabase(schema.newConnection());
+      await verifier.migrateAndValidate(db, 29, options: strict);
+      return db;
+    }
+
+    test('adds the Signal state, empties the old Signal tables, marks old attachments unchecked', () async {
+      final db = await upgrade(await v28());
+      addTearDown(db.close);
+      expect(await db.select(db.signalState).get(), isEmpty);
+      expect(await db.select(db.signalSessions).get(), isEmpty);
+      expect(await db.select(db.signalPreKeys).get(), isEmpty);
+      expect((await db.select(db.localAttachments).getSingle()).verified, 0);
+    });
+
+    test('runs again after build 1031 set the version back: the Signal state and the checks stay', () async {
+      final schema = await v28();
+      final first = await upgrade(schema);
+      await first.into(first.signalState).insert(SignalStateCompanion.insert(
+          kind: 'session', key: 'p:1', peer: const Value('p'), value: '{}', updatedAtMs: 1));
+      await first.update(first.localAttachments).write(const LocalAttachmentsCompanion(verified: Value(1)));
+      await first.close();
+      // What 1031 leaves: its own version number, a row per encrypt, a new attachment.
+      schema.rawDatabase
+        ..execute('PRAGMA user_version = 28')
+        ..execute("INSERT INTO signal_sessions VALUES ('p:1', x'00', 1)")
+        ..execute("INSERT INTO local_attachments (id, message_id, content_type) VALUES ('a2', 'm2', 'image/jpeg')");
+      final again = await upgrade(schema);
+      addTearDown(again.close);
+      expect((await again.select(again.signalState).getSingle()).key, 'p:1');
+      expect(await again.select(again.signalSessions).get(), isEmpty);
+      expect({for (final a in await again.select(again.localAttachments).get()) a.id: a.verified}, {'a1': 1, 'a2': 0});
+    });
+
+    test('after build 1031 ran again, a checked file it could write over (named after the server id) is checked again',
+        () async {
+      final schema = await v28();
+      await (await upgrade(schema)).close();
+      const id = 'AAAAAAAA-1111-4111-8111-111111111111';
+      schema.rawDatabase
+        ..execute("UPDATE local_attachments SET verified = 1, remote_file_id = '$id', "
+            "local_path = 'snowchat_attachments/${id.toLowerCase()}.jpg'")
+        ..execute("INSERT INTO local_attachments (id, message_id, content_type, verified, remote_file_id, local_path) "
+            "VALUES ('a2', 'm2', 'image/jpeg', 1, '$id', 'snowchat_attachments/bbbbbbbb-1111-4111-8111-111111111111.jpg'), "
+            "('a3', 'm3', 'image/jpeg', 2, '$id', 'snowchat_attachments/${id.toLowerCase()}.jpg')")
+        ..execute('PRAGMA user_version = 28');
+      final again = await upgrade(schema);
+      addTearDown(again.close);
+      expect({for (final a in await again.select(again.localAttachments).get()) a.id: a.verified},
+          {'a1': 0, 'a2': 1, 'a3': 2});
+    });
+
+    test('a failure inside the step leaves nothing of it behind, and the next start completes it', () async {
+      final schema = await v28();
+      // The third statement fails: the table and the index before it must go with it.
+      schema.rawDatabase.execute("CREATE TRIGGER stop BEFORE DELETE ON signal_sessions "
+          "BEGIN SELECT RAISE(ABORT, 'stopped'); END");
+      final stopped = SnowDatabase(schema.newConnection());
+      await expectLater(stopped.customSelect('SELECT 1').get(), throwsA(anything));
+      await stopped.close();
+      expect(schema.rawDatabase.select("SELECT 1 FROM sqlite_master WHERE name = 'signal_state'"), isEmpty);
+      expect(schema.rawDatabase.select('PRAGMA user_version').single.values.single, 28);
+      schema.rawDatabase.execute('DROP TRIGGER stop');
+      final db = await upgrade(schema);
+      addTearDown(db.close);
+      expect(await db.select(db.signalSessions).get(), isEmpty);
+    });
   });
 
   test('v11 → v20 keeps the groups, adds the reset flag and the backup '
@@ -347,8 +430,9 @@ void main() {
     expect({for (final c in conversations) c.id}, kept.keys.toSet());
     final messages = await db.select(db.localMessages).get();
     expect({for (final m in messages) m.conversationId}, kept.keys.toSet());
-    final attachments = await db.select(db.localAttachments).get();
-    expect({for (final a in attachments) a.messageId},
+    // By column: the table definition here is the current one, not v14's.
+    final attachments = await db.customSelect('SELECT message_id FROM local_attachments').get();
+    expect({for (final a in attachments) a.read<String>('message_id')},
         {for (final m in messages) m.id});
     // The rows that stay are untouched.
     final peerRow = conversations.singleWhere((c) => c.id == peer);

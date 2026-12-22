@@ -1,51 +1,64 @@
 /// @file        attachment_path_test.dart
-/// @description AttachmentStorage.relativePathFor: the path of an attachment
-///              is only ever a UUID file id and a short alphanumeric
-///              extension under snowchat_attachments — a file id or a file
-///              name from a sender (or a server) that tries to leave the
-///              directory is refused or replaced.
+/// @description Where the plaintext of an attachment is stored: only under a name made on this device, in the attachments directory.
 /// @author      Kennt Kim
 /// @company     Calida Lab
-/// @created     2026-11-21
-/// @lastUpdated 2026-11-21
+/// @created     2026-12-22
+/// @lastUpdated 2026-12-22
 ///
 /// @functions
-///  - main(): the cases above
+///  - main(): names, extensions, whole files, what may be deleted
 library;
+
+
+
+import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:snowchat/core/storage/local_file_protection.dart';
 
+import 'documents_directory.dart';
+
 void main() {
-  const id = '3f2a9c1e-5b7d-4e8a-9c21-7d4e5f6a8b90';
+  TestWidgetsFlutterBinding.ensureInitialized();
 
-  test('a UUID and the extension of the file name', () {
-    expect(AttachmentStorage.relativePathFor(id, 'photo.JPG'),
-        'snowchat_attachments/$id.jpg');
-    expect(AttachmentStorage.relativePathFor(id.toUpperCase(), 'a.tar.gz'),
-        'snowchat_attachments/$id.gz');
+  test('a new UUID each time and the extension of the file name', () {
+    final a = AttachmentStorage.newRelativePath('photo.JPG');
+    final b = AttachmentStorage.newRelativePath('photo.JPG');
+    expect(a, matches(RegExp(r'^snowchat_attachments/[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}\.jpg$')));
+    expect(a, isNot(b));
+    expect(AttachmentStorage.newRelativePath('a.tar.gz'), endsWith('.gz'));
   });
 
-  test('a file id that is not a UUID is refused', () {
-    for (final bad in [
-      '../../shared_prefs/FlutterSharedPreferences',
-      '$id/../x',
-      '..',
-      '',
-      '3f2a9c1e5b7d4e8a9c217d4e5f6a8b90',
-    ]) {
-      expect(() => AttachmentStorage.relativePathFor(bad, 'x.png'),
-          throwsFormatException, reason: bad);
-    }
-  });
-
-  test('an extension that is not 1–8 letters or digits becomes the fallback',
-      () {
+  test('an extension that is not 1–8 letters or digits becomes the fallback', () {
     for (final name in ['x', 'x.', 'x.p/ng', 'x./../y', 'x.toolongext', 'x.p ng', 'x.ü']) {
-      expect(AttachmentStorage.relativePathFor(id, name),
-          'snowchat_attachments/$id.bin', reason: name);
+      final path = AttachmentStorage.newRelativePath(name);
+      expect(path, endsWith('.bin'), reason: name);
+      expect(path.split('/'), hasLength(2), reason: name);
     }
-    expect(AttachmentStorage.relativePathFor(id, 'x', fallbackExtension: 'jpg'),
-        'snowchat_attachments/$id.jpg');
+    expect(AttachmentStorage.newRelativePath('x', fallbackExtension: 'jpg'), endsWith('.jpg'));
+  });
+
+  group('files', () {
+    late Directory docs;
+    setUp(() => docs = useScratchDocuments());
+
+    test('store() leaves the whole file and nothing beside it', () async {
+      final path = await AttachmentStorage.store(Uint8List.fromList([1, 2, 3]), 'a.png');
+      expect(File('${docs.path}/$path').readAsBytesSync(), [1, 2, 3]);
+      expect(await AttachmentStorage.fileNames(), [path.split('/').last]);
+    });
+
+    test('deleteStored(): the name counts, not the path; one in use stays; when the use is unknown all stay', () async {
+      final a = await AttachmentStorage.store(Uint8List(1), 'a.png');
+      final b = await AttachmentStorage.store(Uint8List(1), 'b.png');
+      final outside = File('${docs.path}/keep.txt')..writeAsStringSync('x');
+      await AttachmentStorage.deleteStored([a, b], usedNames: () async => throw StateError('no database'));
+      expect(await AttachmentStorage.fileNames(), hasLength(2));
+      await AttachmentStorage.deleteStored(['/old/container/$a', b, '../keep.txt', ''],
+          usedNames: () async => {b.split('/').last});
+      expect(await AttachmentStorage.fileNames(), [b.split('/').last]);
+      expect(outside.existsSync(), isTrue);
+    });
   });
 }

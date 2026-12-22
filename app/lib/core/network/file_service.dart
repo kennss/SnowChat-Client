@@ -3,7 +3,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-03-30
-/// @lastUpdated 2026-11-22 (download is POST /files/fetch { fileId } — the GET with the fileId
+/// @lastUpdated 2026-12-22 (FileNotOnServerException for a 404; no file id in the log). Earlier 2026-11-22 (download is POST /files/fetch { fileId } — the GET with the fileId
 ///              in the path is gone from the server). Earlier 2026-04-26 (header English translation)
 ///
 /// @functions
@@ -16,8 +16,17 @@ import 'dart:typed_data';
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
 
+import '../errors/device_failure.dart' show errorLabel;
 import 'api_client.dart';
 import 'api_endpoints.dart';
+
+/// The server does not have the file (any more).
+class FileNotOnServerException implements Exception {
+  const FileNotOnServerException();
+
+  @override
+  String toString() => 'FileNotOnServerException';
+}
 
 /// Service for uploading and downloading encrypted file blobs.
 ///
@@ -72,7 +81,7 @@ class FileService {
 
       return fileId;
     } catch (e) {
-      debugPrint('[FileService] Upload failed: $e');
+      debugPrint('[FileService] Upload failed: ${errorLabel(e)}');
       rethrow;
     }
   }
@@ -85,7 +94,8 @@ class FileService {
   /// travels in the body, so no access log pairs it with this address.
   /// Server returns: raw binary (application/octet-stream).
   ///
-  /// Returns the encrypted file bytes.
+  /// Returns the encrypted file bytes. Throws [FileNotOnServerException] when
+  /// the server says it does not have the file (it keeps files 30 days).
   Future<Uint8List> downloadEncryptedFile(String fileId) async {
     try {
       final response = await _apiClient.dio.post<List<int>>(
@@ -100,14 +110,12 @@ class FileService {
       }
 
       final bytes = Uint8List.fromList(data);
-      debugPrint(
-        '[FileService] Downloaded encrypted file: $fileId '
-        '(${bytes.length} bytes)',
-      );
+      debugPrint('[FileService] Downloaded encrypted file (${bytes.length} bytes)');
 
       return bytes;
     } catch (e) {
-      debugPrint('[FileService] Download failed: $e');
+      debugPrint('[FileService] Download failed: ${errorLabel(e)}');
+      if (e is DioException && e.response?.statusCode == 404) throw const FileNotOnServerException();
       rethrow;
     }
   }

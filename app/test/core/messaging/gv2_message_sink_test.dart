@@ -9,7 +9,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-11-13
-/// @lastUpdated 2026-12-11 (QA-8: an unknown invitee is "someone", a member taken out keeps its name; QA-17: an acted-on "you"). Earlier 2026-12-09 (system lines name an account by the name this user knows it by — knownName — also when its member row is gone, I-8). Earlier 2026-12-09 (a moved notice becomes a system line, §6.6; this account's lines read "You" without its member row). Earlier 2026-12-08 (a community — a roster — gets no conversation row). Earlier 2026-12-01 (SC-39: a text's link preview travels as the fixed-size wire object, is stored without
+/// @lastUpdated 2026-12-22 (P-21: the place of a message that can never be read). Earlier 2026-12-11 (QA-8: an unknown invitee is "someone", a member taken out keeps its name; QA-17: an acted-on "you"). Earlier 2026-12-09 (system lines name an account by the name this user knows it by — knownName — also when its member row is gone, I-8). Earlier 2026-12-09 (a moved notice becomes a system line, §6.6; this account's lines read "You" without its member row). Earlier 2026-12-08 (a community — a roster — gets no conversation row). Earlier 2026-12-01 (SC-39: a text's link preview travels as the fixed-size wire object, is stored without
 ///              `pad` only when it passes the receiver's rules — otherwise the message is stored without it — and
 ///              a sender's own metadata key of that name never survives). Earlier 2026-11-21 (the cap on "cannot be read" places; outgoing(): the status of this account's message). Earlier 2026-11-20
 ///
@@ -33,6 +33,7 @@ import 'package:snowchat/core/storage/database.dart';
 import 'package:snowchat/core/storage/tables/gv2_tables.dart';
 
 import '../group_v2/gv2_test_support.dart';
+import '../storage/documents_directory.dart';
 
 const _t0 = 1794600000000;
 
@@ -40,6 +41,7 @@ Uint8List _json(Map<String, Object?> m) =>
     Uint8List.fromList(utf8.encode(jsonEncode(m)));
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
   late SnowDatabase db;
   late Gv2TestGroup g;
   late Directory dir;
@@ -61,7 +63,7 @@ void main() {
       headSig: g.headSig(0),
       nowMs: _t0,
     );
-    dir = Directory.systemTemp.createTempSync('gv2_sink_test');
+    dir = useScratchDocuments();
     stored = [];
     removed = [];
     waitingTold = [];
@@ -75,7 +77,6 @@ void main() {
       conversations: db.conversationDao,
       attachments: db.attachmentDao,
       viewing: (_) => viewing,
-      documentsDir: () async => dir.path,
       onStored: stored.add,
       onRemoved: removed.add,
       onWaiting: waitingTold.add,
@@ -85,7 +86,6 @@ void main() {
   });
   tearDown(() async {
     await db.close();
-    dir.deleteSync(recursive: true);
   });
 
   const bob = 'snow000000000000000000000000000000b0';
@@ -553,6 +553,27 @@ void main() {
       expect((await db.messageDao.getMessageById(id))!.dateSent, _t0 + 2000);
     });
 
+    test('P-21: a message that can never be read has a place naming its sender, not the "yet" text, '
+        'and never over a row that is there', () async {
+      await sink.message(incoming({'text': 'before'}, id: 'before'));
+      Future<void> lost(String id) => sink.lost(
+            groupId: g.id,
+            localMessageId: id,
+            senderSnowId: 'snow_sender',
+            sentAtMs: _t0 + 1500,
+            receivedAtMs: _t0 + 2000,
+          );
+      await lost(id);
+      final row = (await db.messageDao.getMessageById(id))!;
+      expect([row.type, row.outgoingStatus, row.senderSnowchatId, row.metadata, row.read],
+          ['system', 'decryption_failed', 'snow_sender', null, true]);
+      expect((await db.conversationDao.getConversation(g.id))!.unreadCount, 1);
+      await lost('before');
+      expect((await db.messageDao.getMessageById('before'))!.plaintext, 'before');
+      // Not one of the places a stranger can fill (countWaitingPlaces).
+      expect(await db.messageDao.countWaitingPlaces(g.id, atMost: 9), 0);
+    });
+
     test('in a group without a conversation there is no place', () async {
       expect(
         await sink.waiting(
@@ -723,7 +744,6 @@ void main() {
         conversations: db.conversationDao,
         attachments: db.attachmentDao,
         viewing: (_) => false,
-        documentsDir: () async => dir.path,
         onStored: stored.add,
         onRemoved: removed.add,
         nowMs: () => _t0 + 5000,
@@ -748,7 +768,6 @@ void main() {
         conversations: db.conversationDao,
         attachments: db.attachmentDao,
         viewing: (_) => false,
-        documentsDir: () async => dir.path,
         onStored: stored.add,
         onRemoved: removed.add,
         nowMs: () => _t0 + 5000,
@@ -804,7 +823,6 @@ void main() {
         conversations: db.conversationDao,
         attachments: db.attachmentDao,
         viewing: (_) => false,
-        documentsDir: () async => dir.path,
         onStored: stored.add,
         onRemoved: removed.add,
         nowMs: () => _t0 + 6000,

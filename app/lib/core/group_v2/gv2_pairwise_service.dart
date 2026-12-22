@@ -10,7 +10,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-11-13
-/// @lastUpdated 2026-12-10 (open is told the day the server took the row in — the certificate must be valid then,
+/// @lastUpdated 2026-12-22 (the plaintext kept with the 1:1 session goes once the inbox row holds it (design 2026-12-22-audit-fixes-design §3.5)). Earlier 2026-12-10 (open is told the day the server took the row in — the certificate must be valid then,
 ///              Sealed Sender v3 §15.2). Earlier 2026-12-09 (a broken-session reset takes a slot of the device-wide recovery budget — Sealed Sender v3
 ///              design §6.3). Earlier 2026-12-09 (debug-only step timing of head confirmations — gv2Trace, I-6). Earlier 2026-11-21 (P5.6: a key request is spaced by half the time its message has waited; a pairwise message for a group the backup is about to bring back, or one still loading, waits for it — groupsKnown; an unknown sender, a head confirm ahead and a "behind" notice wait until a sync that started after them reached the head — a failed sync no longer drops them; earlier same day: head confirmers max(3, ⌈√N⌉) + the inviter). Earlier 2026-11-20 (a point held without a signature is proven by the signed anchor above it)
 ///
@@ -209,9 +209,13 @@ class Gv2PairwiseService {
       plaintext = opened.plaintext;
       // A certificate names its sender in 36 bytes of text; only a snowId
       // can be a member.
-      if (!IdentityBindingV1.isValidSnowId(sender)) return const Gv2Dropped();
+      if (!IdentityBindingV1.isValidSnowId(sender)) {
+        _crypto.forgetOpened(item.payload);
+        return const Gv2Dropped();
+      }
       // The session has moved: from here on, a failure retries from this.
       await item.keepOpened(_keep(sender, plaintext));
+      _crypto.forgetOpened(item.payload);
     }
 
     final message = Gv2PairwiseMessage.decode(plaintext);

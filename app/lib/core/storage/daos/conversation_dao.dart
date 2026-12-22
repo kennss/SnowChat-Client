@@ -4,7 +4,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-04-01
-/// @lastUpdated 2026-12-11 (QA-7: deleteIfEmpty() — a conversation goes only when it holds no message). Earlier 2026-11-20 (v1 groups removed: a 1:1 room is keyed by the peer's snowId, so
+/// @lastUpdated 2026-12-22 (deleteConversation() removes the attachment rows in the same transaction and returns their files (audit 2026-12-22)). Earlier 2026-12-11 (QA-7: deleteIfEmpty() — a conversation goes only when it holds no message). Earlier 2026-11-20 (v1 groups removed: a 1:1 room is keyed by the peer's snowId, so
 ///              findDirectByParticipant() is that row and nothing else; retypeToGroup() and
 ///              dedupeDirectByPeer() — heals for mis-typed v1 group rows and server-CUID
 ///              duplicates — are gone with the rows they healed). Earlier 2026-11-12 (retypeToGroup: the raw print() that wrote the group id to the console in every build mode is now a debugPrint without the id). Earlier 2026-08-12 (findDirectByParticipant() gained trustServerCuidRows: on a device still carrying a pre-302 mis-typed group row, the inbound queue drains before loadFromServer's retypeToGroup heal, so a queued sealed 1:1 was still routed into the group room on the first post-upgrade boot (measured on 303: routed 36s before the heal). Receive-path callers pass false until the server group-id set has been synced once this session; the deterministic snow-id room is used instead and dedupeDirectByPeer folds it onto the canonical row on the same pass). Earlier 2026-08-03 (retypeToGroup() heals a group whose local row was mis-created as type='direct' by the group-message listener — that row was indistinguishable from a 1:1 with the sender, so findDirectByParticipant routed 1:1 messages into it and dedupeDirectByPeer merged the receive-first 1:1 room onto it, bleeding 1:1 and group transcripts together; dedupeDirectByPeer now also skips any row carrying a groupId as forward defense). Earlier 2026-08-03 (add public participantIdsOf() wrapping the tolerant _parseParticipants so MessageRepository can resolve the 1:1 peer without a jsonDecode FormatException on the CSV column). Earlier 2026-05-14 (dedupeDirectByPeer merges duplicate direct rows per peer into the canonical server-CUID row — heals the badge-stuck-at-N regression where Sealed Sender phantom rows accumulated unread the UI never surfaced)
@@ -230,15 +230,19 @@ class ConversationDao extends DatabaseAccessor<SnowDatabase>
   // Conversation lifecycle
   // ---------------------------------------------------------------------------
 
-  /// Delete conversation. Related messages are deleted as well.
-  Future<void> deleteConversation(String conversationId) async {
-    await transaction(() async {
+  /// Delete conversation. Related messages and their attachment rows are
+  /// deleted as well. Returns the paths of the attachments' files, for
+  /// AttachmentStorage.deleteStored once this has committed.
+  Future<List<String>> deleteConversation(String conversationId) {
+    return transaction(() async {
+      final files = await attachedDatabase.attachmentDao.takeForConversation(conversationId);
       await (delete(localMessages)
             ..where((m) => m.conversationId.equals(conversationId)))
           .go();
       await (delete(conversations)
             ..where((c) => c.id.equals(conversationId)))
           .go();
+      return files;
     });
   }
 

@@ -3,23 +3,24 @@
 ///              (F-11): a plaintext is kept by decryptMessage(keepOpenedAs:) and found by openedFor; the journal is
 ///              capped at 4 MiB of plaintext (oldest out first; one larger than the cap is not kept), at 2,000
 ///              entries, and an entry lives the largest Sealed Sender window (8 days); a dropped plaintext is zeroed
-///              — forgotten, pushed out, cleared by clearAllSessions or replaced by a store reload (A4).
+///              — forgotten, pushed out, cleared by clearAllSessions or clearIdentity (A4).
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-12-10
-/// @lastUpdated 2026-12-10 (created for R-06)
+/// @lastUpdated 2026-12-22 (kept in the state store; time is TrustedTime). Earlier 2026-12-10 (created for R-06)
 ///
 /// @functions
 ///  - main(): the cases above
 library;
 
 import 'dart:convert';
-import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:snowchat/core/crypto/sealed_sender.dart' show sealedMaxWindowMs;
 import 'package:snowchat/core/crypto/signal_protocol_service.dart';
+import 'package:snowchat/core/crypto/signal_state_store.dart';
+import 'package:snowchat/core/time/trusted_time.dart';
 
 import 'identity_test_support.dart';
 
@@ -36,7 +37,7 @@ void main() {
 
   setUp(() async {
     now = DateTime.utc(2026, 12, 10);
-    SignalProtocolService.clock = () => now;
+    setTestTime(now);
     alice = await TestParty.create(seedByte: 1, deviceId: _devA);
     bob = await TestParty.create(seedByte: 2, deviceId: _devB);
     alice.signal.setLocalIdentityBinding(alice.localBinding(epoch: 1000));
@@ -47,7 +48,7 @@ void main() {
     );
   });
 
-  tearDown(() => SignalProtocolService.clock = DateTime.now);
+  tearDown(TrustedTime.reset);
 
   /// Alice sends [plaintext]; Bob opens it, keeping it under [keep].
   Future<void> deliver(Uint8List plaintext, Uint8List keep) async {
@@ -66,10 +67,10 @@ void main() {
   Uint8List text(String s) => Uint8List.fromList(utf8.encode(s));
 
   test('the limits: 2,000 entries, 4 MiB, the largest window (8 days)', () {
-    expect(SignalProtocolService.openedJournalMax, 2000);
-    expect(SignalProtocolService.openedJournalMaxBytes, 4 * _mib);
-    expect(SignalProtocolService.openedJournalLifetimeMs, sealedMaxWindowMs);
-    expect(SignalProtocolService.openedJournalLifetimeMs, 8 * 86400 * 1000);
+    expect(SignalProtocolService.openedMax, 2000);
+    expect(SignalProtocolService.openedMaxBytes, 4 * _mib);
+    expect(SignalProtocolService.openedLifetime, const Duration(milliseconds: sealedMaxWindowMs));
+    expect(SignalProtocolService.openedLifetime, const Duration(days: 8));
   });
 
   test('kept and found; forgotten once stored', () async {
@@ -77,6 +78,20 @@ void main() {
     expect(utf8.decode(bob.signal.openedFor(_key(1))!), 'kept');
     expect(bob.signal.forgetOpened(_key(1)), isTrue);
     expect(bob.signal.openedFor(_key(1)), isNull);
+    // Its row goes a moment later, without the caller waiting for it.
+    await Future<void>.delayed(Duration.zero);
+    expect(bob.stateStore.of(StateKind.opened), isEmpty);
+  });
+
+  test('forgotten while a sweep dates it: stays gone, here and in the store', () async {
+    TrustedTime.reset(); // no server time yet: the entry has no sure date
+    await deliver(text('secret'), _key(2));
+    setTestTime(DateTime.now());
+    bob.stateStore.duringApply = () => expect(bob.signal.forgetOpened(_key(2)), isTrue);
+    await bob.signal.sweep();
+    expect(bob.signal.openedFor(_key(2)), isNull);
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+    expect(bob.stateStore.of(StateKind.opened), isEmpty);
   });
 
   test('capped by bytes: the oldest go first', () async {
@@ -98,10 +113,12 @@ void main() {
 
   test('an entry lives 8 days', () async {
     await deliver(text('week'), _key(30));
-    now = now.add(const Duration(milliseconds: sealedMaxWindowMs - 1));
+    setTestTime(now.add(const Duration(milliseconds: sealedMaxWindowMs - 1000)));
     expect(bob.signal.openedFor(_key(30)), isNotNull);
-    now = now.add(const Duration(milliseconds: 1));
+    setTestTime(now.add(const Duration(milliseconds: sealedMaxWindowMs + 1000)));
     expect(bob.signal.openedFor(_key(30)), isNull);
+    await bob.signal.sweep();
+    expect(bob.stateStore.of(StateKind.opened), isEmpty);
   });
 
   group('A4: a dropped plaintext is zeroed', () {
@@ -123,21 +140,16 @@ void main() {
     test('cleared by clearAllSessions', () async {
       await deliver(text('secret'), _key(43));
       final held = bob.signal.debugOpenedBuffer(_key(43))!;
-      bob.signal.clearAllSessions();
+      await bob.signal.clearAllSessions();
       expect(bob.signal.openedFor(_key(43)), isNull);
       expect(held.every((b) => b == 0), isTrue);
     });
 
-    test('replaced by a store reload', () async {
-      final dir = await Directory.systemTemp.createTemp('journal');
-      addTearDown(() => dir.delete(recursive: true));
-      final path = '${dir.path}/store.bin';
-      bob.signal.setStoreEncryptionKey(Uint8List.fromList(List.generate(32, (i) => i)));
-      expect(await bob.signal.saveSessionStore(path), isTrue);
+    test('dropped with the identity', () async {
       await deliver(text('secret'), _key(44));
       final held = bob.signal.debugOpenedBuffer(_key(44))!;
-      await bob.signal.loadSessionStore(path);
-      expect(bob.signal.openedFor(_key(44)), isNull, reason: 'the store on disk was saved before it');
+      await bob.signal.clearIdentity();
+      expect(bob.signal.openedFor(_key(44)), isNull);
       expect(held.every((b) => b == 0), isTrue);
     });
   });

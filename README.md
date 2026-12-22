@@ -8,7 +8,7 @@
 
 E2EE messaging · Encrypted groups · Voice calls — one mobile app.
 
-[![Download APK](https://img.shields.io/badge/Download-Android%20APK%20v1.0.0%2B1031-00D2FF?style=for-the-badge&logo=android)](https://github.com/kennss/SnowChat-Client/releases/download/v1.0.0%2B1031/snowchat-arm64-v8a.apk)
+[![Download APK](https://img.shields.io/badge/Download-Android%20APK%20v1.0.0%2B1032-00D2FF?style=for-the-badge&logo=android)](https://github.com/kennss/SnowChat-Client/releases/download/v1.0.0%2B1032/snowchat-arm64-v8a.apk)
 
 [![License: AGPL-3.0](https://img.shields.io/badge/License-AGPL--3.0-green.svg)](LICENSE)
 [![Flutter](https://img.shields.io/badge/Flutter-3.x-02569B.svg?logo=flutter)](https://flutter.dev)
@@ -27,9 +27,9 @@ SnowChat is an end-to-end encrypted messenger for one-to-one chats, groups and v
 
 ### Android
 
-**[⬇️ snowchat-arm64-v8a.apk (v1.0.0+1031)](https://github.com/kennss/SnowChat-Client/releases/download/v1.0.0%2B1031/snowchat-arm64-v8a.apk)**
+**[⬇️ snowchat-arm64-v8a.apk (v1.0.0+1032)](https://github.com/kennss/SnowChat-Client/releases/download/v1.0.0%2B1032/snowchat-arm64-v8a.apk)**
 
-Side-load on Android 7.0 or later (arm64). Enable "Install from unknown sources" before opening the APK. Or grab the latest from the [Releases](https://github.com/kennss/SnowChat-Client/releases) page.
+Side-load on Android 8.0 or later (arm64). Enable "Install from unknown sources" before opening the APK. Or grab the latest from the [Releases](https://github.com/kennss/SnowChat-Client/releases) page.
 
 ### iOS
 
@@ -166,7 +166,7 @@ flutter build apk --release --split-per-abi --target-platform android-arm64 \
 
 | Repo | Purpose | License |
 |------|---------|---------|
-| [`kennss/dart-signal-protocol`](https://github.com/kennss/dart-signal-protocol) | Pure Dart Signal Protocol library — zero native dependencies, reusable. | AGPL-3.0 |
+| [`kennss/dart-signal-protocol`](https://github.com/kennss/dart-signal-protocol) | Pure Dart Signal Protocol library — zero native dependencies, reusable. | Apache-2.0 |
 
 ---
 
@@ -176,7 +176,7 @@ flutter build apk --release --split-per-abi --target-platform android-arm64 \
 - ✅ Encrypted groups — group protocol v2 (signed membership log, zkgroup-hidden membership, sealed group sends)
 - ✅ VoIP — WebRTC + CallKit / Jetpack core-telecom
 - ✅ Block and report — reports carry only the messages the reporter picks
-- ✅ iOS external TestFlight review passed — build 1028; current build 1031
+- ✅ iOS external TestFlight review passed — build 1028; current build 1032
 - 🟡 Public beta — from build 1001
 - 🟡 Independent external security audit
 

@@ -7,7 +7,8 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-12-09
-/// @lastUpdated 2026-12-16 (the dev profile's TERMS_VERSION follows the terms text, 2026-12-16). Earlier 2026-12-15 (TERMS_URL, TERMS_VERSION, PRIVACY_URL, SUPPORT_EMAIL — the operator's terms, privacy notice and
+/// @lastUpdated 2026-12-23 (F-15, design 2026-12-23-closing-design §5: a release names each organisation key once and
+///              pins no key of a development profile — sharedKeyProblems). Earlier 2026-12-16 (the dev profile's TERMS_VERSION follows the terms text, 2026-12-16). Earlier 2026-12-15 (TERMS_URL, TERMS_VERSION, PRIVACY_URL, SUPPORT_EMAIL — the operator's terms, privacy notice and
 ///              contact the app shows and asks agreement to; required in a release profile — design
 ///              2026-12-15-app-review-1028 §4.3-4.4). Earlier 2026-12-11 (pure Dart again — the release gate (tool/require_release_profile.dart) runs with no packages: the id of a profile from before R-02 is derived in OrgKeyPins.ofProfile, not here; compatibility: a profile without ORG_ID derives it from its first ORG_KEYS key, as before R-02, while it
 ///              revokes nothing. Earlier same day: R-02 — design 2026-12-10-r02-r03-org-key-state-proofs: ORG_ID pins the organisation id, so a
@@ -17,7 +18,8 @@
 ///
 /// @functions
 ///  - ServerProfileKeys: the define names a profile is made of
-///  - ServerProfile: a parsed profile (fromDefines), its checks (releaseProblems)
+///  - ServerProfile: a parsed profile (fromDefines), its checks (releaseProblems; sharedKeyProblems against the
+///    development profiles)
 ///  - ServerProfile.dev: the built-in development profile
 ///  - activeServerProfile: the profile of this build
 ///
@@ -278,6 +280,11 @@ class ServerProfile {
     if (isOrganisation && orgRecoveryKey == null) {
       problems.add('an organisation profile needs its recovery key (ORG_RECOVERY_KEY)');
     }
+    final orgTrusted = [...orgKeys, ...orgReserveKeys, ?orgRecoveryKey].map(base64Encode).toList();
+    if (orgTrusted.toSet().length != orgTrusted.length) {
+      problems.add('the active, reserve and recovery organisation keys must all differ '
+          '(ORG_KEYS, ORG_RESERVE_KEYS, ORG_RECOVERY_KEY)');
+    }
     if (!isOrganisation &&
         (orgReserveKeys.isNotEmpty || orgRevokedKeys.isNotEmpty || orgRecoveryKey != null || orgId != null)) {
       problems.add('ORG_ID, reserve, revoked or recovery organisation keys without ORG_KEYS');
@@ -298,6 +305,29 @@ class ServerProfile {
         problems.add('the platform must be android or ios');
     }
     return problems;
+  }
+
+  /// The keys this build would trust, by the define that pins them.
+  Map<String, List<Uint8List>> get _trustedKeys => {
+        ServerProfileKeys.gv2ServerPublicParams: [?gv2ServerPublicParams],
+        ServerProfileKeys.gv2HeadPublicKey: [?gv2HeadPublicKey],
+        ServerProfileKeys.sealedServerKeys: sealedServerKeys,
+        ServerProfileKeys.orgKeys: orgKeys,
+        ServerProfileKeys.orgReserveKeys: orgReserveKeys,
+        ServerProfileKeys.orgRecoveryKey: [?orgRecoveryKey],
+      };
+
+  /// F-15: every define that pins a key one of the [development] profiles trusts, in whatever role. Anyone can derive
+  /// those private keys from the source; a release holding one trusts everyone. Empty when none does.
+  List<String> sharedKeyProblems(Iterable<ServerProfile> development) {
+    final public = {
+      for (final profile in development)
+        for (final keys in profile._trustedKeys.values) ...keys.map(base64Encode),
+    };
+    return [
+      for (final MapEntry(key: define, value: keys) in _trustedKeys.entries)
+        if (keys.map(base64Encode).any(public.contains)) '$define holds a key of a development profile (its private key is public)',
+    ];
   }
 
   /// A plain address: a local part of letters, digits and . _ % + -, one @, a host of dot-separated labels.

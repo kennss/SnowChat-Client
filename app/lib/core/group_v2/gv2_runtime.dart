@@ -10,7 +10,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-11-13
-/// @lastUpdated 2026-12-22 (sessionsReady: nothing is handled before the 1:1 sessions are loaded; the wake-up follows Gv2Inbox.retryAtMs and survives a database that does not answer (design 2026-12-22-audit-fixes-design §3.1, §3.5)). Earlier 2026-12-11 (accountGone — an invite asks the identity directory first, QA-31). Earlier 2026-12-11 (orgUnconfirmed to the group actions — automatic links in an organisation build, R-03 /
+/// @lastUpdated 2026-12-30 (F-02: the outcome of a message goes to the sink as the event). Earlier 2026-12-22 (sessionsReady: nothing is handled before the 1:1 sessions are loaded; the wake-up follows Gv2Inbox.retryAtMs and survives a database that does not answer (design 2026-12-22-audit-fixes-design §3.1, §3.5)). Earlier 2026-12-11 (accountGone — an invite asks the identity directory first, QA-31). Earlier 2026-12-11 (orgUnconfirmed to the group actions — automatic links in an organisation build, R-03 /
 ///              F-02). Earlier 2026-12-09 (orgProof / memberOrgProof: organisation account proofs in member payloads — §6.4).
 ///              Earlier 2026-12-09 (public listings are kept up on every pump — maintainListings, §3.10; listingKey). Earlier 2026-12-09 (start overs are finished on every pump — finishStartOvers, §6.6). Earlier 2026-12-08 (join requests are handled on every pump — handleJoinRequests; the link store goes to the group actions; the endorsements a change notice carries go to Gv2Credentials.acceptEndorsements; nameCertificate / nameCertKeys: the name certificate in this account's member payload, the join names of the others). Earlier 2026-11-21 (X1: isBlocked — invites from blocked accounts are dropped; P5.6: pumps called during a run share it and run once more after; the outbox records what became of a message through the sink, in its own transaction; the pump wakes when the delayed backup write is due; P5.6: until this install has looked at the backup, envelopes of groups it may bring back are kept — groupsKnown for the inbox and the pairwise service). Earlier 2026-11-21 (invite rows of the inbox go to the group actions (messaging.attachInvites)). Earlier 2026-11-21 (P5.6: no autoAccept — every invite waits for the user). Earlier 2026-11-21 (a timer also for rows waiting for the change log (gv2SyncWaitRetry)). Earlier 2026-11-20 (the server keys this build trusts are passed to the credentials)
 ///
@@ -241,11 +241,7 @@ class Gv2Runtime {
       prepareGroup: messaging.prepareSend,
       // The app's copy of a message reads what became of it — written with
       // the outbox row leaving, never after.
-      recordOutcome: (event) => sink.outgoing(
-        groupId: event.groupId,
-        localMessageId: event.localMessageId,
-        sent: event is Gv2MessageSent,
-      ),
+      recordOutcome: sink.outgoing,
       onEvent: (event) {
         if (!_disposed) _sendEvents.add(event);
       },

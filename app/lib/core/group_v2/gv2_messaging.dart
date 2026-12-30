@@ -11,7 +11,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-11-13
-/// @lastUpdated 2026-12-22 (P-21: signed content that did not open is not tried again, and a message whose key was dropped gets a place that says so (_lost, Gv2MessageSink.lost)). Earlier 2026-12-09 (debug-only step timing of notices and syncs — gv2Trace, I-6). Earlier 2026-12-09 (the moved notice, design 2026-12-08 §6.6 / A.9: sendMoved() sends it — also into a roster, the one content a roster carries — and marks the group moved here; one received from a confirmed member marks the group moved, a chat group's goes on to the sink for its line; one of a version this build does not read is dropped; a moved group takes no more content from this device). Earlier 2026-12-08 (a roster carries no messages: send() refuses, content is dropped; change notice v2: the next revision a notice carries is followed without asking the server — Gv2LogSync.applyNotice — and the endorsements it carries are taken; anything else is the hint to sync it was, design 2026-12-08 §3.11). Earlier 2026-11-21 (P5.6: at most gv2KeyWaitRowsPerSender rows of a group wait for one claimed sender's key; key requests spaced by how long the message waited; Gv2MessageSink.outgoing — the status of a message of this account, written with its outbox row leaving; a member notice is acted on once — by its signed message id; a member's reset drops its sessions and confirms its head at most once in ten minutes; a change notice ahead and a header ahead hold their lane until the sync — holdsLane; invite rows go to the group actions — attachInvites). Earlier 2026-11-21 (rows waiting for the log are given up only after a sync that started after they arrived reached the head (Gv2InboxItem.syncReachedSince) — a failed sync no longer drops a new member's message; gv2NotAMember()). Earlier 2026-11-20
+/// @lastUpdated 2026-12-30 (F-25: a moved notice closes a group only from a member who may start it over; Gv2MessageSink.outgoing takes the outbox event). Earlier 2026-12-22 (P-21: signed content that did not open is not tried again, and a message whose key was dropped gets a place that says so (_lost, Gv2MessageSink.lost)). Earlier 2026-12-09 (debug-only step timing of notices and syncs — gv2Trace, I-6). Earlier 2026-12-09 (the moved notice, design 2026-12-08 §6.6 / A.9: sendMoved() sends it — also into a roster, the one content a roster carries — and marks the group moved here; one received from a confirmed member marks the group moved, a chat group's goes on to the sink for its line; one of a version this build does not read is dropped; a moved group takes no more content from this device). Earlier 2026-12-08 (a roster carries no messages: send() refuses, content is dropped; change notice v2: the next revision a notice carries is followed without asking the server — Gv2LogSync.applyNotice — and the endorsements it carries are taken; anything else is the hint to sync it was, design 2026-12-08 §3.11). Earlier 2026-11-21 (P5.6: at most gv2KeyWaitRowsPerSender rows of a group wait for one claimed sender's key; key requests spaced by how long the message waited; Gv2MessageSink.outgoing — the status of a message of this account, written with its outbox row leaving; a member notice is acted on once — by its signed message id; a member's reset drops its sessions and confirms its head at most once in ten minutes; a change notice ahead and a header ahead hold their lane until the sync — holdsLane; invite rows go to the group actions — attachInvites). Earlier 2026-11-21 (rows waiting for the log are given up only after a sync that started after they arrived reached the head (Gv2InboxItem.syncReachedSince) — a failed sync no longer drops a new member's message; gv2NotAMember()). Earlier 2026-11-20
 ///
 /// @functions
 ///  - Gv2Messaging.handleGroupEnvelope() / handlePairwise() / syncGroup():
@@ -253,15 +253,11 @@ abstract interface class Gv2MessageSink {
     required int receivedAtMs,
   });
 
-  /// A message of this account left for [groupId] ([sent]) or was given
+  /// What became of a message of this account: sent, partly sent or given
   /// up. Runs INSIDE the transaction that takes it out of the outbox, so
   /// the two never disagree. A message that is not stored (unsent, cleared)
   /// changes nothing.
-  Future<void> outgoing({
-    required String groupId,
-    required String localMessageId,
-    required bool sent,
-  });
+  Future<void> outgoing(Gv2OutboxEvent event);
 
   /// One of the above was committed (never called for what was rolled
   /// back): show it, notify, delete files, refresh what is shown.
@@ -675,6 +671,9 @@ class Gv2Messaging implements Gv2InboxHandler {
         switch (content) {
           case Gv2MessageContent(:final payload):
             if (moved == Gv2MovedKind.moved) {
+              // F-25: only a member who may start the group over closes it
+              // here; from anyone else the notice says nothing.
+              if (!await _groups.mayStartOver(groupId, from.ciphertext)) return;
               await _groups.markMoved(groupId, sender);
               // A roster has no conversation; a chat group gets its line.
               if (roster) return;
@@ -715,6 +714,7 @@ class Gv2Messaging implements Gv2InboxHandler {
               return;
             }
             final until = min(beforeMs, stamp.timestampMs);
+            await _outbox.withdraw(groupId, (m) => m.timestampMs < until);
             await _sink.historyCleared(
               groupId: groupId,
               beforeMs: until,
@@ -1018,6 +1018,16 @@ class Gv2Messaging implements Gv2InboxHandler {
     );
     await _groups.transaction(() async {
       await _sendable(groupId, content: true);
+      // What this takes back must not go out after it.
+      switch (content) {
+        case Gv2UnsendContent(messageId: final target):
+          await _outbox.withdraw(groupId, (m) => _same(m.messageId, target));
+        case Gv2ClearHistoryContent(:final beforeMs):
+          final until = min(beforeMs, now);
+          await _outbox.withdraw(groupId, (m) => m.timestampMs < until);
+        case Gv2MessageContent():
+          break;
+      }
       await _outbox.enqueueContent(
         groupId: groupId,
         content: Gv2OutboxContent(

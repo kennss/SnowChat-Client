@@ -3,7 +3,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-03-29
-/// @lastUpdated 2026-12-15 (supported_languages moved to features/translation). Earlier 2026-12-14 (DR-3: callRequirePinNow — the "Require PIN for calls" answer as known now, true while the
+/// @lastUpdated 2026-12-30 (F-33: callAlwaysRelayForCall(), what a call reads). Earlier 2026-12-15 (supported_languages moved to features/translation). Earlier 2026-12-14 (DR-3: callRequirePinNow — the "Require PIN for calls" answer as known now, true while the
 ///              stored value is not known; the app lock uses it to keep the in-app incoming screen off the lock).
 ///              Earlier 2026-12-08 (a notification nobody chose a level for shows the name only — with or without an app passcode, W-18). Earlier 2026-12-01 (SC-44 §3.1: read receipts, typing indicators and link previews are persisted and read with
 ///              *ForUse() — off while unreadable; the "Push Notifications" switch is gone (D2: the OS setting)).
@@ -30,6 +30,7 @@
 ///  - setPreferredLanguage(): translation target-language setting (persisted to secure_storage)
 ///  - setCallAlwaysRelay(): VoIP call IP anonymization — force TURN relay (persisted)
 ///  - setCallRequirePin(): require PIN on call accept — default false (Signal UX)
+///  - callAlwaysRelayForCall(): the stored value for a call — true while it cannot be read
 ///  - callRequirePinForCall(): the stored value for a call — true while it cannot be read
 ///  - callRequirePinNow: that value as known now, without waiting (DR-3)
 ///  - setAutoLockSeconds(): auto-lock delay after the app goes to the background (default 60 s)
@@ -241,14 +242,34 @@ class SettingsNotifier extends StateNotifier<SettingsState> {
   /// relay (call_service.dart:196). Default false (prefer P2P, low
   /// latency + zero TURN load).
   Future<void> setCallAlwaysRelay(bool enabled) async {
+    _callAlwaysRelayKnown = true;
     state = state.copyWith(callAlwaysRelay: enabled);
     await _storage.storeCallAlwaysRelay(enabled);
   }
 
-  /// Load persisted callAlwaysRelay at app startup. Keeps default false if none saved.
+  /// True once [SettingsState.callAlwaysRelay] holds the stored value (or one
+  /// the user set) rather than the default.
+  bool _callAlwaysRelayKnown = false;
+
+  /// Whether this call hides this phone's address (F-33). Waits for the stored
+  /// value, as [callRequirePinForCall] does; while the store cannot be read
+  /// the answer is true: a relayed call works, an address shown stays shown.
+  Future<bool> callAlwaysRelayForCall() async {
+    if (!_callAlwaysRelayKnown) await _loadCallAlwaysRelay();
+    return !_callAlwaysRelayKnown || state.callAlwaysRelay;
+  }
+
+  /// Load persisted callAlwaysRelay. Absent = off. A read error leaves the
+  /// value unknown (see [callAlwaysRelayForCall]).
   Future<void> _loadCallAlwaysRelay() async {
-    final stored = await _storage.getCallAlwaysRelay();
-    if (!mounted) return;
+    final bool stored;
+    try {
+      stored = await _storage.getCallAlwaysRelay();
+    } catch (_) {
+      return;
+    }
+    if (!mounted || _callAlwaysRelayKnown) return;
+    _callAlwaysRelayKnown = true;
     if (stored != state.callAlwaysRelay) {
       state = state.copyWith(callAlwaysRelay: stored);
     }

@@ -3,7 +3,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-04-17
-/// @lastUpdated 2026-12-11 (QA-12: Cancel and Call — showIfNeeded() says whether the call may go ahead; Cancel keeps nothing). Earlier 2026-11-20 (comment: the GMK store it cites is gone). Earlier 2026-08-05 (secure-storage backend aligned to the app-wide config — AndroidOptions(encryptedSharedPreferences: true) + IOSOptions(first_unlock_this_device) — replacing the bare FlutterSecureStorage() legacy backend that loses the ack flag on reload and risks collateral prefs-file sharing, same class as the GMK loss fixed in b413dee). Earlier 2026-04-26 (header + inline English translation; UI: English)
+/// @lastUpdated 2026-12-30 (a secure store that fails shows the dialog again instead of stopping the call). Earlier 2026-12-11 (QA-12: Cancel and Call — showIfNeeded() says whether the call may go ahead; Cancel keeps nothing). Earlier 2026-11-20 (comment: the GMK store it cites is gone). Earlier 2026-08-05 (secure-storage backend aligned to the app-wide config — AndroidOptions(encryptedSharedPreferences: true) + IOSOptions(first_unlock_this_device) — replacing the bare FlutterSecureStorage() legacy backend that loses the ack flag on reload and risks collateral prefs-file sharing, same class as the GMK loss fixed in b413dee). Earlier 2026-04-26 (header + inline English translation; UI: English)
 ///
 /// @functions
 ///  - VoipPolicyDialog.showIfNeeded(): show once after checking flutter_secure_storage flag; true when the
@@ -21,19 +21,17 @@ class VoipPolicyDialog extends StatelessWidget {
   /// policy was acknowledged before; otherwise the dialog decides — "Call"
   /// (acknowledged, kept) or "Cancel" (no call, nothing kept).
   static Future<bool> showIfNeeded(BuildContext context) async {
-    // Use the app-wide secure-storage backend (encryptedSharedPreferences on
-    // Android, first_unlock_this_device on iOS). A bare FlutterSecureStorage()
-    // falls back to the legacy Android backend, which loses values across
-    // reload/reinstall AND shares the default prefs file with the AndroidX
-    // store — risking collateral loss of other keys. Same class of bug that
-    // wiped the v1 group name keys (commit b413dee).
+    // The options of the app-wide store (secure_storage.dart): the Android
+    // store refuses any other.
     const storage = FlutterSecureStorage(
       aOptions: AndroidOptions(encryptedSharedPreferences: true),
       iOptions: IOSOptions(
         accessibility: KeychainAccessibility.first_unlock_this_device,
       ),
     );
-    final acknowledged = await storage.read(key: _storageKey);
+    // A store that cannot be read or written costs one more dialog, not the
+    // call.
+    final acknowledged = await storage.read(key: _storageKey).catchError((Object _) => null);
     if (acknowledged == 'true') return true;
     if (!context.mounted) return false;
     final go = await showDialog<bool>(
@@ -42,7 +40,7 @@ class VoipPolicyDialog extends StatelessWidget {
       builder: (_) => const VoipPolicyDialog(),
     );
     if (go != true) return false;
-    await storage.write(key: _storageKey, value: 'true');
+    await storage.write(key: _storageKey, value: 'true').catchError((Object _) {});
     return true;
   }
 

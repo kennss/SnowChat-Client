@@ -9,7 +9,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-12-20
-/// @lastUpdated 2026-12-22 (the session store of builds up to 1031 goes with its temporary files). Earlier 2026-12-20 (code re-review R2-1 / N2 / N3: the erase of a store that cannot list its keys saves the
+/// @lastUpdated 2026-12-30 (comment: a keyless database file is set aside by the next open, not deleted). Earlier 2026-12-22 (the session store of builds up to 1031 goes with its temporary files). Earlier 2026-12-20 (code re-review R2-1 / N2 / N3: the erase of a store that cannot list its keys saves the
 ///              device-level values to a file first (savedDeviceKeysFileName, written to a temporary name and renamed),
 ///              and deletes the file only after the marker and those values were written back and read back; the
 ///              secure-storage step restores what the file holds (keys that are absent) before it erases, and
@@ -35,7 +35,7 @@
 ///
 /// Notes:
 ///  - A database file that cannot be deleted is not a failure once its key is gone (crypto-erasure, the
-///    rule of encrypted_database.dart): the next open deletes keyless files. The key is checked.
+///    rule of encrypted_database.dart): the next open sets keyless files aside. The key is checked.
 ///  - The attachments are plaintext: the folder must be empty.
 ///  - Android's FCM token is deleted best effort (3 s): offline it stays, and the server clears it when the next
 ///    account registers it (design §3.2). Cancelling the notifications is best effort too (3 s): they name no one
@@ -244,8 +244,7 @@ class AccountStorageWipe {
       left.add('database');
     }
     final docs = await _documentsDirectory();
-    final attachments = Directory(p.join(docs.path, AttachmentStorage.directoryName));
-    if (attachments.existsSync() && attachments.listSync(followLinks: false).isNotEmpty) {
+    if (AttachmentStorage.directories(docs.path).any((d) => d.listSync(followLinks: false).isNotEmpty)) {
       left.add('attachments');
     }
     if (await _sessionStore().hasFiles()) left.add('session store');
@@ -281,14 +280,14 @@ class AccountStorageWipe {
 
   Future<void> _emptyAttachments() async {
     final docs = await _documentsDirectory();
-    final dir = Directory(p.join(docs.path, AttachmentStorage.directoryName));
-    if (!dir.existsSync()) return;
     var failures = 0;
-    for (final entity in dir.listSync(followLinks: false)) {
-      try {
-        entity.deleteSync(recursive: true);
-      } catch (_) {
-        failures++;
+    for (final dir in AttachmentStorage.directories(docs.path)) {
+      for (final entity in dir.listSync(followLinks: false)) {
+        try {
+          entity.deleteSync(recursive: true);
+        } catch (_) {
+          failures++;
+        }
       }
     }
     if (failures > 0) throw FileSystemException('$failures attachment(s) not deleted');

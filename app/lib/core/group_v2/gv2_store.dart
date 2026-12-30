@@ -9,7 +9,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-11-13
-/// @lastUpdated 2026-12-11 (QA-8: departedName() — the name of a member an advance took out, kept in memory for the system lines written right after). Earlier 2026-12-09 (Gv2MemberCheckResult.orgProof — §6.4). Earlier 2026-12-09 (markMoved() / setMovingTo() / startingOver(): "start over", §6.6; watchInviterChecks(): for each waiting invite whose inviter this device has checked, the name it joined the group with when confirmed — the invite list waits for the check and shows the name instead of a short snowId). Earlier 2026-12-08 (advance() records the accounts a REMOVE took out — removedByRemove, gv2_removed_accounts; gv2KindOfRow(): a row's group kind; change notice v2: advance() keeps the entry of the new head — headEntry — and replaceEndorsements() the response the endorsements came from; title format v2: the row keeps the last VALID title — title and validTitlePayload change only when a new title opens, decodes and names the group kind of the master key, and stay through dropState and a new invite; member checks record the join name). Earlier 2026-11-21 (forgetGone(); P5.6: pruneOld() — log points and key records that only grew; a group no longer this account's sheds its keys, key records, endorsements and old points; setMyKeyRevision records when the own key was made; saveBackupState: writeDueAtMs — the delayed backup write). Earlier 2026-11-20 (liftFreeze(); markChangeSent() / clearChangeSent(); markSynced() settles a change sent before the sync started)
+/// @lastUpdated 2026-12-30 (F-25: gv2MayStartOver, mayStartOver, clearMoved — one rule for who may start a group over). Earlier 2026-12-11 (QA-8: departedName() — the name of a member an advance took out, kept in memory for the system lines written right after). Earlier 2026-12-09 (Gv2MemberCheckResult.orgProof — §6.4). Earlier 2026-12-09 (markMoved() / setMovingTo() / startingOver(): "start over", §6.6; watchInviterChecks(): for each waiting invite whose inviter this device has checked, the name it joined the group with when confirmed — the invite list waits for the check and shows the name instead of a short snowId). Earlier 2026-12-08 (advance() records the accounts a REMOVE took out — removedByRemove, gv2_removed_accounts; gv2KindOfRow(): a row's group kind; change notice v2: advance() keeps the entry of the new head — headEntry — and replaceEndorsements() the response the endorsements came from; title format v2: the row keeps the last VALID title — title and validTitlePayload change only when a new title opens, decodes and names the group kind of the master key, and stay through dropState and a new invite; member checks record the join name). Earlier 2026-11-21 (forgetGone(); P5.6: pruneOld() — log points and key records that only grew; a group no longer this account's sheds its keys, key records, endorsements and old points; setMyKeyRevision records when the own key was made; saveBackupState: writeDueAtMs — the delayed backup write). Earlier 2026-11-20 (liftFreeze(); markChangeSent() / clearChangeSent(); markSynced() settles a change sent before the sync started)
 ///
 /// @functions
 ///  - Gv2Store.group() / groups() / watchGroups() / watchGroup(): group rows
@@ -26,7 +26,9 @@
 ///  - Gv2Store.memberRows() / pendingInvites() / membersToCheck() /
 ///    confirmedMembers() / member() / memberBySnowId() / myRole() /
 ///    watchMemberRows() / watchPendingInvites(): member and invite rows
-///  - Gv2Store.markMoved(): a group was started over (its moved notice)
+///  - gv2MayStartOver() / Gv2Store.mayStartOver(): who may start a group over — one rule for the sender, the
+///    receiver of the moved notice and the screen (F-25)
+///  - Gv2Store.markMoved() / clearMoved(): a group was started over (its moved notice) / used again on this device
 ///  - Gv2Store.setMovingTo() / startingOver(): the groups this account is starting over
 ///  - Gv2Store.watchInviterChecks(): groupId → the confirmed join name (or
 ///    null) of the inviter, for invites whose inviter has been checked
@@ -90,6 +92,20 @@ import 'gv2_keys.dart';
 import 'gv2_payloads_v2.dart';
 
 part 'gv2_store.g.dart';
+
+/// Whether member [who] (its ciphertext) may start its group over (design
+/// 2026-12-08 §6.6): the owner or an admin; any member when no other owner or
+/// admin can be reached. `reachable`: confirmed and reachable as this device
+/// sees it — this account itself always is.
+bool gv2MayStartOver(
+  Iterable<({String ciphertext, int role, bool reachable})> members, {
+  required String who,
+}) {
+  final member = members.where((m) => m.ciphertext == who).firstOrNull;
+  if (member == null) return false;
+  if (member.role >= gv2RoleAdmin) return true;
+  return !members.any((m) => m.ciphertext != who && m.role >= gv2RoleAdmin && m.reachable);
+}
 
 /// The stored anchor is not the one the caller worked from, or the state does
 /// not match it. Nothing was written; the caller reloads and decides again.
@@ -827,9 +843,32 @@ class Gv2Store extends DatabaseAccessor<SnowDatabase> with _$Gv2StoreMixin {
         });
   }
 
-  /// Record that [snowId] — a confirmed member, or this account — started
-  /// [groupId] over (its moved notice, design 2026-12-08 §6.6): nothing is
-  /// written there any more. A later notice names its own sender.
+  /// Whether the member behind [ciphertext] may start [groupId] over, as
+  /// this device sees the group now ([gv2MayStartOver]).
+  Future<bool> mayStartOver(String groupId, String ciphertext) async {
+    final mine = (await group(groupId))?.myCiphertext;
+    return gv2MayStartOver([
+      for (final m in await memberRows(groupId))
+        (
+          ciphertext: m.ciphertext,
+          role: m.role,
+          reachable: m.ciphertext == mine ||
+              (m.checkState == Gv2MemberCheckState.confirmed && m.reach == Gv2Reach.ok),
+        ),
+    ], who: ciphertext);
+  }
+
+  /// The user goes on with [groupId], which a moved notice had closed: on
+  /// this device only (F-25).
+  Future<void> clearMoved(String groupId) async {
+    await (update(gv2Groups)..where((g) => g.groupId.equals(groupId)))
+        .write(const Gv2GroupsCompanion(movedBySnowId: Value(null)));
+  }
+
+  /// Record that [snowId] — a member who may ([mayStartOver]), or this
+  /// account — started [groupId] over (its moved notice, design 2026-12-08
+  /// §6.6): nothing is written there any more. A later notice names its own
+  /// sender.
   Future<void> markMoved(String groupId, String snowId) async {
     await (update(gv2Groups)..where((g) => g.groupId.equals(groupId)))
         .write(Gv2GroupsCompanion(movedBySnowId: Value(snowId)));

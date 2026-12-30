@@ -3,7 +3,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-03-29
-/// @lastUpdated 2026-12-22 (design 2026-12-22-audit-fixes-design §3.1: the message queue and the session manager are woken on resume and on every socket connect). Earlier 2026-12-22 (the Signal layer writes its own state: DriftSignalStateStore, OldSignalStore; sessionStoreProvider is gone). Earlier 2026-12-20 (the idle call notifier's stand-in is UnavailableCallService (core/call/unavailable_call_service.dart),
+/// @lastUpdated 2026-12-30 (F-07: a message database that does not open is a start-up outcome; secure storage is purged as a fresh install only when the phone holds no message database). Earlier 2026-12-22 (design 2026-12-22-audit-fixes-design §3.1: the message queue and the session manager are woken on resume and on every socket connect). Earlier 2026-12-22 (the Signal layer writes its own state: DriftSignalStateStore, OldSignalStore; sessionStoreProvider is gone). Earlier 2026-12-20 (the idle call notifier's stand-in is UnavailableCallService (core/call/unavailable_call_service.dart),
 ///              every member written out — the old _UnavailableCallService forwarded unknown members to a throwing
 ///              noSuchMethod, so reconnectingEvents (added 2026-12-17) threw when _IdleCallNotifier subscribed: no
 ///              session = callProvider failed = an ErrorWidget over the lock's keypad, found in the emulator test of
@@ -184,7 +184,7 @@ import '../core/crypto/sealed_sender.dart';
 import '../core/crypto/sender_certificate_manager.dart';
 import '../features/chat/providers/expiring_message_manager.dart';
 import '../features/chat/providers/mark_read_helper.dart';
-import '../core/group_v2/gv2_outbox.dart' show Gv2MessageSent;
+import '../core/group_v2/gv2_outbox.dart' show Gv2MessageGivenUp;
 import '../core/group_v2/gv2_pairwise_crypto.dart';
 import '../core/group_v2/gv2_runtime.dart';
 import '../core/group_v2/gv2_trusted_keys.dart';
@@ -263,33 +263,7 @@ Future<void> ensureFreshInstallSecureStoragePurge(
 Future<void> _runFreshInstallSecureStoragePurge(
     SecureStorageService secureStorage) async {
   try {
-    final docsDir = await getApplicationDocumentsDirectory();
-    final markerFile = File(p.join(docsDir.path, 'install_marker'));
-    if (!await markerFile.exists()) {
-      // Marker missing ⇒ app documents dir was wiped ⇒ fresh install.
-      // Before we let appStartup observe stale identity, purge secure
-      // storage. On Android this is a no-op (secure storage is already
-      // empty after uninstall). On iOS this is the actual cleanup.
-      try {
-        await secureStorage.deleteAll();
-        debugPrint('[AppStartup] Fresh install detected — '
-            'secure storage purged (iOS Keychain cleanup)');
-      } catch (e) {
-        debugPrint('[AppStartup] deleteAll during fresh-install '
-            'cleanup failed (non-fatal): ${errorLabel(e)}');
-      }
-      // Write the marker so subsequent launches are recognised as normal
-      // restarts, not fresh installs.
-      try {
-        await markerFile.writeAsString(
-          DateTime.now().toUtc().toIso8601String(),
-          flush: true,
-        );
-      } catch (e) {
-        debugPrint('[AppStartup] install_marker write failed '
-            '(non-fatal): ${errorLabel(e)}');
-      }
-    }
+    await purgeIfFreshInstall(secureStorage, (await getApplicationDocumentsDirectory()).path);
   } catch (e) {
     // path_provider itself failing is rare; proceed without cleanup rather
     // than blocking onboarding. Real fresh-install still behaves correctly
@@ -300,18 +274,63 @@ Future<void> _runFreshInstallSecureStoragePurge(
   }
 }
 
+/// Purge secure storage when this is the first start of an install. The
+/// marker file being away is not enough to say so (F-07: a first start that
+/// could not write it made the second one erase the account): the documents
+/// folder of a fresh install holds no message database either.
+@visibleForTesting
+Future<void> purgeIfFreshInstall(SecureStorageService secureStorage, String documentsPath) async {
+  final markerFile = File(p.join(documentsPath, 'install_marker'));
+  if (!await markerFile.exists()) {
+    if (Directory(EncryptedDatabasePaths(documentsPath).directory).existsSync()) {
+      debugPrint('[AppStartup] install marker missing on an install in use — written again, nothing purged');
+    } else {
+      // Before we let appStartup observe stale identity, purge secure
+      // storage. On Android this is a no-op (secure storage is already
+      // empty after uninstall). On iOS this is the actual cleanup.
+      try {
+        await secureStorage.deleteAll();
+        debugPrint('[AppStartup] Fresh install detected — '
+            'secure storage purged (iOS Keychain cleanup)');
+      } catch (e) {
+        // Without the marker the next start purges again.
+        debugPrint('[AppStartup] deleteAll during fresh-install '
+            'cleanup failed (non-fatal): ${errorLabel(e)}');
+        return;
+      }
+    }
+    // Write the marker so subsequent launches are recognised as normal
+    // restarts, not fresh installs.
+    try {
+      await markerFile.writeAsString(
+        DateTime.now().toUtc().toIso8601String(),
+        flush: true,
+      );
+    } catch (e) {
+      debugPrint('[AppStartup] install_marker write failed '
+          '(non-fatal): ${errorLabel(e)}');
+    }
+  }
+}
+
 // --- App startup initialization ---
 /// What app startup came to.
 enum AppStartupOutcome {
   /// Started: the router, calls and notification taps may be wired.
   ready,
 
-  /// The device keychain could not be read (iOS before the first unlock
-  /// after a boot — BFU). The app shows a content-free waiting screen and
-  /// runs startup again when protected data becomes available or the app
-  /// resumes; it never goes to /welcome from here (that would offer to
-  /// create an account over an existing one).
+  /// Secure storage could not be read: iOS before the first unlock after a
+  /// boot (BFU), Android when its key store fails. The app shows a
+  /// content-free waiting screen and runs startup again when protected data
+  /// becomes available, the app resumes or (Android) by itself; it never goes
+  /// to /welcome from here (that would offer to create an account over an
+  /// existing one).
   waitingForUnlock,
+
+  /// F-07: the account's message database does not open. Nothing was changed;
+  /// the app shows DatabaseDamagedScreen, where the user tries again or
+  /// starts with an empty message store.
+  databaseDamaged,
 
   /// Account-switch isolation §4.4: a wipe a dead process left could not be
   /// finished. The app shows only the wipe's error screen; its Try again runs
@@ -522,6 +541,18 @@ final appStartupProvider = FutureProvider<AppStartupOutcome>((ref) async {
     debugPrint('[AppStartup] restore mark unreadable (${e.runtimeType}) — '
         'waiting for the device unlock');
     return AppStartupOutcome.waitingForUnlock;
+  }
+
+  // F-07: the account's message database opens before anything of the account
+  // runs — a login and the E2EE setup on an empty store would replace keys the
+  // damaged one still holds. Any other failure is met by the later queries.
+  try {
+    await ref.read(snowDatabaseProvider).customSelect('SELECT 1').get();
+  } on DatabaseDamagedException catch (e) {
+    debugPrint('[AppStartup] the message database does not open (${e.reason})');
+    return AppStartupOutcome.databaseDamaged;
+  } catch (e) {
+    debugPrint('[AppStartup] message database not opened yet: ${errorLabel(e)}');
   }
 
   // Account-switch isolation §4.1: the identity hosted here owns this phone's
@@ -1014,8 +1045,8 @@ QueryExecutor _openDb(SecureStorageService storage) {
   );
 }
 
-/// Delete the encrypted drift database (+ WAL/SHM, quarantine and legacy
-/// plaintext files) and THEN its key. Used by the app-reset / account-delete
+/// Delete the encrypted drift database (+ WAL/SHM, the copies set aside and
+/// legacy plaintext files) and THEN its key. Used by the app-reset / account-delete
 /// flow so that a newly created identity does NOT inherit the previous
 /// account's conversations and messages. The SnowDatabase connection must be
 /// close()d BEFORE calling this; afterwards invalidate [snowDatabaseProvider]
@@ -1838,12 +1869,13 @@ final gv2RuntimeProvider = Provider<Gv2Runtime?>((ref) {
   // once; without one it is fetched here, so this phone shows no
   // notification of its own message.
   final sent = runtime.sendEvents.listen((event) {
-    if (event is Gv2MessageSent && !socket.isConnected) {
+    if (event is! Gv2MessageGivenUp && !socket.isConnected) {
       unawaited(queue.fetchPending());
     }
   });
   // What became of the messages this account queued (the row of a message
-  // the server took reads "sent", one that will never go reads "failed" —
+  // the server took reads "sent", one that will never go reads "failed", one
+  // that missed members to the end "partly_sent" —
   // a group shows no "delivered", design §12) is written by the sink in the
   // outbox's own transaction (Gv2AppMessageSink.outgoing).
   // What waited — on the server while this was not running, and on this
@@ -2177,7 +2209,6 @@ class _IdleCallNotifier extends CallNotifier {
   @override
   Future<void> startCall({
     required String recipientSnowchatId,
-    required bool alwaysRelay,
     String? remoteDisplayName,
   }) async {
     throw StateError(

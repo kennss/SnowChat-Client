@@ -98,7 +98,6 @@ class CallState {
   final bool isMuted;
   final bool isSpeakerOn;
   final String? sas;                 // 4자리 안전번호
-  final bool alwaysRelay;
 }
 ```
 
@@ -339,3 +338,4 @@ VoIP UI 관련 PR 시 다음을 모두 확인:
 | 2026-12-19 | P4 통합 리뷰 반영: V3는 시스템 UI 없는 기록(어느 경로가 먼저 보고했든) 또는 앱이 보일 때의 `failed` — take로 읽은 통화도(§3.2), `showIncoming`의 busy·alreadyEnded·failed 처리(M-1), 창 id = callId(F-1), DR-8은 기록의 `answered`(F-2), D-22 한 규칙(F-3), 강제 음소거(F-4), PIN 대기 만료는 통화를 끝냄(L-2). 정책: `core/call/CLAUDE.md` 2026-12-19. |
 | 2026-12-19 | P4 — `flutter_native_callkit`: V3는 CallKit이 거절한 보고만(§3.2, 타이머 없음), 앱 안 Accept는 `answer` 먼저, 연결음·busy tone은 플러그인(§3.3·§3.5, D-25), 음소거·스피커는 양 플랫폼 기록 경유(seq, D-20), 시스템 기록의 끝은 처리 뒤 확인·D-22 리셋은 call_end, `setCallOverKeyguard` 호출 삭제(Android 콜드 거절 뒤 `moveTaskToBack`). 정책: `core/call/CLAUDE.md` 2026-12-19. |
 | 2026-11-23 | 설정 "Show caller name on calls"(Privacy, 기본 켜짐, `call_show_caller_name`) — 시스템 통화 화면(CallKit/Telecom/알림)에 이 기기가 아는 이름을 붙일지. `CallNotifier`가 결정한다: 모든 창은 익명으로 뜨고, 초대 복호 뒤 켜져 있으면 그 통화의 창(PushKit nonce, FCM/소켓 callId)마다 `CallKitManager.updateCallerName` 한 번(`_nameSystemCallWindow`); 꺼지면 아무것도 보내지 않는다. 설정은 `SettingsNotifier.callShowCallerNameForCall`로 통화마다 읽는다(저장값을 기다림, 못 읽으면 꺼짐). iOS 발신 창 이름도 같은 결정(`CallService.startCall(systemCallName:)`). 앱 안 화면은 늘 이름을 보인다. 정책: `core/call/CLAUDE.md` §2.6.1. |
+| 2026-12-30 | F-33 — 화면은 중계 설정을 넘기지 않는다: `startCall`·`acceptInAppCall`에 인자가 없고 `CallState.alwaysRelay`는 없어졌다. `CallNotifier`가 걸거나 받을 때 `SettingsNotifier.callAlwaysRelayForCall`을 읽는다. 정책: `core/call/CLAUDE.md` §8.1. |

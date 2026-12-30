@@ -9,7 +9,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-11-20
-/// @lastUpdated 2026-12-15 (a member's sheet offers Report for another member's account — the report screen with that
+/// @lastUpdated 2026-12-30 (F-25: a group closed by a moved notice can be used again on this phone). Earlier 2026-12-15 (a member's sheet offers Report for another member's account — the report screen with that
 ///              member's messages in this group, design 2026-12-15-app-review-1028 §4.1; the sheet opens for any other
 ///              member with an account, not only when an admin action applies). Earlier 2026-12-11 (QA-18: the group name and its pencil are one tap target with a screen-reader label; QA-31: an invitee whose account no longer exists reads so, in red, with Take back).
 ///              Earlier 2026-12-11 (a join request shows the requester's organisation status, and inviting one the organisation
@@ -1159,6 +1159,20 @@ class _Gv2GroupInfoScreenState extends ConsumerState<Gv2GroupInfoScreen> {
               style: TextStyle(color: SnowColors.textTertiary, fontSize: 12),
             ),
             onTap: () => context.push('/create-group?startOver=${widget.groupId}'),
+          ),
+        // F-25: a moved notice that should not have closed this group here.
+        if (group.canUseAgain)
+          ListTile(
+            leading: const Icon(Icons.undo_rounded, color: SnowColors.primary),
+            title: Text(
+              community ? 'Use this community again' : 'Use this group again',
+              style: const TextStyle(color: SnowColors.primary),
+            ),
+            subtitle: const Text(
+              'Opens it on this phone. The other members are not told.',
+              style: TextStyle(color: SnowColors.textTertiary, fontSize: 12),
+            ),
+            onTap: _busy ? null : () => _run((groups) => groups.useAgain(widget.groupId)),
           ),
         if (group.canLeave && community)
           _action(

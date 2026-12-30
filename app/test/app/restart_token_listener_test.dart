@@ -14,7 +14,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-12-19
-/// @lastUpdated 2026-12-19 (review 9: R9-1, R9-D1 and R9-D2 — merged from token_handler_review9_test.dart, with the
+/// @lastUpdated 2026-12-30 (app 1033: one start at a time behind the waiting screen; a question about the message store goes while startup runs). Earlier 2026-12-19 (review 9: R9-1, R9-D1 and R9-D2 — merged from token_handler_review9_test.dart, with the
 ///              R9-1 case and the failed-login variant of R9-D2 added).
 ///              Earlier 2026-12-19 (review 8: the socket's security alert (securityAlertListenerProvider) — one subscription
 ///              per container however many builds, cancelled by a restart; each container has its own SocketManager and
@@ -35,6 +35,7 @@
 library;
 
 import 'dart:async';
+import 'dart:io';
 
 import 'package:fake_async/fake_async.dart';
 import 'package:flutter/material.dart';
@@ -43,10 +44,12 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:go_router/go_router.dart';
 import 'package:snowchat/app/app.dart';
+import 'package:snowchat/app/database_damaged_screen.dart';
 import 'package:snowchat/app/pending_navigation.dart';
 import 'package:snowchat/app/providers.dart';
 import 'package:snowchat/app/restart_widget.dart';
 import 'package:snowchat/app/router.dart';
+import 'package:snowchat/app/startup_waiting_screen.dart';
 import 'package:snowchat/core/call/call_service.dart';
 import 'package:snowchat/core/call/voip_push_service.dart';
 import 'package:snowchat/core/crypto/identity_manager.dart';
@@ -63,6 +66,7 @@ import 'package:snowchat/features/group/providers/gv2_group_provider.dart';
 import 'package:snowchat/app/push_tap_routing.dart';
 
 import '../core/crypto/identity_test_support.dart';
+import '../core/storage/documents_directory.dart';
 import '../features/call/fake_call_kit.dart';
 
 /// The TokenManager of one container: the test emits its events.
@@ -367,6 +371,78 @@ void main() {
     tokens.last.controller.add(TokenEvent.expiredHard(reason: 'after the replacement'));
     await tester.pumpAndSettle();
     expect(identity.checks, checks, reason: 'no recovery while another phone holds the account');
+  });
+
+  testWidgets('a start that runs again is not started a second time beside it (app 1033)', (tester) async {
+    var starts = 0;
+    final slow = Completer<AppStartupOutcome>();
+    await tester.pumpWidget(ProviderScope(
+      overrides: [
+        appStartupProvider.overrideWith((ref) async {
+          starts++;
+          return starts == 1 ? AppStartupOutcome.waitingForUnlock : slow.future;
+        }),
+        tokenManagerProvider.overrideWith((ref) => _Tokens()),
+        ..._commonOverrides(identity, storage),
+      ],
+      child: const SnowChatApp(),
+    ));
+    await tester.pumpAndSettle();
+    expect(find.byType(StartupWaitingScreen), findsOneWidget);
+
+    Future<void> comeBack() async {
+      for (final s in [AppLifecycleState.inactive, AppLifecycleState.resumed]) {
+        tester.binding.handleAppLifecycleStateChanged(s);
+        await tester.pump();
+      }
+      await tester.pump(); // the provider is read again in the next frame
+    }
+
+    await comeBack();
+    expect(starts, 2);
+    expect(find.byType(StartupWaitingScreen), findsOneWidget);
+    await comeBack();
+    await comeBack();
+    expect(starts, 2, reason: 'the second one is still reading');
+
+    slow.complete(AppStartupOutcome.waitingForUnlock);
+    await tester.pumpAndSettle();
+    await comeBack();
+    expect(starts, 3, reason: 'it ended: the next cue reads again');
+  });
+
+  testWidgets('starting with no messages: the question goes while startup runs, so it cannot be answered twice',
+      (tester) async {
+    final docs = useScratchDocuments();
+    final store = File('${docs.path}/snowchat_db/snowchat.db')..createSync(recursive: true);
+    var starts = 0;
+    final slow = Completer<AppStartupOutcome>();
+    await tester.pumpWidget(ProviderScope(
+      overrides: [
+        appStartupProvider.overrideWith((ref) async {
+          starts++;
+          return starts == 1 ? AppStartupOutcome.databaseDamaged : slow.future;
+        }),
+        tokenManagerProvider.overrideWith((ref) => _Tokens()),
+        ..._commonOverrides(identity, storage),
+      ],
+      child: const SnowChatApp(),
+    ));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('database_damaged_start_empty')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('database_damaged_confirm')));
+    for (var i = 0; i < 10; i++) {
+      await tester.pump(const Duration(milliseconds: 100));
+    }
+    expect(starts, 2);
+    expect(store.existsSync(), isFalse, reason: 'set aside');
+    expect(find.byType(DatabaseDamagedScreen), findsNothing);
+    expect(find.byType(CircularProgressIndicator), findsOneWidget);
+
+    slow.complete(AppStartupOutcome.databaseDamaged);
+    await tester.pumpAndSettle();
+    expect(find.byType(DatabaseDamagedScreen), findsOneWidget, reason: 'asked anew about the new run');
   });
 
   testWidgets('Reset App: the closed container recovers nothing; the restarted one handles its own expiredHard',

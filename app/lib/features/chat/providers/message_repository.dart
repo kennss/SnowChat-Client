@@ -3,7 +3,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-04-01
-/// @lastUpdated 2026-12-22 (downloads belong to AttachmentDownloader and removals to message_removal.dart: a resumed download was stored without its key (audit P-01), and a deleted message left its file behind (P-09)). Earlier 2026-11-22 (no account or conversation id in a log line — logRef). Earlier 2026-11-22 (no message-status listener: the status of an outgoing 1:1 message is the
+/// @lastUpdated 2026-12-30 (F-02: partly_sent). Earlier 2026-12-22 (downloads belong to AttachmentDownloader and removals to message_removal.dart: a resumed download was stored without its key (audit P-01), and a deleted message left its file behind (P-09)). Earlier 2026-11-22 (no account or conversation id in a log line — logRef). Earlier 2026-11-22 (no message-status listener: the status of an outgoing 1:1 message is the
 ///              1:1 outbox's — it maps the server's status events, which name the random wire id, back
 ///              to its message (DirectOutbox) — and a v2 group's is its outbox's; startSocketListeners,
 ///              onMessageStatusChanged, parseStatus, updateOutgoingStatusWithAttachment, dispose() and the unused
@@ -417,6 +417,8 @@ class MessageRepository {
       case 'read_by_recipient':
       case 'read':
         return MessageStatus.read;
+      case 'partly_sent':
+        return MessageStatus.partlySent;
       case 'failed':
         return MessageStatus.failed;
       case 'decryption_failed':

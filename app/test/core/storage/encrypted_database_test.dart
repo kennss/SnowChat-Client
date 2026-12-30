@@ -8,7 +8,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-11-11
-/// @lastUpdated 2026-12-14 (DR-11: keyStatementFailure)
+/// @lastUpdated 2026-12-30 (F-07: a database that does not open). Earlier 2026-12-14 (DR-11: keyStatementFailure)
 ///
 /// @functions
 ///  - _TestDb: minimal drift database for the executor tests
@@ -21,9 +21,13 @@ import 'dart:io';
 import 'package:drift/drift.dart';
 import 'package:drift/native.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:snowchat/core/crypto/identity_manager.dart';
 import 'package:snowchat/core/storage/database_key_manager.dart';
 import 'package:snowchat/core/storage/encrypted_database.dart';
+import 'package:snowchat/core/storage/local_file_protection.dart';
 import 'package:sqlite3/sqlite3.dart' as sql;
+
+import '../crypto/identity_test_support.dart';
 
 class _TestDb extends GeneratedDatabase {
   _TestDb(super.executor);
@@ -56,10 +60,10 @@ void main() {
           DbOpenFailureAction.deleteLegacyPlaintext);
     });
 
-    test('NOTADB on ciphertext → quarantine (never delete)', () {
+    test('NOTADB on ciphertext → keep (never delete)', () {
       expect(classifyOpenFailure(List<int>.generate(16, (i) => 255 - i)),
-          DbOpenFailureAction.quarantine);
-      expect(classifyOpenFailure(const []), DbOpenFailureAction.quarantine);
+          DbOpenFailureAction.keep);
+      expect(classifyOpenFailure(const []), DbOpenFailureAction.keep);
     });
 
     test('a real plaintext sqlite3 file is classified as legacy', () {
@@ -124,8 +128,129 @@ void main() {
     expect(paths.databaseFiles, contains('/docs/snowchat_db/snowchat.db-shm'));
     expect(paths.legacyPlaintextFiles, contains('/docs/snowchat.db'));
     expect(paths.legacyPlaintextFiles, isNot(contains(paths.database)));
-    expect(paths.quarantineFiles.first,
-        '/docs/snowchat_db/snowchat.db.undecryptable');
+    expect(paths.setAsideFiles(), isEmpty);
+  });
+
+  group('a database that does not open (F-07)', () {
+    late EncryptedDatabasePaths paths;
+    late InMemorySecureStorage storage;
+    final key = 'ab' * 32;
+
+    setUp(() {
+      final docs = Directory.systemTemp.createTempSync('damaged_db');
+      addTearDown(() => docs.deleteSync(recursive: true));
+      paths = EncryptedDatabasePaths(docs.path);
+      Directory(paths.directory).createSync();
+      storage = InMemorySecureStorage();
+    });
+
+    void make(String text) {
+      final db = sql.sqlite3.open(paths.database);
+      encryptedConnectionSetup(key)(db);
+      db.execute('CREATE TABLE t (x TEXT)');
+      db.execute('INSERT INTO t VALUES (?)', [text]);
+      db.dispose();
+    }
+
+    void damage() {
+      final f = File(paths.database).openSync(mode: FileMode.append)..setPositionSync(100);
+      f.writeByteSync(0x55);
+      f.closeSync();
+    }
+
+    test('one damaged byte: reported, nothing moved, nothing deleted', () {
+      make('a');
+      expect(preflightExistingDatabase(paths, key), isTrue);
+      damage();
+      final before = File(paths.database).readAsBytesSync();
+      expect(preflightExistingDatabase(paths, key), isFalse);
+      expect(() => settleUnopenableDatabase(paths, hasAccount: true, reason: 'x'),
+          throwsA(isA<DatabaseDamagedException>()));
+      expect(File(paths.database).readAsBytesSync(), before);
+      expect(paths.setAsideFiles(), isEmpty);
+    });
+
+    test('a copy set aside never replaces an earlier one, not even in the same moment', () {
+      // The one copy of builds up to 1032 has no time in its name.
+      File('${paths.database}.undecryptable').writeAsStringSync('old');
+      final now = DateTime.utc(2026, 12, 30, 12);
+      final kept = <String>[];
+      for (final text in ['a', 'b', 'c']) {
+        make(text);
+        damage();
+        kept.add(String.fromCharCodes(File(paths.database).readAsBytesSync()));
+        setAsideDatabase(paths, now: now);
+        expect(File(paths.database).existsSync(), isFalse);
+      }
+      final copies = paths.setAsideFiles();
+      expect(copies, hasLength(4));
+      final contents = [for (final f in copies) String.fromCharCodes(File(f).readAsBytesSync())];
+      expect(contents, containsAll(<String>['old', ...kept]));
+    });
+
+    test('the sidecars go with their database under names SQLite finds', () {
+      File(paths.database).writeAsStringSync('db');
+      File('${paths.database}-wal').writeAsStringSync('wal');
+      setAsideDatabase(paths, now: DateTime.utc(2026, 12, 30));
+      final copy = paths.setAsideFiles().singleWhere((f) => !f.endsWith('-wal'));
+      expect(File('$copy-wal').readAsStringSync(), 'wal');
+    });
+
+    test('starting empty keeps the attachments of the messages too', () {
+      make('a');
+      damage();
+      final photos = Directory('${paths.documentsPath}/${AttachmentStorage.directoryName}')..createSync();
+      File('${photos.path}/p.jpg').writeAsStringSync('photo');
+      startWithEmptyDatabase(paths);
+      expect(File(paths.database).existsSync(), isFalse);
+      expect(paths.setAsideFiles(), hasLength(1));
+      expect(photos.existsSync(), isFalse);
+      final kept = AttachmentStorage.directories(paths.documentsPath).single;
+      expect(File('${kept.path}/p.jpg').readAsStringSync(), 'photo');
+    });
+
+    test('no key on readable storage: with an account the database stays and is reported', () async {
+      make('a');
+      final before = File(paths.database).readAsBytesSync();
+      storage.data[IdentityManager.snowIdStorageKey] = 'snow1';
+      await expectLater(settleKeylessDatabase(paths, storage), throwsA(isA<DatabaseDamagedException>()));
+      expect(File(paths.database).readAsBytesSync(), before);
+    });
+
+    test('a store that lies about being empty costs no database (F-01)', () async {
+      make('a');
+      final before = File(paths.database).readAsBytesSync();
+      await settleKeylessDatabase(paths, storage); // no key, no account: what a wipe left behind
+      expect(File(paths.setAsideFiles().single).readAsBytesSync(), before);
+    });
+
+    test('an account that cannot be read decides nothing', () async {
+      make('a');
+      storage.failReadsFor.add(IdentityManager.snowIdStorageKey);
+      await expectLater(settleKeylessDatabase(paths, storage), throwsA(isA<DatabaseKeyUnavailableException>()));
+      expect(File(paths.database).existsSync(), isTrue);
+    });
+
+    test('a plaintext database of an old build is still deleted', () async {
+      final db = sql.sqlite3.open(paths.database);
+      db.execute('CREATE TABLE t (x TEXT)');
+      db.dispose();
+      storage.data[IdentityManager.snowIdStorageKey] = 'snow1';
+      await settleKeylessDatabase(paths, storage);
+      expect(File(paths.database).existsSync(), isFalse);
+    });
+
+    test('the open can be tried again after the user decided', () async {
+      var damaged = true;
+      final db = _TestDb(RetryableLazyDatabase(() async {
+        if (damaged) throw const DatabaseDamagedException('x');
+        return NativeDatabase.memory();
+      }));
+      addTearDown(db.close);
+      await expectLater(db.customSelect('SELECT 1').get(), throwsA(isA<DatabaseDamagedException>()));
+      damaged = false;
+      await db.customSelect('SELECT 1').get();
+    });
   });
 
   group('RetryableLazyDatabase', () {

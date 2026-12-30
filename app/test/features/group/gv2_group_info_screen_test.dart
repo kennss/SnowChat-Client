@@ -14,7 +14,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-11-20
-/// @lastUpdated 2026-12-11 (QA-31: an invitee whose account no longer exists reads so; the account check is a
+/// @lastUpdated 2026-12-30 (F-25: use this group again). Earlier 2026-12-11 (QA-31: an invitee whose account no longer exists reads so; the account check is a
 ///              stand-in — accountPresenceOfProvider). Earlier 2026-12-09 (the public listing section: list, listed, waiting, withdrawing, taken down, not offered; listing links marked). Earlier 2026-12-09 (a join request row on a 320 dp screen: one-line name, avatar from the name,
 ///              Invite and Decline under it; turning one link off asks first). Earlier 2026-12-08 (the row's master key is drawn for its kind — the kind is fixed by it; a community case; an admin of a community is offered invite links). Earlier 2026-11-21 (views carry their ciphertext; P5.6: groups that cannot be read, or are not running yet). Earlier 2026-11-20
 ///
@@ -65,7 +65,7 @@ Gv2GroupRow _row({
 }) => Gv2GroupRow(
   groupId: _groupId,
   masterKey: _masterKeyOf(kind),
-  myCiphertext: 'a' * 130,
+  myCiphertext: _ct('me'),
   protocolVersion: 1,
   membership: membership,
   hold: hold,
@@ -104,8 +104,9 @@ Gv2GroupView _view({
   bool serverKeysDiffer = false,
   bool? titleKeysMatch,
   Gv2GroupKind kind = Gv2GroupKind.chat,
+  String? movedBy,
 }) => Gv2GroupView(
-  row: _row(membership: membership, hold: hold, kind: kind),
+  row: _row(membership: membership, hold: hold, kind: kind).copyWith(movedBySnowId: Value(movedBy)),
   members: [
     _member('me', role: myRole, me: true),
     if (myRole != gv2RoleOwner) _member('owner', role: gv2RoleOwner),
@@ -188,6 +189,20 @@ void main() {
     expect(find.text('This account no longer exists. Take the invite back.'), findsOneWidget);
     expect(find.text('Has not accepted yet'), findsNothing);
     expect(find.text('Take back'), findsOneWidget);
+  });
+
+  testWidgets('F-25: a group closed by a moved notice offers to use it again', (tester) async {
+    await show(tester, _view(movedBy: 'snow${'a' * 32}'));
+    expect(find.text('Use this group again'), findsOneWidget);
+  });
+
+  testWidgets('F-25: so does a community; a group that was not closed does not', (tester) async {
+    await show(tester, _view(movedBy: 'snow${'a' * 32}', kind: Gv2GroupKind.roster));
+    expect(find.text('Use this community again'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox());
+    await show(tester, _view());
+    expect(find.text('Leave group'), findsOneWidget);
+    expect(find.textContaining('again'), findsNothing);
   });
 
   testWidgets('a member may only leave', (tester) async {

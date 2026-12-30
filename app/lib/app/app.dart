@@ -3,7 +3,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-03-29
-/// @lastUpdated 2026-12-20 (account-switch isolation, design Documentation/TO-DO/2026-12-19-account-switch-isolation-design.md:
+/// @lastUpdated 2026-12-30 (F-07: the databaseDamaged outcome shows DatabaseDamagedScreen; F-01: on Android the waiting screen says the key store did not answer). Earlier 2026-12-20 (account-switch isolation, design Documentation/TO-DO/2026-12-19-account-switch-isolation-design.md:
 ///              WipeIncompleteGate covers the app — the app lock included — while a wipe that did not finish waits for
 ///              Try again; start-up's wipeIncomplete outcome shows only that screen; the phone's account data is
 ///              computed once per container once the database opens, for the app lock (§4.2, §4.4, §4.7)).
@@ -82,12 +82,15 @@
 ///  - _showSecurityAlert(): the security alert dialog on the root navigator
 
 import 'dart:async';
+import 'dart:io' show Platform;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart' show SystemNavigator;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../core/security/keyguard_overlay.dart';
+import '../core/storage/encrypted_database.dart' show EncryptedDatabasePaths, startWithEmptyDatabase;
 import '../core/storage/secure_storage.dart';
+import 'database_damaged_screen.dart';
 import 'device_account.dart' show accountDataProbeAtStartProvider;
 import 'app_lock_gate.dart';
 import 'update_required_gate.dart';
@@ -388,9 +391,21 @@ class SnowChatApp extends ConsumerWidget {
 
     // Wait for app startup initialization (secure storage check) before routing
     final startup = ref.watch(appStartupProvider);
+    // One startup at a time: the waiting screen stays while it runs again, and
+    // its timer, its button or a resume must not start a second one beside it.
+    void runStartupAgain() {
+      if (!ref.read(appStartupProvider).isLoading) ref.invalidate(appStartupProvider);
+    }
 
     return startup.when(
       data: (outcome) {
+        // A screen that asks the user something goes as soon as startup runs
+        // again: its buttons are about what the run before found ("start with
+        // no messages" would set the new message store aside).
+        if (startup.isLoading &&
+            (outcome == AppStartupOutcome.wipeIncomplete || outcome == AppStartupOutcome.databaseDamaged)) {
+          return _starting();
+        }
         if (outcome == AppStartupOutcome.wipeIncomplete) {
           // Account-switch isolation §4.4: start-up could not finish a wipe
           // a dead process left. Nothing is read or wired; Try again runs
@@ -399,21 +414,38 @@ class SnowChatApp extends ConsumerWidget {
             debugShowCheckedModeBanner: false,
             theme: snowTheme(),
             home: WipeIncompleteScreen(onRetry: () async {
-              ref.invalidate(appStartupProvider);
+              runStartupAgain();
               return true;
             }),
           );
         }
         if (outcome == AppStartupOutcome.waitingForUnlock) {
-          // BFU: nothing is read, nothing is wired — a content-free screen
-          // that runs startup again once the keychain can be read.
+          // BFU, or an Android key store that does not answer: nothing is
+          // read, nothing is wired — a content-free screen that runs startup
+          // again once secure storage can be read.
           return MaterialApp(
             debugShowCheckedModeBanner: false,
             theme: snowTheme(),
             home: StartupWaitingScreen(
               protectedDataAvailable: SecureStorageService
                   .protectedDataAvailabilityChanges(),
-              onRetry: () => ref.invalidate(appStartupProvider),
+              keyStoreFailed: Platform.isAndroid,
+              onRetry: runStartupAgain,
+            ),
+          );
+        }
+        if (outcome == AppStartupOutcome.databaseDamaged) {
+          // F-07: the user decides what happens to a message store that does
+          // not open; nothing of the account is read or wired before.
+          return MaterialApp(
+            debugShowCheckedModeBanner: false,
+            theme: snowTheme(),
+            home: DatabaseDamagedScreen(
+              onRetry: runStartupAgain,
+              onStartEmpty: () async {
+                startWithEmptyDatabase(await EncryptedDatabasePaths.resolve());
+                runStartupAgain();
+              },
             ),
           );
         }
@@ -628,16 +660,7 @@ class SnowChatApp extends ConsumerWidget {
           ),
         );
       },
-      loading: () => MaterialApp(
-        debugShowCheckedModeBanner: false,
-        theme: snowTheme(),
-        home: const Scaffold(
-          backgroundColor: SnowColors.background,
-          body: Center(
-            child: CircularProgressIndicator(color: SnowColors.primary),
-          ),
-        ),
-      ),
+      loading: _starting,
       error: (_, __) {
         // On error, still show router (will go to welcome)
         final router = ref.watch(routerProvider);
@@ -668,6 +691,18 @@ class SnowChatApp extends ConsumerWidget {
       },
     );
   }
+
+  /// Startup is running: nothing of the app is known yet.
+  static Widget _starting() => MaterialApp(
+        debugShowCheckedModeBanner: false,
+        theme: snowTheme(),
+        home: const Scaffold(
+          backgroundColor: SnowColors.background,
+          body: Center(
+            child: CircularProgressIndicator(color: SnowColors.primary),
+          ),
+        ),
+      );
 }
 
 ThemeData snowTheme() => ThemeData(

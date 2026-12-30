@@ -11,7 +11,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-12-19
-/// @lastUpdated 2026-12-19 (review round 5: the signaling fake's injectEnvelope hands the read event to onRead. Renamed from call_p4_review_test.dart — the review's failing cases are fixed and kept as
+/// @lastUpdated 2026-12-30 (acceptInAppCall() takes no relay setting). Earlier 2026-12-19 (review round 5: the signaling fake's injectEnvelope hands the read event to onRead. Renamed from call_p4_review_test.dart — the review's failing cases are fixed and kept as
 ///              regression tests; M-1, L-2, L-4, L-5 and the rest of F-4 added. Review round 2 merged from
 ///              call_p4_review2_test.dart: a report with no record (failed) is never the in-app screen and an in-app
 ///              Accept the plugin refuses fails the call (N-1 / R2-1); every plugin end of a ringing record ends the
@@ -873,7 +873,7 @@ void main() {
         r.service.handleIncomingInvite(callId: _callA, callerSnowchatId: _alice, remoteWantsRelay: false);
         async.flushMicrotasks();
         expect(r.notifier.state.inAppIncoming, isFalse);
-        unawaited(r.notifier.acceptInAppCall(localAlwaysRelay: false));
+        unawaited(r.notifier.acceptInAppCall());
         async.flushMicrotasks();
         expect(r.callKit.answered, isEmpty, reason: 'nothing to answer: the call ended');
         expect(r.service.accepts, 0, reason: 'no call outside the system call');
@@ -893,7 +893,7 @@ void main() {
         r.service.handleIncomingInvite(callId: _callA, callerSnowchatId: _alice, remoteWantsRelay: false);
         async.flushMicrotasks();
         expect(r.notifier.state.inAppIncoming, isTrue);
-        unawaited(r.notifier.acceptInAppCall(localAlwaysRelay: false));
+        unawaited(r.notifier.acceptInAppCall());
         async.flushMicrotasks();
         expect(r.callKit.answered, [_callA]);
         expect(r.service.accepts, 0);
@@ -1143,7 +1143,7 @@ void main() {
         expect(ringer.on, isTrue);
 
         log.clear();
-        unawaited(r.notifier.acceptInAppCall(localAlwaysRelay: false));
+        unawaited(r.notifier.acceptInAppCall());
         async.flushMicrotasks();
         expect(log, ['silence', 'answered 0'], reason: 'silent before the plugin opens the call audio');
         expect(r.callKit.answered, [_callA]);

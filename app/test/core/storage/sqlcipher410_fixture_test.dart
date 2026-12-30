@@ -9,7 +9,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-12-12
-/// @lastUpdated 2026-12-12
+/// @lastUpdated 2026-12-30 (F-07: a wrong key moves nothing by itself). Earlier 2026-12-12
 ///
 /// @functions
 ///  - _TestDb: minimal drift database over a NativeDatabase
@@ -61,13 +61,11 @@ void main() {
     final paths = _stage();
     final before = _sha256(paths.database);
 
-    preflightExistingDatabase(paths, _fixtureKey);
+    expect(preflightExistingDatabase(paths, _fixtureKey), isTrue);
 
     expect(File(paths.database).existsSync(), isTrue);
     expect(_sha256(paths.database), before);
-    for (final q in paths.quarantineFiles) {
-      expect(File(q).existsSync(), isFalse, reason: q);
-    }
+    expect(paths.setAsideFiles(), isEmpty);
   });
 
   test('the drift connection setup reads every row of the 4.10 file', () async {
@@ -106,17 +104,17 @@ void main() {
     expect(check.data.values.single, 'ok');
   });
 
-  test('a wrong key moves the file aside unchanged (never deletes it)', () {
+  test('a wrong key leaves the file as it is; set aside, it is unchanged', () {
     final paths = _stage();
     final before = _sha256(paths.database);
     final wrongKey = 'f' * 64;
 
-    preflightExistingDatabase(paths, wrongKey);
+    expect(preflightExistingDatabase(paths, wrongKey), isFalse);
+    expect(_sha256(paths.database), before);
 
+    setAsideDatabase(paths);
     expect(File(paths.database).existsSync(), isFalse);
-    final moved = paths.quarantineFiles.first;
-    expect(File(moved).existsSync(), isTrue);
-    expect(_sha256(moved), before);
+    expect(_sha256(paths.setAsideFiles().single), before);
   });
 
   test('without the SQLCipher 4 settings the file does not open', () {

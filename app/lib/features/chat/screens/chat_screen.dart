@@ -3,7 +3,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-03-29
-/// @lastUpdated 2026-12-15 (Report — the 1:1 menu, a message's long-press menu (another account's message, 1:1 or
+/// @lastUpdated 2026-12-30 (F-33: the call button passes no relay setting). Earlier 2026-12-15 (Report — the 1:1 menu, a message's long-press menu (another account's message, 1:1 or
 ///              group) and the "Not in your friends" bar open the report screen; a report that blocked in a 1:1
 ///              chat removes the chat as Block does — design 2026-12-15-app-review-1028 §4.1). Earlier 2026-12-15 (in-app AI removed — no summary button or menu item; the translation button alone moves into the menu on a narrow screen; translation imports from features/translation). Earlier 2026-12-14 (DR-7: adding a friend from the menu or from a group's members asks first for an account the
 ///              organisation has not confirmed — confirmOrgUnconfirmed). Earlier 2026-12-11 (QA-7: closing a 1:1 opened from the friend list with nothing written takes its empty row away; QA-12: Cancel on the first-call policy dialog calls nobody; QA-9: a reply to one of this user's own messages names "You"; QA-25: a failed message to a peer that no longer exists (ContactEntry.isUnavailable) says so — MessageBubble.recipientGone — and offers no retry). Earlier 2026-12-09 (a call that cannot start says so in words — callStartFailureText; a failure after the call
@@ -1365,10 +1365,6 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with RouteAware {
                 if (!await VoipPolicyDialog.showIfNeeded(context)) return;
                 if (!context.mounted) return;
                 final notifier = ref.read(callProvider.notifier);
-                // Phase F: apply user-setting Always Relay. OR'd across both
-                // sides — if either is true, both ends are forced through TURN.
-                final alwaysRelay =
-                    ref.read(settingsProvider).callAlwaysRelay;
                 // The peer's name is the header's: the name order of a 1:1
                 // peer (resolvePeerName — the friend list, the chat's name, a
                 // certificate, the short snowId).
@@ -1382,7 +1378,6 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with RouteAware {
                   // navigation only happened after setup completed.
                   unawaited(notifier.startCall(
                     recipientSnowchatId: otherSnowId,
-                    alwaysRelay: alwaysRelay,
                     remoteDisplayName: recipientName,
                   ).catchError((Object e) {
                     if (context.mounted) {

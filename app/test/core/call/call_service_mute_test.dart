@@ -6,7 +6,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-12-18
-/// @lastUpdated 2026-12-19 (the next call has its own id — a call id ended here does not ring again, P4 review round 2)
+/// @lastUpdated 2026-12-30 (a failed accept ends the call now: the accept waits for its relay credentials instead). Earlier 2026-12-19 (the next call has its own id — a call id ended here does not ring again, P4 review round 2)
 ///
 /// @functions
 ///  - _Track / _Stream: a microphone track and its stream
@@ -57,8 +57,8 @@ class _Signaling extends Fake implements CallSignaling {
 /// call is cleaned up.
 class _Turn extends Fake implements TurnCredentialManager {
   @override
-  Future<List<Map<String, dynamic>>> getIceServers({bool forceRefresh = false}) async =>
-      throw StateError('no credentials');
+  Future<List<Map<String, dynamic>>> getIceServers({bool forceRefresh = false}) =>
+      Completer<List<Map<String, dynamic>>>().future; // never come
 }
 
 class _Track extends Fake implements MediaStreamTrack {
@@ -118,8 +118,9 @@ void main() {
     service.handleIncomingInvite(callId: _callId, callerSnowchatId: _peer, remoteWantsRelay: false);
     service.setMuted(true);
     expect(service.isMuted, isTrue);
-    // No relay credentials: the accept stops after the microphone.
-    await expectLater(service.acceptCall(localAlwaysRelay: false), throwsStateError);
+    // The relay credentials do not come: the accept waits after the microphone.
+    unawaited(service.acceptCall(localAlwaysRelay: false));
+    await Future<void>.delayed(const Duration(milliseconds: 20));
     expect(opened, hasLength(1));
     expect(opened.single.enabled, isFalse);
 
@@ -140,7 +141,8 @@ void main() {
     expect(service.isMuted, isFalse);
 
     service.handleIncomingInvite(callId: _nextCallId, callerSnowchatId: _peer, remoteWantsRelay: false);
-    await expectLater(service.acceptCall(localAlwaysRelay: false), throwsStateError);
+    unawaited(service.acceptCall(localAlwaysRelay: false));
+    await Future<void>.delayed(const Duration(milliseconds: 20));
     expect(opened.single.enabled, isTrue);
     await service.endCall();
   });
@@ -157,7 +159,8 @@ void main() {
 
     service.handleIncomingInvite(callId: _nextCallId, callerSnowchatId: _peer, remoteWantsRelay: false);
     expect(service.isMuted, isFalse);
-    await expectLater(service.acceptCall(localAlwaysRelay: false), throwsStateError);
+    unawaited(service.acceptCall(localAlwaysRelay: false));
+    await Future<void>.delayed(const Duration(milliseconds: 20));
     expect(opened.single.enabled, isTrue);
     await service.endCall();
   });

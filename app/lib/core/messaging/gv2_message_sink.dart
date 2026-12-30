@@ -11,7 +11,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-11-13
-/// @lastUpdated 2026-12-22 (attachment files are deleted by AttachmentStorage.deleteStored (audit 2026-12-22 P-09)). Earlier 2026-12-11 (QA-8: a member whose row the sync took out is named by the name the store kept (departedName); an account nobody knows is "someone" where it is acted on; QA-17: an acted-on "you" is lower case). Earlier 2026-12-09 (system lines and the moved line name an account as the screens do — the name this user knows it by (knownName: NameCertService.nameOf), else the name it joined with, else its nickname, else a short snowId; names are looked up before the transaction — I-8). Earlier 2026-12-09 (a moved notice of a chat group becomes a system line, not a message — design 2026-12-08 §6.6; mySnowId: this account's lines read "You" also after its own leave, when its member row is gone — they read its short snowId). Earlier 2026-12-08 (a roster — a community — gets no conversation row). Earlier 2026-12-01 (SC-39 §2.1: the payload may carry the sender-built link preview — top-level
+/// @lastUpdated 2026-12-30 (F-02: outgoing takes the outbox event; partly_sent). Earlier 2026-12-22 (attachment files are deleted by AttachmentStorage.deleteStored (audit 2026-12-22 P-09)). Earlier 2026-12-11 (QA-8: a member whose row the sync took out is named by the name the store kept (departedName); an account nobody knows is "someone" where it is acted on; QA-17: an acted-on "you" is lower case). Earlier 2026-12-09 (system lines and the moved line name an account as the screens do — the name this user knows it by (knownName: NameCertService.nameOf), else the name it joined with, else its nickname, else a short snowId; names are looked up before the transaction — I-8). Earlier 2026-12-09 (a moved notice of a chat group becomes a system line, not a message — design 2026-12-08 §6.6; mySnowId: this account's lines read "You" also after its own leave, when its member row is gone — they read its short snowId). Earlier 2026-12-08 (a roster — a community — gets no conversation row). Earlier 2026-12-01 (SC-39 §2.1: the payload may carry the sender-built link preview — top-level
 ///              `linkPreview`, the same fixed-size wire object as a 1:1 message; tryDecode keeps it only when it
 ///              passes LinkPreview.accept against the text (otherwise only the preview goes, never the message);
 ///              message() stores it in the row's metadata without `pad`, and a `linkPreview` key of the sender's
@@ -22,7 +22,7 @@
 ///  - Gv2AppMessageSink.message(): store a received message
 ///  - Gv2AppMessageSink.unsent(): remove a message its sender took back
 ///  - Gv2AppMessageSink.historyCleared(): remove the messages before a time
-///  - Gv2AppMessageSink.outgoing(): a message of this account was sent or given up
+///  - Gv2AppMessageSink.outgoing(): a message of this account was sent, partly sent or given up
 ///  - Gv2AppMessageSink.waiting(): keep the place of a message that cannot
 ///    be read (its key has not come)
 ///  - Gv2AppMessageSink.committed(): after the commit — follow-ups (preview,
@@ -75,6 +75,7 @@ import '../group_v2/gv2_codec.dart';
 import '../group_v2/gv2_events.dart';
 import '../group_v2/gv2_keys.dart' show Gv2GroupKind;
 import '../group_v2/gv2_messaging.dart';
+import '../group_v2/gv2_outbox.dart';
 import '../group_v2/gv2_moved.dart';
 import '../group_v2/gv2_store.dart';
 import '../link_preview/link_preview.dart';
@@ -491,12 +492,16 @@ class Gv2AppMessageSink implements Gv2MessageSink {
   }
 
   @override
-  Future<void> outgoing({
-    required String groupId,
-    required String localMessageId,
-    required bool sent,
-  }) =>
-      _messages.updateOutgoingStatus(localMessageId, sent ? 'sent' : 'failed');
+  Future<void> outgoing(Gv2OutboxEvent event) async {
+    final status = switch (event) {
+      Gv2MessageSent() => 'sent',
+      Gv2MessagePartlySent() => 'partly_sent',
+      Gv2MessageGivenUp() => 'failed',
+      Gv2MessageGoesAgain() => null, // still "sending"
+    };
+    if (status == null) return;
+    await _messages.updateOutgoingStatus(event.localMessageId, status);
+  }
 
   static String _unsendKey(String localMessageId) => 'unsend:$localMessageId';
   static String _clearKey(String groupId, int beforeMs) =>

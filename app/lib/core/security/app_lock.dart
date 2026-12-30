@@ -12,7 +12,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-11-22
-/// @lastUpdated 2026-12-20 (AS-7, account-switch isolation §4.7: the lock also applies when this phone holds an
+/// @lastUpdated 2026-12-30 (F-45: the time away is measured with the boot clock). Earlier 2026-12-20 (AS-7, account-switch isolation §4.7: the lock also applies when this phone holds an
 ///              account's data or an identity, whatever the onboarding state — accountPresent: a start whose login
 ///              was refused (404 / 403) left the identity and its recovery phrase, and the data of an account whose
 ///              session ended stays; a fresh sign-up in progress (no data, no identity) still does not lock).
@@ -40,6 +40,10 @@
 ///    setup pending) or the phone holds an account ([accountPresent]: an
 ///    identity or account data — DeviceAccount; unknown counts as present). The cold-start decision needs the passcode only: a
 ///    device whose server login was refused (404 / 403) stays locked too.
+///  - The time away is measured with the boot clock (F-45): the phone's own
+///    clock can be set back in Settings while the app is open but locked out
+///    of sight. The boot clock starts again at every boot, so a value smaller
+///    than the one kept, or one that cannot be read, counts as "long away".
 ///  - keyguardOverlay is Android only: true while the native side lets the
 ///    call show over the keyguard AND the keyguard is locked
 ///    (MainActivity.kt). It is never set on iOS.
@@ -51,6 +55,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../app/device_account.dart' show deviceAccountProvider;
 import '../../app/providers.dart'
     show isOnboardedProvider, requiresPinSetupProvider;
+import 'boot_clock.dart';
 
 /// What the lock shows.
 @immutable
@@ -86,22 +91,34 @@ class AppLockState {
 /// set, nothing may show (fail closed).
 class AppLockController extends StateNotifier<AppLockState> {
   AppLockController({
-    DateTime Function()? now,
+    int Function()? bootMillis,
     bool Function()? accountReady,
     bool Function()? accountPresent,
-  })  : _now = now ?? DateTime.now,
+  })  : _bootMillis = bootMillis ?? bootClockMillis,
         _accountReady = accountReady ?? (() => true),
         _accountPresent = accountPresent ?? (() => false),
         super(const AppLockState(locked: true, keyguardOverlay: false));
 
-  final DateTime Function() _now;
+  final int Function() _bootMillis;
   final bool Function() _accountReady;
 
   /// AS-7: this phone holds an identity or an account's data — read
   /// synchronously from memory (DeviceAccount), refreshed at start-up, at
   /// the onboarding's identity writes and by the wipe.
   final bool Function() _accountPresent;
-  DateTime? _leftAt;
+
+  /// When the app left, on the boot clock (milliseconds; null: the clock
+  /// could not be read). Null while the app is in the foreground.
+  ({int? millis})? _left;
+
+  int? _clock() {
+    try {
+      return _bootMillis();
+    } catch (e) {
+      debugPrint('[AppLock] boot clock not read (${e.runtimeType})');
+      return null;
+    }
+  }
 
   /// Whether a passcode is set. Null until startup read it.
   bool? _hasPasscode;
@@ -127,7 +144,7 @@ class AppLockController extends StateNotifier<AppLockState> {
   /// without leaving). With a delay of zero the app locks now, so no frame
   /// of the app is shown on the way back.
   void wentToBackground({required Duration delay}) {
-    _leftAt ??= _now();
+    _left ??= (millis: _clock());
     if (delay <= Duration.zero && _lockApplies && !state.locked) {
       state = state.copyWith(locked: true);
     }
@@ -138,7 +155,7 @@ class AppLockController extends StateNotifier<AppLockState> {
   /// first frame after the resume is drawn.
   void cameBack({required Duration delay}) {
     final lock = wouldLockIfResumedNow(delay: delay);
-    _leftAt = null;
+    _left = null;
     if (lock && !state.locked) state = state.copyWith(locked: true);
   }
 
@@ -147,9 +164,12 @@ class AppLockController extends StateNotifier<AppLockState> {
   /// app that has been in the background longer than the delay.
   bool wouldLockIfResumedNow({required Duration delay}) {
     if (state.locked) return true;
-    final left = _leftAt;
+    final left = _left;
     if (left == null || !_lockApplies) return false;
-    return _now().difference(left) >= delay;
+    final from = left.millis;
+    final now = _clock();
+    if (from == null || now == null || now < from) return true;
+    return now - from >= delay.inMilliseconds;
   }
 
   /// The native keyguard value (Android). The lock comes down only when it

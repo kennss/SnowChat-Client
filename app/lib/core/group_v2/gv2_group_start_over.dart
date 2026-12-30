@@ -7,17 +7,19 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-12-09
-/// @lastUpdated 2026-12-09
+/// @lastUpdated 2026-12-30 (F-25: the rule is the store's, asked by the receiver too; useAgain). Earlier 2026-12-09
 ///
 /// @functions
 ///  - Gv2GroupStartOver.mayStartOver(): whether this account may start a group over
+///  - Gv2GroupStartOver.useAgain(): open a group again that a moved notice closed, on this device
 ///  - Gv2GroupStartOver.startOver(): the new group made with the picked members invited; returns its id
 ///  - Gv2GroupStartOver.finishStartOvers(): for every group this account is starting over whose new group the
 ///    server has — the picture copied, the moved notice sent; a new group the server refused gives it up
 ///
 /// Notes:
 ///  - Who: an owner or admin; or anybody when no other admin or owner is confirmed and reachable (design
-///    §6.6 — "when there is no admin"). The new group's owner is this account.
+///    §6.6 — "when there is no admin"). The new group's owner is this account. The same rule (gv2MayStartOver)
+///    decides on each device that takes the moved notice (F-25): the server and the log cannot, they never see it.
 ///  - The moved notice goes only once the new group exists (the server signed its head): the old group is
 ///    never closed for a new group that was not made. Which group it moves to is kept in the old group's row
 ///    (moving_to), so a restart or a closed screen does not lose it; the runtime calls finishStartOvers on
@@ -39,18 +41,12 @@ extension Gv2GroupStartOver on Gv2GroupActions {
         row.movedBySnowId != null) {
       return false;
     }
-    final members = await _groups.memberRows(groupId);
-    final me = members.where((m) => m.ciphertext == row.myCiphertext).firstOrNull;
-    if (me == null) return false;
-    if (me.role >= gv2RoleAdmin) return true;
-    return !members.any(
-      (m) =>
-          m.ciphertext != row.myCiphertext &&
-          m.role >= gv2RoleAdmin &&
-          m.checkState == Gv2MemberCheckState.confirmed &&
-          m.reach == Gv2Reach.ok,
-    );
+    return _groups.mayStartOver(groupId, row.myCiphertext);
   }
+
+  /// Go on with [groupId], which a moved notice had closed: on this device
+  /// only, nothing is sent (F-25).
+  Future<void> useAgain(String groupId) => _groups.clearMoved(groupId);
 
   /// Start [groupId] over: a new group of the same kind, with the name (and,
   /// for a community, the description and category) of its valid title, and

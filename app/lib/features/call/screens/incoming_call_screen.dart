@@ -6,7 +6,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-04-17
-/// @lastUpdated 2026-12-14 (DR-3: Accept goes through CallNotifier.acceptInAppCall — not past the passcode when
+/// @lastUpdated 2026-12-30 (F-33: Accept passes no relay setting). Earlier 2026-12-14 (DR-3: Accept goes through CallNotifier.acceptInAppCall — not past the passcode when
 ///              "Require PIN for calls" asks for it). Earlier 2026-12-09 (the caller's organisation status — §6.4). Earlier 2026-04-26 (header + inline English translation; UI: portrait lock + Stack/Center layout)
 ///
 /// @functions
@@ -17,7 +17,6 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../app/providers.dart';
-import '../../settings/settings_provider.dart';
 import '../../org/org_status.dart';
 
 
@@ -133,14 +132,8 @@ class _IncomingCallScreenState extends ConsumerState<IncomingCallScreen> {
                           heroTag: 'accept',
                           backgroundColor: Colors.green,
                           onPressed: () {
-                            // Phase F: apply the callee user's Always Relay preference.
-                            // Both sides OR'd, so even if caller is false, relay if callee is true.
-                            final localAlwaysRelay = ref
-                                .read(settingsProvider)
-                                .callAlwaysRelay;
                             // DR-3: never past the passcode when it is required.
-                            ref.read(callProvider.notifier).acceptInAppCall(
-                                localAlwaysRelay: localAlwaysRelay);
+                            ref.read(callProvider.notifier).acceptInAppCall();
                           },
                           child:
                               const Icon(Icons.call, color: Colors.white),

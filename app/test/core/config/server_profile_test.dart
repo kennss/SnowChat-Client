@@ -5,7 +5,8 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-12-09
-/// @lastUpdated 2026-12-15 (TERMS_URL, TERMS_VERSION, PRIVACY_URL and SUPPORT_EMAIL are release keys: each missing one
+/// @lastUpdated 2026-12-23 (F-15: a release pins no key of a development profile and names each organisation key once —
+///              through the gate itself too). Earlier 2026-12-15 (TERMS_URL, TERMS_VERSION, PRIVACY_URL and SUPPORT_EMAIL are release keys: each missing one
 ///              is a problem; a contact that is not an address is one). Earlier 2026-12-11 (a profile from before R-02 carries no id of its own — OrgKeyPins.ofProfile derives it; the release gate runs with no packages; compatibility: without ORG_ID the id is derived from the first key while nothing is revoked. Earlier
 ///              same day: R-02: ORG_ID pins the organisation id — an organisation profile without it does not parse, and
 ///              it never follows the first key; ORG_REVOKED_KEYS — never active, reserve or recovery; a public profile
@@ -24,6 +25,18 @@ import 'package:snowchat/core/org/org_key_state.dart' show OrgKeyPins;
 
 Map<String, String> _file(String name) =>
     (jsonDecode(File('profiles/$name.json').readAsStringSync()) as Map).cast<String, String>();
+
+String _key(int fill) => base64Encode(List.filled(32, fill));
+
+/// A customer's release profile: prod.json's pages with an organisation of its own.
+Map<String, String> _customer() => {
+      ..._file('prod'),
+      ServerProfileKeys.name: 'acme',
+      ServerProfileKeys.orgId: _key(1),
+      ServerProfileKeys.orgKeys: _key(2),
+      ServerProfileKeys.orgReserveKeys: '${_key(3)},${_key(4)}',
+      ServerProfileKeys.orgRecoveryKey: _key(5),
+    };
 
 void main() {
   test('every committed profile names every key and only known keys', () {
@@ -176,6 +189,42 @@ void main() {
     expect(reserveOnly.releaseProblems('ios'), isNotEmpty);
   });
 
+  test('F-15: the active, reserve and recovery organisation keys all differ', () {
+    bool complains(Map<String, String> profile) =>
+        ServerProfile.fromDefines(profile).releaseProblems('ios').any((p) => p.contains('must all differ'));
+    final customer = _customer();
+    expect(ServerProfile.fromDefines(customer).releaseProblems('ios'), isEmpty);
+    for (final (define, value) in [
+      (ServerProfileKeys.orgReserveKeys, customer[ServerProfileKeys.orgKeys]!),
+      (ServerProfileKeys.orgRecoveryKey, customer[ServerProfileKeys.orgKeys]!),
+      (ServerProfileKeys.orgRecoveryKey, _key(4)),
+      (ServerProfileKeys.orgReserveKeys, '${_key(3)},${_key(3)}'),
+    ]) {
+      expect(complains({...customer, define: value}), isTrue, reason: define);
+    }
+  });
+
+  test('F-15: a release pins no key of a development profile, in any role', () {
+    final development = [for (final name in ['dev', 'orgdev']) ServerProfile.fromDefines(_file(name))];
+    List<String> problems(Map<String, String> profile) => ServerProfile.fromDefines(profile).sharedKeyProblems(development);
+    expect(problems(_file('prod')), isEmpty);
+    expect(problems(_customer()), isEmpty);
+    final org = _file('orgdev');
+    for (final define in [
+      ServerProfileKeys.gv2ServerPublicParams,
+      ServerProfileKeys.gv2HeadPublicKey,
+      ServerProfileKeys.sealedServerKeys,
+      ServerProfileKeys.orgKeys,
+      ServerProfileKeys.orgReserveKeys,
+      ServerProfileKeys.orgRecoveryKey,
+    ]) {
+      expect(problems({..._customer(), define: org[define]!}).single, startsWith(define));
+    }
+    // One of several, and a development key in another role than its own.
+    expect(problems({..._customer(), ServerProfileKeys.sealedServerKeys: '${_key(9)},${org[ServerProfileKeys.sealedServerKeys]}'}), hasLength(1));
+    expect(problems({..._customer(), ServerProfileKeys.orgReserveKeys: org[ServerProfileKeys.orgKeys]!}), hasLength(1));
+  });
+
   test('a value that does not parse is refused, not taken as none', () {
     expect(
       () => ServerProfile.fromDefines({ServerProfileKeys.gv2HeadPublicKey: 'not base64!'}),
@@ -204,5 +253,18 @@ void main() {
       expect(run.stderr, isNot(contains('Error:')), reason: '$platform: the gate compiles');
       expect(run.exitCode, 0, reason: '$platform: ${run.stdout}${run.stderr}');
     }
+    // F-15: the gate itself compares with the development profiles.
+    final dir = Directory.systemTemp.createTempSync('snowchat-profile-');
+    addTearDown(() => dir.deleteSync(recursive: true));
+    final file = File('${dir.path}/acme.json')
+      ..writeAsStringSync(jsonEncode({..._customer(), ServerProfileKeys.orgReserveKeys: _file('orgdev')[ServerProfileKeys.orgReserveKeys]!}));
+    final refused = await Process.run('dart', [
+      '--packages=tool/no_packages.json',
+      'tool/require_release_profile.dart',
+      file.path,
+      'ios',
+    ]);
+    expect(refused.exitCode, 1);
+    expect(refused.stderr, contains('ORG_RESERVE_KEYS holds a key of a development profile'));
   }, timeout: const Timeout(Duration(minutes: 2)));
 }

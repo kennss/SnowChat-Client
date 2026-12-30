@@ -3,13 +3,11 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-12-22
-/// @lastUpdated 2026-12-22
+/// @lastUpdated 2026-12-30 (the attachments of a database that was given up). Earlier 2026-12-22
 ///
 /// @functions
 ///  - main(): names, extensions, whole files, what may be deleted
 library;
-
-
 
 import 'dart:io';
 import 'dart:typed_data';
@@ -59,6 +57,22 @@ void main() {
           usedNames: () async => {b.split('/').last});
       expect(await AttachmentStorage.fileNames(), [b.split('/').last]);
       expect(outside.existsSync(), isTrue);
+    });
+
+    test('setAside(): the files leave the sweep\'s way whole; earlier ones stay; new files go to a new directory', () async {
+      AttachmentStorage.setAside(docs.path, time: '1'); // nothing to keep
+      expect(AttachmentStorage.directories(docs.path), isEmpty);
+      for (final text in ['a', 'b']) {
+        await AttachmentStorage.store(Uint8List.fromList(text.codeUnits), 'x.txt');
+        AttachmentStorage.setAside(docs.path, time: '1');
+        expect(await AttachmentStorage.fileNames(), isEmpty);
+      }
+      await AttachmentStorage.store(Uint8List(1), 'new.txt');
+      expect(await AttachmentStorage.fileNames(), hasLength(1));
+      final kept = AttachmentStorage.directories(docs.path);
+      expect(kept, hasLength(3));
+      expect([for (final d in kept) ...d.listSync().map((f) => File(f.path).readAsStringSync())],
+          containsAll(<String>['a', 'b']));
     });
   });
 }

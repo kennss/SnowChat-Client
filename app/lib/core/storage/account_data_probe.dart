@@ -7,7 +7,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-12-20
-/// @lastUpdated 2026-12-22 (signal_state is sorted by the kind of its records: prekeys are on every install, a session is
+/// @lastUpdated 2026-12-30 (comment: opening a database purges nothing any more). Earlier 2026-12-22 (signal_state is sorted by the kind of its records: prekeys are on every install, a session is
 ///              evidence; signal_sessions is empty since v29). Earlier 2026-12-20
 ///
 /// @functions
@@ -16,8 +16,7 @@
 ///  - AccountDataProbe.hasAccountData(): the answer (attachments first, then secure storage, then the database)
 ///
 /// Notes:
-///  - The attachments folder is looked at before the database is touched: opening a database whose key is
-///    gone purges that folder (encrypted_database.dart), which would hide the evidence.
+///  - The attachments folder is looked at first: it is the cheapest answer.
 ///  - The support tables hold this device's own keys, caches and protocol state: they exist for any account,
 ///    also a fresh one with no chat, and say nothing a warning would protect.
 ///  - Nothing is logged but the outcome.
@@ -27,7 +26,6 @@ import 'dart:io';
 
 import 'package:drift/drift.dart' show Variable;
 import 'package:flutter/foundation.dart';
-import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
 import '../crypto/signal_state_store.dart' show StateKind;
@@ -117,8 +115,7 @@ class AccountDataProbe {
   Future<bool> _attachments() async {
     try {
       final docs = await _documentsDirectory();
-      final dir = Directory(p.join(docs.path, AttachmentStorage.directoryName));
-      return dir.existsSync() && dir.listSync(followLinks: false).isNotEmpty;
+      return AttachmentStorage.directories(docs.path).any((d) => d.listSync(followLinks: false).isNotEmpty);
     } catch (e) {
       debugPrint('[AccountDataProbe] attachments unreadable (${e.runtimeType})');
       return true;

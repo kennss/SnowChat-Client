@@ -14,7 +14,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-11-22
-/// @lastUpdated 2026-12-20 (the call layer above the lock never blocks it: when the call provider cannot be read
+/// @lastUpdated 2026-12-30 (F-34: a hardware keyboard, Back and the predictive back gesture stop at the lock too). Earlier 2026-12-20 (the call layer above the lock never blocks it: when the call provider cannot be read
 ///              (it failed to build), _CallAboveLock draws nothing — before, the ErrorWidget it got took every touch
 ///              meant for the keypad and the lock could not be opened; found with no session, where the idle call
 ///              notifier threw — fixed in UnavailableCallService).
@@ -32,11 +32,17 @@
 ///              app was usable under the system banner; _CallAboveLock)
 ///
 /// @functions
-///  - AppLockGate: MaterialApp.builder wrapper; lifecycle → AppLockController
+///  - AppLockGate: MaterialApp.builder wrapper; lifecycle → AppLockController; Back while locked
 ///  - _LockArea: the lock's own Navigator + ScaffoldMessenger (lock screen, in-gate reset)
 ///  - _CallAboveLock: the app's own call screen, drawn above the lock (not the incoming one with "Require PIN for calls" on — DR-3)
 ///
 /// Notes:
+///  - Nothing the user does on the lock reaches the app underneath (F-34):
+///    touches (IgnorePointer), screen readers (ExcludeSemantics), a hardware
+///    keyboard (ExcludeFocus), Back (didPopRoute — this gate's observer is
+///    older than the router's, so it is asked first), and Android's predictive
+///    back gesture, which each page listens to itself: under the lock the
+///    pages use a transition without that listener.
 ///  - The router is not touched: the lock is not a route and the router
 ///    never redirects for it (a redirect would turn push('/call') under the
 ///    lock into a copy of the current screen and break SC-19).
@@ -55,6 +61,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../core/security/app_lock.dart';
+import '../core/security/keyguard_overlay.dart';
 import '../features/call/providers/call_provider.dart' show CallStatus;
 import '../features/call/screens/call_screen_for.dart';
 import '../features/chat/providers/mark_read_helper.dart';
@@ -85,6 +92,27 @@ class _AppLockGateState extends ConsumerState<AppLockGate>
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
+  }
+
+  /// The lock's own Navigator (_LockArea): what Back moves while locked.
+  final _lockNavigator = GlobalKey<NavigatorState>();
+
+  @override
+  Future<bool> didPopRoute() async {
+    if (!ref.read(appLockProvider).locked) return false;
+    if (await _lockNavigator.currentState?.maybePop() ?? false) return true;
+    // Nothing of the lock to close: leave the app, as Back does on a first
+    // screen — but not from a call that shows above the lock.
+    if (!_callRunning()) await KeyguardOverlayChannel.moveTaskToBack();
+    return true;
+  }
+
+  bool _callRunning() {
+    try {
+      return ref.read(callProvider).status != CallStatus.idle;
+    } catch (_) {
+      return false; // no call layer: no call
+    }
   }
 
   Duration get _delay =>
@@ -136,11 +164,14 @@ class _AppLockGateState extends ConsumerState<AppLockGate>
     return Stack(
       children: [
         // Underneath: kept mounted (state kept), not reachable.
-        ExcludeSemantics(child: IgnorePointer(child: widget.child)),
+        Theme(
+          data: Theme.of(context).copyWith(pageTransitionsTheme: _noBackGesture),
+          child: ExcludeFocus(child: ExcludeSemantics(child: IgnorePointer(child: widget.child))),
+        ),
         Positioned.fill(
           child: Overlay(
             initialEntries: [
-              OverlayEntry(builder: (_) => _LockArea(onUnlocked: _unlocked)),
+              OverlayEntry(builder: (_) => _LockArea(navigator: _lockNavigator, onUnlocked: _unlocked)),
               OverlayEntry(builder: (_) => const _CallAboveLock()),
             ],
           ),
@@ -150,14 +181,21 @@ class _AppLockGateState extends ConsumerState<AppLockGate>
   }
 }
 
+/// Android pages without the predictive back listener (iOS pages take their
+/// swipe from touches, which do not arrive).
+const PageTransitionsTheme _noBackGesture = PageTransitionsTheme(
+  builders: {TargetPlatform.android: ZoomPageTransitionsBuilder()},
+);
+
 /// The lock's own Navigator and ScaffoldMessenger: the lock screen is the
 /// first route, the passcode reset (recovery phrase) is pushed on it. Done
 /// = the new passcode is stored and the app unlocks; cancel = back to the
 /// lock screen. No GoRouter here — this sits outside the router's
 /// Navigator.
 class _LockArea extends StatefulWidget {
-  const _LockArea({required this.onUnlocked});
+  const _LockArea({required this.navigator, required this.onUnlocked});
 
+  final GlobalKey<NavigatorState> navigator;
   final VoidCallback onUnlocked;
 
   @override
@@ -165,13 +203,11 @@ class _LockArea extends StatefulWidget {
 }
 
 class _LockAreaState extends State<_LockArea> {
-  final _navigator = GlobalKey<NavigatorState>();
-
   void _openReset() {
-    _navigator.currentState?.push(MaterialPageRoute<void>(
+    widget.navigator.currentState?.push(MaterialPageRoute<void>(
       builder: (_) => PinResetScreen(
         onDone: widget.onUnlocked,
-        onCancel: () => _navigator.currentState?.maybePop(),
+        onCancel: () => widget.navigator.currentState?.maybePop(),
       ),
     ));
   }
@@ -183,7 +219,7 @@ class _LockAreaState extends State<_LockArea> {
     return ScaffoldMessenger(
       child: HeroControllerScope.none(
         child: Navigator(
-          key: _navigator,
+          key: widget.navigator,
           onGenerateInitialRoutes: (_, _) => [
             MaterialPageRoute<void>(
               builder: (_) => PasscodeLockView(

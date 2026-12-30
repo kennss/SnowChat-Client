@@ -11,7 +11,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-11-22
-/// @lastUpdated 2026-12-01 (SC-37: the single lock — startup decision, cached passcode presence,
+/// @lastUpdated 2026-12-30 (F-45: the boot clock). Earlier 2026-12-01 (SC-37: the single lock — startup decision, cached passcode presence,
 ///              lock on hidden/paused at delay 0, wouldLockIfResumedNow, keyguard overlay edge,
 ///              AppLockView fail-closed)
 ///
@@ -27,7 +27,7 @@ void main() {
   var accountReady = true;
   AppLockController controller({bool hasPasscode = true}) {
     accountReady = true;
-    return AppLockController(now: () => now, accountReady: () => accountReady)
+    return AppLockController(bootMillis: () => now.millisecondsSinceEpoch, accountReady: () => accountReady)
       ..decideAtStartup(hasPasscode: hasPasscode)
       ..unlock();
   }
@@ -40,7 +40,7 @@ void main() {
   });
 
   test('locked from creation until startup decides (fail closed)', () {
-    final lock = AppLockController(now: () => now);
+    final lock = AppLockController(bootMillis: () => now.millisecondsSinceEpoch);
     expect(lock.state.locked, isTrue);
     expect(lock.state.contentHidden, isTrue);
     lock.decideAtStartup(hasPasscode: false);
@@ -50,7 +50,7 @@ void main() {
   test('startup with a passcode locks, also before the account is set up '
       '(server refused the login: 404 / 403)', () {
     accountReady = false;
-    final lock = AppLockController(now: () => now, accountReady: () => false)
+    final lock = AppLockController(bootMillis: () => now.millisecondsSinceEpoch, accountReady: () => false)
       ..decideAtStartup(hasPasscode: true);
     expect(lock.state.locked, isTrue);
   });
@@ -129,6 +129,26 @@ void main() {
     lock.cameBack(delay: minute);
     expect(lock.state.locked, isTrue);
     expect(lock.wouldLockIfResumedNow(delay: minute), isTrue);
+  });
+
+  test('the phone restarted its boot clock, or the clock cannot be read: long away (F-45)', () {
+    final lock = controller();
+    lock.wentToBackground(delay: minute);
+    now = now.subtract(const Duration(days: 1));
+    lock.cameBack(delay: minute);
+    expect(lock.state.locked, isTrue);
+
+    for (final failsAtLeaving in [true, false]) {
+      var fails = failsAtLeaving;
+      final broken = AppLockController(bootMillis: () => fails ? throw StateError('no clock') : 1000)
+        ..decideAtStartup(hasPasscode: true)
+        ..unlock();
+      broken.wentToBackground(delay: minute);
+      fails = !fails;
+      expect(broken.wouldLockIfResumedNow(delay: minute), isTrue);
+      broken.cameBack(delay: minute);
+      expect(broken.state.locked, isTrue);
+    }
   });
 
   test('keyguard overlay: locks on false → true only; the end of the overlay '

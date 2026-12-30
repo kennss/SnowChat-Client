@@ -6,7 +6,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-12-22
-/// @lastUpdated 2026-12-22
+/// @lastUpdated 2026-12-30 (DatabaseDamagedException is a failure of this device). Earlier 2026-12-22
 ///
 /// @functions
 ///  - isDeviceFailure(e): the device's failures, also inside the errors that wrap a cause
@@ -15,7 +15,8 @@
 /// Notes:
 ///  - Never print or store an error's own text: a SqliteException's holds the bound values, which can be the plaintext
 ///    of a message.
-///  - NOTADB and CORRUPT are not here: a retry does not help, encrypted_database.dart quarantines the file.
+///  - NOTADB and CORRUPT are not here: a retry does not help. A message database that does not open at all is
+///    DatabaseDamagedException, which is: nothing is lost while the user has yet to decide (encrypted_database.dart).
 library;
 
 import 'dart:io';
@@ -29,6 +30,7 @@ import 'package:sqlite3/common.dart' show SqliteException;
 import '../crypto/encrypted_message_handler.dart' show SealedDecryptException;
 import '../crypto/signal_state_store.dart' show SignalNotReady, SignalStoreUnavailable;
 import '../storage/database_key_manager.dart' show DatabaseKeyUnavailableException;
+import '../storage/encrypted_database.dart' show DatabaseDamagedException;
 
 /// SQLite primary result codes: PERM, BUSY, LOCKED, NOMEM, READONLY, INTERRUPT, IOERR, FULL, CANTOPEN, PROTOCOL.
 const Set<int> _sqliteDevice = {3, 5, 6, 7, 8, 9, 10, 13, 14, 15};
@@ -49,6 +51,7 @@ bool isDeviceFailure(Object? e) {
       case SignalStoreUnavailable() ||
             SignalNotReady() ||
             DatabaseKeyUnavailableException() ||
+            DatabaseDamagedException() ||
             FileSystemException() ||
             PlatformException() ||
             MissingPluginException():

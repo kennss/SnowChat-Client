@@ -20,7 +20,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-11-11
-/// @lastUpdated 2026-12-22 (local file names are made here, never taken from a sender or the server; store() and deleteStored() are the only writer and deleter of received files (audit 2026-12-22 P-01, P-09)). Earlier 2026-12-20 (code re-review R2-3: on iOS the purge no longer empties the whole tmp/ — it deletes only what
+/// @lastUpdated 2026-12-30 (purgeContents() is gone — opening a database deletes nothing; files without a row go in the sweep; the files of a database that was given up are set aside with it). Earlier 2026-12-22 (local file names are made here, never taken from a sender or the server; store() and deleteStored() are the only writer and deleter of received files (audit 2026-12-22 P-01, P-09)). Earlier 2026-12-20 (code re-review R2-3: on iOS the purge no longer empties the whole tmp/ — it deletes only what
 ///              SnowChat and its pickers put there: image_picker_* (every image_picker output, gallery and camera), the
 ///              contents of the document picker's `<bundle id>-Inbox` (file_picker imports through it) and snowchat_picked/
 ///              (adoptPickerOutput: a file_picker document is moved there the moment the picker returns it, out of tmp/
@@ -44,9 +44,10 @@
 ///  - AttachmentStorage.store(bytes, fileName): write a new file whole (beside it, then renamed)
 ///  - AttachmentStorage.fileOf(path) / fileNames(): the file of a stored path; every name in the directory
 ///  - AttachmentStorage.deleteStored(paths, usedNames): the one place a stored file is deleted
+///  - AttachmentStorage.setAside(documentsPath, time): keep the files of a database that was given up, out of the sweep's way
+///  - AttachmentStorage.directories(documentsPath): the directory in use and those set aside (the account wipe empties all)
 ///  - AttachmentStorage.ensureDirectory(): create + protect the attachments dir
 ///  - AttachmentStorage.protectFile(path): enforce the class on a copied file
-///  - AttachmentStorage.purgeContents(): delete every file in the dir (fresh DB)
 ///  - ShareTempFiles.share(): a protected temporary copy for one share, deleted when it returns
 ///  - ShareTempFiles.purge(): delete every share copy and picker / camera / recorder leftover (start-up); never throws
 ///  - ShareTempFiles.purgeChecked(): the same, throwing when anything could not be deleted or listed (the account wipe)
@@ -125,6 +126,10 @@ class AttachmentStorage {
   /// Relative root stored in drift (`snowchat_attachments/{uuid}.{ext}`).
   static const String directoryName = 'snowchat_attachments';
 
+  /// Start of the name of an attachments directory set aside with a database
+  /// that does not open; the time follows.
+  static const String _setAsidePrefix = '$directoryName.aside-';
+
   static final RegExp _extension = RegExp(r'^[a-z0-9]{1,8}$');
 
   /// A new path, relative to the app documents directory, for the plaintext
@@ -195,6 +200,33 @@ class AttachmentStorage {
     }
   }
 
+  /// Set the whole directory aside: the attachments of a database that was
+  /// given up. The database that follows names none of them, so the sweep
+  /// would delete them. One rename — the directory keeps its backup exclusion
+  /// and its protection class, and the next [ensureDirectory] makes a new one.
+  static void setAside(String documentsPath, {required String time}) {
+    final dir = Directory(p.join(documentsPath, directoryName));
+    if (!dir.existsSync() || dir.listSync(followLinks: false).isEmpty) return;
+    var target = p.join(documentsPath, '$_setAsidePrefix$time');
+    for (var n = 2; Directory(target).existsSync(); n++) {
+      target = p.join(documentsPath, '$_setAsidePrefix$time-$n');
+    }
+    dir.renameSync(target);
+    _protected = null;
+  }
+
+  /// Every directory with attachments: the one in use and those set aside.
+  static List<Directory> directories(String documentsPath) {
+    final docs = Directory(documentsPath);
+    if (!docs.existsSync()) return const [];
+    return [
+      for (final e in docs.listSync(followLinks: false))
+        if (e is Directory &&
+            (p.basename(e.path) == directoryName || p.basename(e.path).startsWith(_setAsidePrefix)))
+          e,
+    ];
+  }
+
   /// The names of the files in the directory now (empty when there is none).
   static Future<List<String>> fileNames() async {
     final docs = await getApplicationDocumentsDirectory();
@@ -237,26 +269,6 @@ class AttachmentStorage {
   /// Enforce the protection class on a file just written into the directory.
   static Future<void> protectFile(String absolutePath) async {
     await LocalFileProtection.protectAttachmentFile(absolutePath);
-  }
-
-  /// Delete every file in the attachments directory (keeps the directory and
-  /// its policy). Used when a fresh database is created: attachments of the
-  /// discarded database have no rows left and would linger as plaintext.
-  static Future<int> purgeContents() async {
-    final docs = await getApplicationDocumentsDirectory();
-    final dir = Directory(p.join(docs.path, directoryName));
-    if (!dir.existsSync()) return 0;
-    var removed = 0;
-    for (final entity in dir.listSync(followLinks: false)) {
-      try {
-        entity.deleteSync(recursive: true);
-        removed++;
-      } catch (e) {
-        debugPrint('[FileProtection] ❌ failed to purge attachment '
-            '${p.basename(entity.path)}: $e');
-      }
-    }
-    return removed;
   }
 }
 

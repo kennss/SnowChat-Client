@@ -12,7 +12,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-11-13
-/// @lastUpdated 2026-12-22 (P-10: the decoy of a pairwise send starts with a real X25519 public key). Earlier 2026-12-09 (debug-only step timing of sends — gv2Trace, I-6). Earlier 2026-12-08 (a change notice carries the entry of the head with the server's signature and the endorsement response of that revision — design 2026-12-08 §3.11). Earlier 2026-11-22 (SC-18: a message to the group asks for no push exemption — the noPush list named this account as the sender to the server; Gv2OutboxSend takes the entries only). Earlier 2026-11-21 (P5.6: the own Sender Key is replaced once older than gv2OwnKeyMaxAge (7 days); what became of a message (sent, given up) is recorded in the transaction that takes its row out of the queue — recordOutcome; a message could read "sending" for good; a row that waits behind an earlier row of its lane loses a time of its own that has passed — the app woke every second behind a row backing off; endorsements for another revision catch the group up and look again in the next pass, once per group and run — not a failed attempt with its backoff; Gv2Outbox.takeBackContent; takeBackContent(): queued content messages taken back (leaving that could not be made)). Earlier 2026-11-21 (P5.6: endorsements are refetched only when the server refused the token — not for its own trouble, "busy"). Earlier 2026-11-20 (a change of this device whose answer never came makes the log stale: the message syncs first). Earlier 2026-11-13
+/// @lastUpdated 2026-12-30 (F-02: a message that missed a recipient over its inflow budget goes again, and is not told as sent). Earlier 2026-12-22 (P-10: the decoy of a pairwise send starts with a real X25519 public key). Earlier 2026-12-09 (debug-only step timing of sends — gv2Trace, I-6). Earlier 2026-12-08 (a change notice carries the entry of the head with the server's signature and the endorsement response of that revision — design 2026-12-08 §3.11). Earlier 2026-11-22 (SC-18: a message to the group asks for no push exemption — the noPush list named this account as the sender to the server; Gv2OutboxSend takes the entries only). Earlier 2026-11-21 (P5.6: the own Sender Key is replaced once older than gv2OwnKeyMaxAge (7 days); what became of a message (sent, given up) is recorded in the transaction that takes its row out of the queue — recordOutcome; a message could read "sending" for good; a row that waits behind an earlier row of its lane loses a time of its own that has passed — the app woke every second behind a row backing off; endorsements for another revision catch the group up and look again in the next pass, once per group and run — not a failed attempt with its backoff; Gv2Outbox.takeBackContent; takeBackContent(): queued content messages taken back (leaving that could not be made)). Earlier 2026-11-21 (P5.6: endorsements are refetched only when the server refused the token — not for its own trouble, "busy"). Earlier 2026-11-20 (a change of this device whose answer never came makes the log stale: the message syncs first). Earlier 2026-11-13
 ///
 /// @functions
 ///  - Gv2OutboxStore: the only writer of gv2_outbox
@@ -21,6 +21,9 @@
 ///  - Gv2OutboxStore.enqueueChangeNotice() / enqueueMemberNotice(): queue a
 ///    notice to the group
 ///  - Gv2OutboxContent: a queued message to the group
+///  - Gv2OutboxRedelivery: the payload of a message that goes again
+///  - gv2OutboxMessageOf(row): the message a row holds
+///  - Gv2OutboxStore.withdraw(): messages that were taken back do not go out (again)
 ///  - Gv2Outbox.flush(): send what is due
 ///  - Gv2OutboxSend: the send request (Gv2Transport.send in the app)
 ///  - Gv2SendTokens / Gv2CredentialTokens: send tokens (from the credentials)
@@ -79,6 +82,19 @@
 ///    the create request before the invites it makes possible.
 ///  - A row that keeps failing backs off (30 s doubling, at most an hour) and
 ///    is dropped after 30 days.
+///  - The server queues nothing for a recipient over its inflow budget, and
+///    says only how many there were (design §6.3). A message that missed
+///    somebody is not "sent": its row becomes a redeliver row and goes to
+///    everybody again after 2, 4, … 64 minutes (gv2RedeliverTries) — to those
+///    who were members when it first went, never to one who joined since, and
+///    without a push: who has it would be shown a notification for nothing. A
+///    receiver that has it drops it by its message id. One that was taken
+///    back meanwhile (withdraw), or whose time is over, does not go. Each is a lane of its
+///    own: whoever floods one member must not hold up what the group writes.
+///    Still missing somebody after the last: Gv2MessagePartlySent. Notices
+///    do not go again: a member that missed one learns the same from the
+///    next envelope (the log has moved) or asks for the key it lacks, and a
+///    reset told again would have every session with that member made anew.
 ///  - Nothing here logs: rows hold message content and recipients. Debug builds print step names with
 ///    times (gv2Trace) — never a group, an account, a key or content.
 library;
@@ -111,6 +127,12 @@ const Duration gv2OutboxRetention = Duration(days: 30);
 
 /// Entries per send request (one of them the extra entry to this account).
 const int gv2OutboxEntriesPerRequest = 100;
+
+/// How often a message goes again for recipients that were over their inflow
+/// budget, and how long after the first send; the wait doubles each time
+/// (about two hours in all).
+const int gv2RedeliverTries = 6;
+const Duration gv2RedeliverAfter = Duration(minutes: 2);
 
 const int _backoffBaseMs = 30 * 1000;
 const int _backoffMaxMs = 60 * 60 * 1000;
@@ -204,6 +226,27 @@ class Gv2OutboxContent {
   }
 }
 
+/// The payload of a redeliver row: the revision of the log its message first
+/// went out at (u64) ‖ the payload of the content row it was.
+class Gv2OutboxRedelivery {
+  static const int _headerLen = 8;
+
+  static Uint8List encode(int revision, Uint8List content) {
+    final out = Uint8List(_headerLen + content.length);
+    ByteData.sublistView(out).setUint64(0, revision, Endian.big);
+    out.setAll(_headerLen, content);
+    return out;
+  }
+
+  /// The revision and the content payload, or null when [payload] is not one.
+  static (int, Uint8List)? decode(Uint8List payload) {
+    if (payload.length <= _headerLen) return null;
+    final revision = ByteData.sublistView(payload).getInt64(0, Endian.big);
+    if (revision < 0) return null;
+    return (revision, Uint8List.fromList(payload.sublist(_headerLen)));
+  }
+}
+
 /// What an action made of a row.
 enum Gv2ActionOutcome {
   /// Done: the row leaves the outbox.
@@ -243,6 +286,29 @@ sealed class Gv2OutboxEvent {
 /// The server took the message.
 final class Gv2MessageSent extends Gv2OutboxEvent {
   const Gv2MessageSent(super.groupId, super.localMessageId);
+}
+
+/// The message [row] holds, going the first time or again; null when it is not
+/// one.
+Gv2OutboxContent? gv2OutboxMessageOf(Gv2OutboxRow row) {
+  if (row.kind == Gv2OutboxKind.content) {
+    return Gv2OutboxContent.decode(row.payload);
+  }
+  if (row.kind != Gv2OutboxKind.redeliver) return null;
+  final again = Gv2OutboxRedelivery.decode(row.payload);
+  return again == null ? null : Gv2OutboxContent.decode(again.$2);
+}
+
+/// The server took the message, but not for everyone: it goes again. Told,
+/// not recorded — the message still reads "sending".
+final class Gv2MessageGoesAgain extends Gv2OutboxEvent {
+  const Gv2MessageGoesAgain(super.groupId, super.localMessageId);
+}
+
+/// The message reached some members only: somebody was over the inflow
+/// budget each time it went, or it could not go again (this account left).
+final class Gv2MessagePartlySent extends Gv2OutboxEvent {
+  const Gv2MessagePartlySent(super.groupId, super.localMessageId);
 }
 
 /// The message will not be sent: this account is no longer in the group,
@@ -455,8 +521,58 @@ class Gv2OutboxStore extends DatabaseAccessor<SnowDatabase>
   Future<void> remove(int localId) =>
       (delete(gv2OutboxRows)..where((o) => o.localId.equals(localId))).go();
 
+  /// The server took the message of the content row [row] at [revision] of the
+  /// log, but not for everyone: it goes again at [notBeforeMs], as a row that
+  /// holds back no other.
+  Future<void> goesAgain(
+    Gv2OutboxRow row, {
+    required int revision,
+    required int notBeforeMs,
+  }) =>
+      (update(gv2OutboxRows)..where((o) => o.localId.equals(row.localId))).write(
+        Gv2OutboxRowsCompanion(
+          kind: const Value(Gv2OutboxKind.redeliver),
+          payload: Value(Gv2OutboxRedelivery.encode(revision, row.payload)),
+          attempts: const Value(0),
+          notBeforeMs: Value(notBeforeMs),
+        ),
+      );
+
+  /// The messages of this account to [groupId] that [covers] picks do not go
+  /// out, or out again: they were taken back (an unsend, a cleared history).
+  /// Runs in the transaction that says so to the group, or that handles a
+  /// member saying so — a message must not come after its own end.
+  Future<void> withdraw(
+    String groupId,
+    bool Function(Gv2OutboxContent message) covers,
+  ) => transaction(() async {
+    final rows =
+        await (select(gv2OutboxRows)..where(
+              (o) =>
+                  o.groupId.equals(groupId) &
+                  o.kind.isInValues(const [
+                    Gv2OutboxKind.content,
+                    Gv2OutboxKind.redeliver,
+                  ]),
+            ))
+            .get();
+    for (final row in rows) {
+      final message = gv2OutboxMessageOf(row);
+      // Silent content is no message (an unsend, a clear, a moved notice).
+      if (message == null || message.silent || !covers(message)) continue;
+      await remove(row.localId);
+    }
+  });
+
+  /// Whether [localId] is still queued.
+  Future<bool> holds(int localId) async =>
+      await (select(gv2OutboxRows)..where((o) => o.localId.equals(localId)))
+          .getSingleOrNull() !=
+      null;
+
   /// Take back the content messages [messageIds] (16-byte envelope ids) of
-  /// [groupId] that are still queued. Returns how many were.
+  /// [groupId] that are still queued. Returns how many were. One that went
+  /// out to some members already (redeliver) is not among them.
   Future<int> takeBackContent(String groupId, List<Uint8List> messageIds) =>
       transaction(() async {
         final rows = await (select(gv2OutboxRows)
@@ -506,6 +622,7 @@ class Gv2OutboxStore extends DatabaseAccessor<SnowDatabase>
     )..where((o) => o.createdAtMs.isSmallerThanValue(beforeMs))).go();
     const told = {
       Gv2OutboxKind.content,
+      Gv2OutboxKind.redeliver,
       Gv2OutboxKind.create,
       Gv2OutboxKind.invite,
     };
@@ -535,10 +652,12 @@ class _Ready {
 
 /// A message to a group, sealed and ready to go.
 class _Sealed {
+  /// The revision of the log the envelope is stamped with.
+  final int revision;
   final Gv2SendEntry entry;
   final List<Gv2MemberRow> recipients;
   final String? localMessageId;
-  const _Sealed(this.entry, this.recipients, this.localMessageId);
+  const _Sealed(this.revision, this.entry, this.recipients, this.localMessageId);
 }
 
 /// Sends what the outbox holds. One per signed-in account.
@@ -660,7 +779,7 @@ class Gv2Outbox {
       });
       givenUp.forEach(_event);
       for (final row in expired) {
-        if (row.kind == Gv2OutboxKind.content) {
+        if (_isMessage(row)) {
           // Recorded above.
         } else {
           try {
@@ -721,6 +840,7 @@ class Gv2Outbox {
         if (groupRows) {
           final lane = switch (row.kind) {
             Gv2OutboxKind.content => '${row.groupId}|m',
+            Gv2OutboxKind.redeliver => '${row.groupId}|r:${row.localId}',
             Gv2OutboxKind.create => '${row.groupId}|c',
             Gv2OutboxKind.invite => '${row.groupId}|i:${row.recipient}',
             _ => '${row.groupId}|n',
@@ -872,13 +992,24 @@ class Gv2Outbox {
 
   static const _inside = {Gv2Membership.active, Gv2Membership.awaitingConfirm};
 
+  /// Whether [row] is a message of this account to the group, going the first
+  /// time or again.
+  static bool _isMessage(Gv2OutboxRow row) =>
+      row.kind == Gv2OutboxKind.content || row.kind == Gv2OutboxKind.redeliver;
+
+  /// The revision [row]'s message first went out at; null when it has not yet.
+  static int? _sentAtRevision(Gv2OutboxRow row) =>
+      row.kind == Gv2OutboxKind.redeliver
+      ? Gv2OutboxRedelivery.decode(row.payload)?.$1
+      : null;
+
   /// Handle one row that goes to the whole group. Returns true when it was
   /// sent, or when something changed so that it can go in another pass.
   Future<bool> _groupRow(Gv2OutboxRow row, _Pass pass) async {
     final groupId = row.groupId;
     final me = await _mySnowId();
-    final isContent = row.kind == Gv2OutboxKind.content;
-    final content = isContent ? Gv2OutboxContent.decode(row.payload) : null;
+    final isContent = _isMessage(row);
+    final content = gv2OutboxMessageOf(row);
 
     Future<bool> drop() async {
       await _settle(row, me, sent: false);
@@ -918,6 +1049,10 @@ class Gv2Outbox {
     }
 
     if (await standing() == null) return drop();
+    // A disappearing message that is over does not go again.
+    if (row.kind == Gv2OutboxKind.redeliver && _keepSeconds(row, content!) == 0) {
+      return drop();
+    }
 
     // The log fresh (messages only) and every member checked. A message
     // held back by a withheld hold asks the server again on every attempt:
@@ -968,11 +1103,12 @@ class Gv2Outbox {
       if (await _giveKeys(groupId) > 0) return true;
     }
 
-    final recipients = await _recipients(groupId);
+    final recipients = await _recipients(groupId, upTo: _sentAtRevision(row));
     final mine = (await _groups.group(groupId))!.myCiphertext;
     if (!recipients.any((m) => m.ciphertext == mine)) {
-      // This account is not confirmed in its own view of the group.
-      return fail();
+      // This account is not confirmed in its own view of the group — or it
+      // left and joined again since the message went: that one is over.
+      return row.kind == Gv2OutboxKind.redeliver ? drop() : fail();
     }
     if (recipients.length == 1) {
       // Nobody else to send to: done.
@@ -1014,12 +1150,54 @@ class Gv2Outbox {
       }
       return fail();
     }
-    // Recipients over their inflow budget got nothing and are not named
-    // (design §6.3): the message counts as sent.
-    await _settle(row, me, sent: true);
+    if (isContent && result.throttledRecipients > 0) {
+      await _missedSomebody(row, me, sealed.revision);
+    } else {
+      await _settle(row, me, sent: true);
+    }
     await _noteReach(groupId, sealed.recipients, result);
     return true;
   }
+
+  /// The server took the message of [row], except for recipients over their
+  /// inflow budget (it does not name them): the message goes to everybody
+  /// again later, or — the last time — is recorded as partly sent.
+  Future<void> _missedSomebody(Gv2OutboxRow row, String me, int revision) async {
+    if (row.kind == Gv2OutboxKind.content) {
+      await _store.goesAgain(
+        row,
+        revision: revision,
+        notBeforeMs: _nowMs() + _redeliverWaitMs(0),
+      );
+    } else {
+      final tries = row.attempts + 1;
+      if (tries >= gv2RedeliverTries) return _settle(row, me, sent: false);
+      await _store.later(
+        row.localId,
+        notBeforeMs: _nowMs() + _redeliverWaitMs(tries),
+        failed: true,
+      );
+    }
+    _event(Gv2MessageGoesAgain(row.groupId, _localId(row, me)));
+  }
+
+  /// How long the server may keep undelivered copies of the message in [row]
+  /// (seconds; null = as long as it keeps anything). A message that goes again
+  /// ends with its first copies — the server keeps those to the end of the
+  /// hour in which the time runs out: 0 when that has passed.
+  int? _keepSeconds(Gv2OutboxRow row, Gv2OutboxContent content) {
+    if (content.expiresIn == 0) return null;
+    if (row.kind != Gv2OutboxKind.redeliver) return content.expiresIn;
+    const hour = 3600;
+    final now = _nowMs() ~/ 1000;
+    final end = content.timestampMs ~/ 1000 + content.expiresIn;
+    if (now + 1 > (end / hour).ceil() * hour) return 0;
+    return max(1, end - now);
+  }
+
+  /// How long a message waits after it went again [tries] times.
+  static int _redeliverWaitMs(int tries) =>
+      gv2RedeliverAfter.inMilliseconds << min(tries, gv2RedeliverTries);
 
   /// True when [group] needs a new own Sender Key before a message: it has
   /// none, a member left the group after the key was made, or the key is
@@ -1036,10 +1214,14 @@ class Gv2Outbox {
   }
 
   /// Who a row to the group goes to: the confirmed members whose account
-  /// still exists — this account among them.
-  Future<List<Gv2MemberRow>> _recipients(String groupId) async => [
+  /// still exists — this account among them. [upTo]: only those whose
+  /// membership is no younger than that revision.
+  Future<List<Gv2MemberRow>> _recipients(String groupId, {int? upTo}) async => [
     for (final m in await _groups.confirmedMembers(groupId))
-      if (m.reach != Gv2Reach.deleted && m.snowId != null) m,
+      if (m.reach != Gv2Reach.deleted &&
+          m.snowId != null &&
+          (upTo == null || m.joinedRevision <= upTo))
+        m,
   ];
 
   /// The stored entry that made [group]'s revision, when it is there, decodes
@@ -1074,9 +1256,11 @@ class Gv2Outbox {
     final myAccountId = gv2AccountIdOfSnowId(me);
 
     return _groups.transaction(() async {
+      // Taken back since the queue was read (withdraw).
+      if (!await _store.holds(row.localId)) return null;
       final group = await _groups.group(groupId);
       if (group == null || group.hold == Gv2Hold.frozen) return null;
-      final now = await _recipients(groupId);
+      final now = await _recipients(groupId, upTo: _sentAtRevision(row));
       if (now.length != recipients.length) return null;
       for (var i = 0; i < now.length; i++) {
         if (now[i].ciphertext != recipients[i].ciphertext) return null;
@@ -1110,6 +1294,7 @@ class Gv2Outbox {
       final Uint8List envelope;
       switch (row.kind) {
         case Gv2OutboxKind.content:
+        case Gv2OutboxKind.redeliver:
           envelope = await _keys.sealOwn(
             groupId,
             me,
@@ -1146,16 +1331,16 @@ class Gv2Outbox {
         case Gv2OutboxKind.invite:
           throw StateError('gv2 outbox: not a row to the group');
       }
-      final expiresIn = content == null || content.expiresIn == 0
-          ? null
-          : content.expiresIn;
       return _Sealed(
+        group.revision,
         Gv2SendEntry(
           token: token,
           recipients: [for (final m in now) gv2AccountIdOfSnowId(m.snowId!)],
           envelope: envelope,
-          silent: content == null || content.silent,
-          expiresIn: expiresIn,
+          silent: content == null ||
+              content.silent ||
+              row.kind == Gv2OutboxKind.redeliver,
+          expiresIn: content == null ? null : _keepSeconds(row, content),
         ),
         now,
         content == null ? null : _localId(row, me),
@@ -1211,7 +1396,7 @@ class Gv2Outbox {
   }
 
   String _localId(Gv2OutboxRow row, String me) {
-    final content = Gv2OutboxContent.decode(row.payload)!;
+    final content = gv2OutboxMessageOf(row)!;
     return gv2Hex(
       gv2LocalMessageId(
         groupId: gv2Unhex(row.groupId),
@@ -1222,7 +1407,7 @@ class Gv2Outbox {
   }
 
   /// Take [row] out of the queue. For a message of this account, what
-  /// became of it ([sent], or given up) is recorded in the same transaction
+  /// became of it ([sent] to everyone, or not) is recorded in the same transaction
   /// and then told.
   Future<void> _settle(Gv2OutboxRow row, String? me, {required bool sent}) async {
     final event = _outcomeOf(row, me, sent: sent);
@@ -1240,11 +1425,13 @@ class Gv2Outbox {
     String? me, {
     required bool sent,
   }) {
-    if (row.kind != Gv2OutboxKind.content || me == null) return null;
-    if (Gv2OutboxContent.decode(row.payload) == null) return null;
+    if (!_isMessage(row) || me == null) return null;
+    if (gv2OutboxMessageOf(row) == null) return null;
     final localId = _localId(row, me);
-    return sent
-        ? Gv2MessageSent(row.groupId, localId)
+    if (sent) return Gv2MessageSent(row.groupId, localId);
+    // A row that goes again was taken by the server once.
+    return row.kind == Gv2OutboxKind.redeliver
+        ? Gv2MessagePartlySent(row.groupId, localId)
         : Gv2MessageGivenUp(row.groupId, localId);
   }
 
@@ -1390,6 +1577,14 @@ class Gv2Outbox {
   }
 
   Future<void> _failed(Gv2OutboxRow row) {
+    if (row.kind == Gv2OutboxKind.redeliver) {
+      // Not one of its tries: the server did not take it this time.
+      return _store.later(
+        row.localId,
+        notBeforeMs: _nowMs() + _redeliverWaitMs(row.attempts),
+        failed: false,
+      );
+    }
     final delay = min(_backoffBaseMs << min(row.attempts, 20), _backoffMaxMs);
     return _store.later(
       row.localId,

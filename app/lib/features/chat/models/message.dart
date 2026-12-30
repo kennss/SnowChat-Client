@@ -3,13 +3,13 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-03-29
-/// @lastUpdated 2026-11-22 (peerNameCert: a received 1:1 message's name certificate — the sender's
+/// @lastUpdated 2026-12-30 (F-02: MessageStatus.partlySent). Earlier 2026-11-22 (peerNameCert: a received 1:1 message's name certificate — the sender's
 ///              name, checked by NameCertService; never stored). Earlier 2026-11-21 (peerClientId: on a
 ///              received 1:1 message, the sender's own id for it — the receiver's duplicate guard). Earlier 2026-04-26 (header English translation; previous: 2026-04-12 Phase 10: added decryptionFailed state — for placeholder messages)
 ///
 /// @functions
 ///  - MessageType: message type enum (text, file, voice, system)
-///  - MessageStatus: message send-status enum (sending, sent, delivered, read, failed, decryptionFailed)
+///  - MessageStatus: message send-status enum (sending, sent, partlySent, delivered, read, failed, decryptionFailed)
 ///  - Message: chat message data model class
 ///  - isMine(): checks whether the message was sent by me
 ///  - copyWith(): immutable copy method
@@ -25,7 +25,8 @@
 
 enum MessageType { text, file, voice, system }
 
-enum MessageStatus { sending, sent, delivered, read, failed, decryptionFailed }
+/// [partlySent]: a group message that did not reach every member (F-02).
+enum MessageStatus { sending, sent, partlySent, delivered, read, failed, decryptionFailed }
 
 class Message {
   final String id;

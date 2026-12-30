@@ -3,7 +3,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-03-29
-/// @lastUpdated 2026-12-22 (design 2026-12-22-audit-fixes-design §2-§5, §7: the Signal layer writes its own state — no store
+/// @lastUpdated 2026-12-30 (the rotation of the signed prekey reads the clock its acceptance was stamped with). Earlier 2026-12-22 (design 2026-12-22-audit-fixes-design §2-§5, §7: the Signal layer writes its own state — no store
 ///              file, no debounced or retried save, no SessionStore; ready is a signal of its own, before any server
 ///              check, and a failed start is tried again; every way of ending the sessions with a peer archives them all
 ///              (P-03, P-04); prekey uploads answer their batch, and one without an answer is sent again; a reset or a
@@ -70,6 +70,7 @@ import '../network/account_not_found.dart';
 import '../network/api_client.dart';
 import '../network/api_endpoints.dart';
 import '../storage/secure_storage.dart';
+import '../time/trusted_time.dart';
 import 'identity_admission.dart';
 import 'identity_binding.dart';
 import 'identity_binding_exception.dart';
@@ -1715,7 +1716,8 @@ class SignalSessionManager {
     await _signal.retireSignedPreKeys();
     if (_uploadPreKeysInFlight != null) return; // started meanwhile: it brings a signed prekey if one is due
     final last = _signal.lastSignedPreKeyAcceptedAt;
-    if (last != null && DateTime.now().difference(last) < signedPreKeyRotation) return;
+    // The clock the acceptance was stamped with (Stamp.now).
+    if (last != null && TrustedTime.phoneMs - last.millisecondsSinceEpoch < signedPreKeyRotation.inMilliseconds) return;
     // Never accepted: the first upload is still to be done, one-time prekeys
     // with it.
     await _upload(oneTimePreKeys: last == null);

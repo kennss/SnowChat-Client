@@ -9,7 +9,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-11-20
-/// @lastUpdated 2026-12-22 (audit fixes: the fakes follow the changed interfaces). Earlier 2026-12-01 (SC-39: a text's link preview goes in the payload and stays in the own row; one that
+/// @lastUpdated 2026-12-30 (F-02: the sink takes the outbox event). Earlier 2026-12-22 (audit fixes: the fakes follow the changed interfaces). Earlier 2026-12-01 (SC-39: a text's link preview goes in the payload and stays in the own row; one that
 ///              would make the payload too long is left out — the message goes). Earlier 2026-11-21 (P5.6: leaving with one's messages unsends nothing when the leave cannot be made). Earlier 2026-11-21 (no autoAccept). Earlier 2026-11-20 (the runtime takes the server keys this build trusts)
 ///
 /// @functions
@@ -92,11 +92,7 @@ class _Sink implements Gv2MessageSink {
   }) async => false;
 
   @override
-  Future<void> outgoing({
-    required String groupId,
-    required String localMessageId,
-    required bool sent,
-  }) async {}
+  Future<void> outgoing(Gv2OutboxEvent event) async {}
 
   @override
   void committed(Gv2SinkEvent event) {}

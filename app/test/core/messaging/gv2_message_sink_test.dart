@@ -9,7 +9,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-11-13
-/// @lastUpdated 2026-12-22 (P-21: the place of a message that can never be read). Earlier 2026-12-11 (QA-8: an unknown invitee is "someone", a member taken out keeps its name; QA-17: an acted-on "you"). Earlier 2026-12-09 (system lines name an account by the name this user knows it by — knownName — also when its member row is gone, I-8). Earlier 2026-12-09 (a moved notice becomes a system line, §6.6; this account's lines read "You" without its member row). Earlier 2026-12-08 (a community — a roster — gets no conversation row). Earlier 2026-12-01 (SC-39: a text's link preview travels as the fixed-size wire object, is stored without
+/// @lastUpdated 2026-12-30 (F-02: partly sent). Earlier 2026-12-22 (P-21: the place of a message that can never be read). Earlier 2026-12-11 (QA-8: an unknown invitee is "someone", a member taken out keeps its name; QA-17: an acted-on "you"). Earlier 2026-12-09 (system lines name an account by the name this user knows it by — knownName — also when its member row is gone, I-8). Earlier 2026-12-09 (a moved notice becomes a system line, §6.6; this account's lines read "You" without its member row). Earlier 2026-12-08 (a community — a roster — gets no conversation row). Earlier 2026-12-01 (SC-39: a text's link preview travels as the fixed-size wire object, is stored without
 ///              `pad` only when it passes the receiver's rules — otherwise the message is stored without it — and
 ///              a sender's own metadata key of that name never survives). Earlier 2026-11-21 (the cap on "cannot be read" places; outgoing(): the status of this account's message). Earlier 2026-11-20
 ///
@@ -26,11 +26,14 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:snowchat/core/group_v2/gv2_codec.dart';
 import 'package:snowchat/core/group_v2/gv2_keys.dart' show Gv2GroupKind;
 import 'package:snowchat/core/group_v2/gv2_messaging.dart';
+import 'package:snowchat/core/group_v2/gv2_outbox.dart';
 import 'package:snowchat/core/group_v2/gv2_store.dart' show Gv2MemberCheckResult;
 import 'package:snowchat/core/link_preview/link_preview.dart';
 import 'package:snowchat/core/messaging/gv2_message_sink.dart';
 import 'package:snowchat/core/storage/database.dart';
 import 'package:snowchat/core/storage/tables/gv2_tables.dart';
+import 'package:snowchat/features/chat/models/message.dart' show MessageStatus;
+import 'package:snowchat/features/chat/providers/message_repository.dart';
 
 import '../group_v2/gv2_test_support.dart';
 import '../storage/documents_directory.dart';
@@ -861,9 +864,9 @@ void main() {
   });
 
   group('this account\'s messages', () {
-    test('what became of one is its status: sent, or failed; one that is not '
+    test('what became of one is its status: sent, partly sent, or failed; one that is not '
         'stored changes nothing', () async {
-      for (final (id, at) in [('m-sent', 1), ('m-failed', 2)]) {
+      for (final (id, at) in [('m-sent', 1), ('m-failed', 2), ('m-partly', 3)]) {
         await db.messageDao.upsertMessage(
           LocalMessagesCompanion(
             id: Value(id),
@@ -876,9 +879,16 @@ void main() {
           ),
         );
       }
-      await sink.outgoing(groupId: 'ab' * 32, localMessageId: 'm-sent', sent: true);
-      await sink.outgoing(groupId: 'ab' * 32, localMessageId: 'm-failed', sent: false);
-      await sink.outgoing(groupId: 'ab' * 32, localMessageId: 'gone', sent: true);
+      final group = 'ab' * 32;
+      await sink.outgoing(Gv2MessageGoesAgain(group, 'm-sent'));
+      expect((await db.messageDao.getMessageById('m-sent'))!.outgoingStatus, 'sending');
+      await sink.outgoing(Gv2MessageSent(group, 'm-sent'));
+      await sink.outgoing(Gv2MessageGivenUp(group, 'm-failed'));
+      await sink.outgoing(Gv2MessagePartlySent(group, 'm-partly'));
+      await sink.outgoing(Gv2MessageSent(group, 'gone'));
+      final partly = (await db.messageDao.getMessageById('m-partly'))!;
+      expect(partly.outgoingStatus, 'partly_sent');
+      expect(MessageRepository.convertToMessage(partly).status, MessageStatus.partlySent);
       expect((await db.messageDao.getMessageById('m-sent'))!.outgoingStatus, 'sent');
       expect((await db.messageDao.getMessageById('m-failed'))!.outgoingStatus, 'failed');
       expect(await db.messageDao.getMessageById('gone'), isNull);

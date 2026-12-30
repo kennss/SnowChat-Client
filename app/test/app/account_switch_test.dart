@@ -11,7 +11,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-12-20
-/// @lastUpdated 2026-12-20 (row 5 needs the unfinished sign-up mark; row 5b and "a restored account, Back to Welcome,
+/// @lastUpdated 2026-12-30 (the wipe takes the attachments of a message store that was set aside). Earlier 2026-12-20 (row 5 needs the unfinished sign-up mark; row 5b and "a restored account, Back to Welcome,
 ///              Create" — another account). Earlier 2026-12-20 (code re-review R2-2 / N4: Try again after a root restart runs on the root container mounted
 ///              then, the restore's continuation included; the root container record; a start-up that finishes the wipe
 ///              clears the stored Try again; a storage that cannot be read before the marker shows the error screen —
@@ -233,6 +233,8 @@ class _Phone {
   bool identityStepFails = false;
 
   Directory get attachments => Directory('${docs.path}/snowchat_attachments');
+  /// Those of a message store the user gave up.
+  Directory get setAsideAttachments => Directory('${docs.path}/snowchat_attachments.aside-1');
   File get sessionStore => File('${docs.path}/$sessionStoreFileName');
   File get databaseFile => File('${docs.path}/snowchat_db/snowchat.db');
 
@@ -252,6 +254,8 @@ class _Phone {
     });
     attachments.createSync(recursive: true);
     File('${attachments.path}/photo.jpg').writeAsStringSync('plaintext');
+    setAsideAttachments.createSync(recursive: true);
+    File('${setAsideAttachments.path}/old.jpg').writeAsStringSync('plaintext');
     sessionStore.writeAsStringSync('sessions');
     databaseFile.parent.createSync(recursive: true);
     databaseFile.writeAsStringSync('ciphertext');
@@ -303,6 +307,7 @@ class _Phone {
   void expectErased() {
     expect(storage.data, _deviceLevel, reason: 'every account-level key gone, the device-level ones kept');
     expect(attachments.existsSync() && attachments.listSync().isNotEmpty, isFalse);
+    expect(setAsideAttachments.existsSync() && setAsideAttachments.listSync().isNotEmpty, isFalse);
     expect(sessionStore.existsSync(), isFalse);
   }
 }

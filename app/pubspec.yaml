@@ -1,7 +1,7 @@
 name: snowchat
 description: E2EE Messenger
 publish_to: 'none'
-version: 1.0.0+1032
+version: 1.0.0+1033
 
 environment:
   sdk: ^3.11.0
@@ -37,8 +37,10 @@ dependencies:
   # Design: Documentation/TO-DO/2026-12-11-f30-sqlite3mc-migration-design.md
   sqlite3: ^3.9.3
 
-  # Secure storage
-  flutter_secure_storage: ^9.0.0
+  # Secure storage: our copy of 9.2.4, whose Android store fails loudly instead
+  # of passing for empty (its pubspec.yaml says what differs).
+  flutter_secure_storage:
+    path: ../packages/flutter_secure_storage
 
   # Biometric auth
   local_auth: ^2.2.0
@@ -131,7 +133,7 @@ dependencies:
   flutter_native_callkit:
     git:
       url: https://github.com/kennss/flutter_native_callkit.git
-      ref: af2e9599ce5fdcca20ee577e7c42729d2e4405c7
+      ref: 2143694a87dab2529bc285b1a30adfa7e75ddb1a
   # iOS PushKit은 네이티브 Swift 직접 통합 (Phase E). pub.dev에 안정 패키지 부재 — MethodChannel 패턴.
   screen_protector: ^1.5.1         # Android FLAG_SECURE + iOS 백그라운드 스냅샷 차단 (flutter_windowmanager 대체 — namespace 이슈로 폐기)
 

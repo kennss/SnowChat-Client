@@ -7,7 +7,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-11-20
-/// @lastUpdated 2026-12-22 (audit fixes: the fakes follow the changed interfaces). Earlier 2026-12-09 (a pairwise row starts with sealedSenderVersion (0x03, Sealed Sender v3)). Earlier 2026-11-21 (no autoAccept). Earlier 2026-11-20 (the runtime takes the server keys this build trusts)
+/// @lastUpdated 2026-12-30 (F-02: the sink takes the outbox event). Earlier 2026-12-22 (audit fixes: the fakes follow the changed interfaces). Earlier 2026-12-09 (a pairwise row starts with sealedSenderVersion (0x03, Sealed Sender v3)). Earlier 2026-11-21 (no autoAccept). Earlier 2026-11-20 (the runtime takes the server keys this build trusts)
 ///
 /// @functions
 ///  - main(): restore through a pump, a backup route that fails, leaving
@@ -37,6 +37,7 @@ import 'package:snowchat/core/group_v2/gv2_envelope.dart';
 import 'package:snowchat/core/group_v2/gv2_inbox.dart';
 import 'package:snowchat/core/group_v2/gv2_keys.dart';
 import 'package:snowchat/core/group_v2/gv2_messaging.dart';
+import 'package:snowchat/core/group_v2/gv2_outbox.dart';
 import 'package:snowchat/core/group_v2/gv2_pairwise_crypto.dart';
 import 'package:snowchat/core/group_v2/gv2_runtime.dart';
 import 'package:snowchat/core/config/server_profile.dart';
@@ -93,11 +94,7 @@ class _Sink implements Gv2MessageSink {
   }) async => true;
 
   @override
-  Future<void> outgoing({
-    required String groupId,
-    required String localMessageId,
-    required bool sent,
-  }) async {}
+  Future<void> outgoing(Gv2OutboxEvent event) async {}
 
   @override
   void committed(Gv2SinkEvent event) {}

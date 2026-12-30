@@ -5,7 +5,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-04-17
-/// @lastUpdated 2026-12-19 (device test P4, background end — review round 7: one invariant — one provider container
+/// @lastUpdated 2026-12-30 (F-33: the notifier reads "Always Relay Calls" itself for every start and accept; CallState.alwaysRelay is gone). Earlier 2026-12-19 (device test P4, background end — review round 7: one invariant — one provider container
 ///              hosts one account for its whole life (CallSessionNow.hosted, the hostedAccount reader). Every call-path
 ///              account check compares the session's account (the access token's snowchatId) with the container's; when
 ///              either is unknown, or they differ, or the container is closed for an account change, the check fails
@@ -340,7 +340,6 @@ class CallState {
     this.callStartedAt,
     this.isMuted = false,
     this.isSpeakerOn = false,
-    this.alwaysRelay = false,
     this.sas,
     this.endedReason,
     this.inAppIncoming = false,
@@ -361,7 +360,6 @@ class CallState {
 
   final bool isMuted;
   final bool isSpeakerOn;
-  final bool alwaysRelay;
 
   /// 4-digit Safety Number (computed and injected in Phase G).
   final String? sas;
@@ -389,7 +387,6 @@ class CallState {
     DateTime? callStartedAt,
     bool? isMuted,
     bool? isSpeakerOn,
-    bool? alwaysRelay,
     String? sas,
     String? endedReason,
     bool? inAppIncoming,
@@ -403,7 +400,6 @@ class CallState {
       callStartedAt: callStartedAt ?? this.callStartedAt,
       isMuted: isMuted ?? this.isMuted,
       isSpeakerOn: isSpeakerOn ?? this.isSpeakerOn,
-      alwaysRelay: alwaysRelay ?? this.alwaysRelay,
       sas: sas ?? this.sas,
       endedReason: endedReason ?? this.endedReason,
       inAppIncoming: inAppIncoming ?? this.inAppIncoming,
@@ -1166,11 +1162,7 @@ class CallNotifier extends StateNotifier<CallState> with WidgetsBindingObserver 
     // the window is closed and its call is over.
     if (_isAppClosed(nonce)) return;
     try {
-      final relay = ref.read(settingsProvider).callAlwaysRelay;
-      await acceptPendingVoipCall(
-        nonce: nonce,
-        localAlwaysRelay: relay,
-      );
+      await acceptPendingVoipCall(nonce: nonce);
     } catch (e) {
       debugPrint('[CallNotifier] resumed accept failed (${e.runtimeType})');
     }
@@ -1750,9 +1742,8 @@ class CallNotifier extends StateNotifier<CallState> with WidgetsBindingObserver 
       _closeSystemWindow(windowId);
       return;
     }
-    final relay = _ref?.read(settingsProvider).callAlwaysRelay ?? false;
     unawaited(_acceptWhenUnlocked(windowId, () {
-      unawaited(acceptPendingVoipCall(nonce: windowId, localAlwaysRelay: relay));
+      unawaited(acceptPendingVoipCall(nonce: windowId));
     }));
   }
   // _elapsedTimer / _activeSince removed (2026-04-19) — replaced by callStartedAt.
@@ -1794,7 +1785,6 @@ class CallNotifier extends StateNotifier<CallState> with WidgetsBindingObserver 
   /// [remoteDisplayName]: peer nickname — for caller UI display
   Future<void> startCall({
     required String recipientSnowchatId,
-    required bool alwaysRelay,
     String? remoteDisplayName,
   }) async {
     if (state.status != CallStatus.idle) {
@@ -1805,7 +1795,6 @@ class CallNotifier extends StateNotifier<CallState> with WidgetsBindingObserver 
       status: CallStatus.outgoing,
       remoteSnowchatId: recipientSnowchatId,
       remoteDisplayName: remoteDisplayName,
-      alwaysRelay: alwaysRelay,
     );
     try {
       // The iOS CallKit outbound window shows the callee's name only when the
@@ -1816,7 +1805,7 @@ class CallNotifier extends StateNotifier<CallState> with WidgetsBindingObserver 
           : kAnonymousCallName;
       await _callService.startCall(
         recipientSnowchatId: recipientSnowchatId,
-        alwaysRelay: alwaysRelay,
+        alwaysRelay: await _alwaysRelay(),
         remoteDisplayName: remoteDisplayName,
         systemCallName: systemCallName,
       );
@@ -1831,15 +1820,32 @@ class CallNotifier extends StateNotifier<CallState> with WidgetsBindingObserver 
     }
   }
 
-  /// Accept incoming call. `localAlwaysRelay` is the user setting.
-  Future<void> acceptCall({required bool localAlwaysRelay}) async {
+  /// The user's "Always Relay Calls" for a call that starts now (F-33). Read
+  /// here and nowhere else, whichever screen or window the call was started or
+  /// answered on. Unreadable: true (the phone's address stays hidden).
+  Future<bool> _alwaysRelay() async {
+    try {
+      return await _ref!.read(settingsProvider.notifier).callAlwaysRelayForCall();
+    } catch (e) {
+      debugPrint('[CallNotifier] relay setting unreadable (${e.runtimeType}) — relay');
+      return true;
+    }
+  }
+
+  /// Accept the incoming call.
+  Future<void> acceptCall() async {
     // Read CallService.status (synchronous). state.status is stream-delivered
     // so when this is invoked immediately after injectEnvelope, the listener
     // microtask hasn't fired yet and state.status still reads idle even though
     // _callService._status is already incoming. (v195+ race fix.)
     if (_callService.status != CallServiceStatus.incoming) return;
+    final callId = _callService.callId;
+    final relay = await _alwaysRelay();
+    // The call answered may have ended while the setting was read, and
+    // another may ring now.
+    if (_callService.status != CallServiceStatus.incoming || _callService.callId != callId) return;
     try {
-      await _callService.acceptCall(localAlwaysRelay: localAlwaysRelay);
+      await _callService.acceptCall(localAlwaysRelay: relay);
     } catch (_) {
       // Rollback to idle on accept failure (prevents getting stuck in incoming).
       if (state.status == CallStatus.incoming) {
@@ -1854,7 +1860,7 @@ class CallNotifier extends StateNotifier<CallState> with WidgetsBindingObserver 
   /// drawn over the lock then (app_lock_gate.dart), and a tap that raced the
   /// lock is dropped: the user answers on the same screen after the passcode.
   /// No wait is kept (DR-1: a wait outlives what it was for).
-  Future<void> acceptInAppCall({required bool localAlwaysRelay}) async {
+  Future<void> acceptInAppCall() async {
     final gate = _acceptGate;
     if (gate != null) {
       bool wait;
@@ -1892,7 +1898,7 @@ class CallNotifier extends StateNotifier<CallState> with WidgetsBindingObserver 
       }
       if (!mounted) return;
     }
-    await acceptCall(localAlwaysRelay: localAlwaysRelay);
+    await acceptCall();
   }
 
   Future<void> declineCall({String reason = 'declined'}) async {
@@ -2321,11 +2327,7 @@ class CallNotifier extends StateNotifier<CallState> with WidgetsBindingObserver 
 
   /// Phase E-1: handle user actions from system UI (lockscreen / notification
   /// panel) — the plugin's records, mapped by CallKitManager (design §8.1):
-  /// accept / decline / ended / timeout / reset. By policy, localAlwaysRelay
-  /// must be read from settings at the call site, so the default here is
-  /// false — system UI accept is an emergency fast-path, which is acceptable.
-  /// If the user has always-relay turned on in settings, the main acceptCall
-  /// preserves it via OR.
+  /// accept / decline / ended / timeout / reset.
   ///
   /// §8.1 acknowledge timing: an end is acknowledged once it was handled —
   /// dropped (an app-closed or stray window, another call's), or its call_end
@@ -2411,7 +2413,6 @@ class CallNotifier extends StateNotifier<CallState> with WidgetsBindingObserver 
     if (unreadHere && _voipNoncePattern.hasMatch(windowKey)) {
       switch (event.action) {
         case CallKitAction.accept:
-          final ref = _ref;
           // Check whether SealedSender/CallSignaling is initialized — in PIN
           // locked state callSignalingProvider is null so decrypt fails.
           if (!_canTake || _readySignaling() == null) {
@@ -2422,14 +2423,10 @@ class CallNotifier extends StateNotifier<CallState> with WidgetsBindingObserver 
             CallNotifier.rememberPendingNonce(windowKey, account: _hostedAccount?.call());
             return;
           }
-          final relay = ref?.read(settingsProvider).callAlwaysRelay ?? false;
           // SC-37: with "Require PIN for calls" on and the app locked, the
           // accept goes on once the lock opens.
           unawaited(_acceptWhenUnlocked(windowKey, () {
-            unawaited(acceptPendingVoipCall(
-              nonce: windowKey,
-              localAlwaysRelay: relay,
-            ));
+            unawaited(acceptPendingVoipCall(nonce: windowKey));
           }));
           return;
         case CallKitAction.decline:
@@ -2506,7 +2503,7 @@ class CallNotifier extends StateNotifier<CallState> with WidgetsBindingObserver 
                 state.remoteSnowchatId != ringingPeer) {
               return;
             }
-            unawaited(acceptCall(localAlwaysRelay: state.alwaysRelay));
+            unawaited(acceptCall());
           }));
         }
         return;
@@ -2620,10 +2617,7 @@ class CallNotifier extends StateNotifier<CallState> with WidgetsBindingObserver 
   /// accept of the same window while one runs returns at once; on a 410 a
   /// call that already runs here wins; otherwise the window is closed — an
   /// accepted window must not stay up with no call behind it.
-  Future<void> acceptPendingVoipCall({
-    required String nonce,
-    required bool localAlwaysRelay,
-  }) async {
+  Future<void> acceptPendingVoipCall({required String nonce}) async {
     if (!_canTake) {
       // _IdleCallNotifier — unreachable on the normal path (provider not ready).
       _closeSystemWindow(nonce);
@@ -2684,7 +2678,7 @@ class CallNotifier extends StateNotifier<CallState> with WidgetsBindingObserver 
       // The push-raised window is anonymous; name it now that the invite is
       // decrypted.
       unawaited(_labelSystemCallWindow(nonce));
-      await acceptCall(localAlwaysRelay: localAlwaysRelay);
+      await acceptCall();
     } catch (e) {
       // Call metadata is never logged (§23.4.3) — the error type only.
       debugPrint('[CallNotifier] accepted window: failed (${e.runtimeType}) — closed');

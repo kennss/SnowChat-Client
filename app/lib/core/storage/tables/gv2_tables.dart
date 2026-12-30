@@ -21,7 +21,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-11-13
-/// @lastUpdated 2026-12-10 (gv2_inbox.server_day — the day the server took a row in, Sealed Sender v3 §15.2).
+/// @lastUpdated 2026-12-30 (F-02: Gv2OutboxKind.redeliver). Earlier 2026-12-10 (gv2_inbox.server_day — the day the server took a row in, Sealed Sender v3 §15.2).
 ///              Earlier 2026-12-09 (comment: a pairwise row starts with sealedSenderVersion, 0x03 — Sealed Sender v3). Earlier 2026-12-09 (schema v23: gv2_listings, gv2_hidden_listings and gv2_links.listing — public listings, design 2026-12-08 §3.10). Earlier 2026-12-09 (gv2_groups.moved_by_snow_id — the member that started the group over — and moving_to — the group this account started it over into, §6.6). Earlier 2026-12-08 (schema v21: gv2_links, gv2_join_requests, gv2_removed_accounts — request links and join requests, §3.5; gv2_groups.head_entry and endorsements_response / endorsements_revision — what a change notice carries, §3.11; gv2_groups.valid_title_payload — the last valid title a rename merges into; gv2_members.join_name). Earlier 2026-11-21 (gv2_heads.stored_at_ms, gv2_groups.my_key_at_ms; P5.6: gv2_backup_state.write_due_at_ms — the delayed backup write). Earlier 2026-11-21 (Gv2InboxKind.invite — an invite kept before its 1:1 message is acknowledged). Earlier 2026-11-20 (schema v13: Gv2Groups.changeSentAtMs)
 ///
 /// @functions
@@ -194,6 +194,12 @@ enum Gv2OutboxKind {
   /// plaintext: it is encrypted with the Sender Key of the moment it is
   /// sent — a key made before a member was removed never encrypts it.
   content,
+
+  /// A [content] message the server took, except for recipients over their
+  /// inflow budget: it goes again, for them (F-02). The payload is
+  /// Gv2OutboxRedelivery, the creation time the message's;
+  /// [Gv2OutboxRows.attempts] counts the times it went again.
+  redeliver,
 
   /// "The change log has moved": sent after a change of this account was
   /// accepted. Sealed with the head of the moment it is sent.

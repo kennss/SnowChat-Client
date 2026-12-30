@@ -13,7 +13,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-12-13
-/// @lastUpdated 2026-12-19 (review round 5: the signaling fake's injectEnvelope hands the read event to onRead. P4 review round 2: an ENDED ringing window ends the call under the ring-timeout rule, N-2.
+/// @lastUpdated 2026-12-30 (acceptInAppCall() takes no relay setting). Earlier 2026-12-19 (review round 5: the signaling fake's injectEnvelope hands the read event to onRead. P4 review round 2: an ENDED ringing window ends the call under the ring-timeout rule, N-2.
 ///              P4 review: a window's id is its call id on both platforms — the windows are raised under
 ///              the call ids; an end event carries the record's answered flag (DR-8); a record CallKit refused gets the
 ///              in-app screen whichever path reported first, M-2; the expired accept ends its call, L-2). Earlier 2026-12-19 (flutter_native_callkit: the CallKit fake is a FakeCallKitManager — the facade's members
@@ -515,14 +515,14 @@ void main() {
         r.signaling.push(_invite(_alice, _callA));
         async.flushMicrotasks();
         expect(r.notifier.state.status, CallStatus.incoming);
-        unawaited(r.notifier.acceptInAppCall(localAlwaysRelay: false));
+        unawaited(r.notifier.acceptInAppCall());
         async.flushMicrotasks();
         expect(r.service.accepts, 0);
         expect(gate.waiting, 0, reason: 'no wait is kept');
         gate.open();
         async.flushMicrotasks();
         expect(r.service.accepts, 0);
-        unawaited(r.notifier.acceptInAppCall(localAlwaysRelay: false));
+        unawaited(r.notifier.acceptInAppCall());
         async.flushMicrotasks();
         expect(r.service.accepts, 1, reason: 'after the passcode the same Accept answers');
       });

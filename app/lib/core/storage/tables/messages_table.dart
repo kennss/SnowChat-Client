@@ -4,7 +4,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-03-29
-/// @lastUpdated 2026-12-01 (comments translated to English). Earlier 2026-11-21 (schema v17 — peerClientId: on a received 1:1 message, the sender's
+/// @lastUpdated 2026-12-30 (F-02: the outgoing status partly_sent). Earlier 2026-12-01 (comments translated to English). Earlier 2026-11-21 (schema v17 — peerClientId: on a received 1:1 message, the sender's
 ///              own id for it (`cid` in the E2EE payload); unique per sender
 ///              (idx_messages_peer_client), so a message the sender's outbox sent again
 ///              after a lost ack is stored once). Earlier 2026-05-08 (schema v10 — replyToPreview + replyToSenderId
@@ -63,7 +63,7 @@ class LocalMessages extends Table {
   // === Outgoing status (for outgoing messages) ===
   TextColumn get outgoingStatus =>
       text().withDefault(const Constant('sent'))();
-  // sending, sent, delivered, read_by_recipient, failed
+  // sending, sent, partly_sent (a group message that missed members), delivered, read_by_recipient, failed
 
   // === Receipts ===
   BoolColumn get hasDeliveryReceipt =>

@@ -8,7 +8,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-12-20
-/// @lastUpdated 2026-12-22 (signal_state is judged by the kind of its records). Earlier 2026-12-20
+/// @lastUpdated 2026-12-30 (attachments set aside are account data). Earlier 2026-12-22 (signal_state is judged by the kind of its records). Earlier 2026-12-20
 ///
 /// @functions
 ///  - _Storage: InMemorySecureStorage that can refuse readAll
@@ -23,6 +23,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:snowchat/core/storage/account_data_probe.dart';
 import 'package:snowchat/core/storage/database.dart';
 import 'package:snowchat/core/storage/encrypted_database.dart';
+import 'package:snowchat/core/storage/local_file_protection.dart';
 
 import '../crypto/identity_test_support.dart';
 
@@ -119,7 +120,16 @@ void main() {
       opened = true;
       return SnowDatabase(NativeDatabase.memory());
     }).hasAccountData(), isTrue);
-    expect(opened, isFalse, reason: 'opening a keyless database would purge that folder');
+    expect(opened, isFalse, reason: 'the folder is the cheapest answer');
+  });
+
+  test('so is a file of a message store that was set aside', () async {
+    Directory('${docs.path}/snowchat_attachments').createSync();
+    File('${docs.path}/snowchat_attachments/x.jpg').writeAsStringSync('x');
+    AttachmentStorage.setAside(docs.path, time: '1');
+    final db = SnowDatabase(NativeDatabase.memory());
+    addTearDown(db.close);
+    expect(await probe(() async => db).hasAccountData(), isTrue);
   });
 
   test('unknown is data: a database that cannot be opened, a storage that cannot be read', () async {

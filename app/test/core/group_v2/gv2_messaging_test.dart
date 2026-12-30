@@ -14,7 +14,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-11-13
-/// @lastUpdated 2026-12-22 (P-21: a message whose key was dropped). Earlier 2026-12-09 (Sealed Sender v3: seal takes the sending identity; unseal the receiving one and the context; certificates for an identity key). Earlier 2026-12-08 (the fake sync follows no change notice — applyNotice). Earlier 2026-11-22 (SC-18: sends carry no noPush; SealedSenderService takes trustedServerKeys). Earlier 2026-11-21 (P5.6: the own key replaced after gv2OwnKeyMaxAge; P5.6: outcomes of a message written in the outbox's transaction; P5.6: endorsements for another revision — caught up in the same flush; a server that never agrees backs off). Earlier 2026-11-21 (P5.6: a member notice sealed again acts once; resets drop sessions at most once in ten minutes). Earlier 2026-11-21 (P5.6: a removed member's message after the change notice, on a device that had not synced, is judged after the sync). Earlier 2026-11-21 (a "busy" refusal fetches no endorsements). Earlier 2026-11-20 (P5.3: a point inside a batch is covered by the signed anchor; P5.2: a far-future place claimed on every envelope, a forged message far ahead on the sender's chain)
+/// @lastUpdated 2026-12-30 (F-02: recipients over their inflow budget; F-25: the moved notice of a plain member). Earlier 2026-12-22 (P-21: a message whose key was dropped). Earlier 2026-12-09 (Sealed Sender v3: seal takes the sending identity; unseal the receiving one and the context; certificates for an identity key). Earlier 2026-12-08 (the fake sync follows no change notice — applyNotice). Earlier 2026-11-22 (SC-18: sends carry no noPush; SealedSenderService takes trustedServerKeys). Earlier 2026-11-21 (P5.6: the own key replaced after gv2OwnKeyMaxAge; P5.6: outcomes of a message written in the outbox's transaction; P5.6: endorsements for another revision — caught up in the same flush; a server that never agrees backs off). Earlier 2026-11-21 (P5.6: a member notice sealed again acts once; resets drop sessions at most once in ten minutes). Earlier 2026-11-21 (P5.6: a removed member's message after the change notice, on a device that had not synced, is judged after the sync). Earlier 2026-11-21 (a "busy" refusal fetches no endorsements). Earlier 2026-11-20 (P5.3: a point inside a batch is covered by the signed anchor; P5.2: a far-future place claimed on every envelope, a forged message far ahead on the sender's chain)
 ///
 /// @functions
 ///  - main(): the test groups below.
@@ -53,6 +53,7 @@ import 'package:snowchat/core/group_v2/gv2_invite.dart' show Gv2InviteMessage;
 import 'package:snowchat/core/group_v2/gv2_inbox.dart';
 import 'package:snowchat/core/group_v2/gv2_keys.dart';
 import 'package:snowchat/core/group_v2/gv2_messaging.dart';
+import 'package:snowchat/core/group_v2/gv2_moved.dart';
 import 'package:snowchat/core/group_v2/gv2_outbox.dart';
 import 'package:snowchat/core/group_v2/gv2_pairwise.dart';
 import 'package:snowchat/core/group_v2/gv2_pairwise_crypto.dart';
@@ -155,17 +156,17 @@ class _Sink implements Gv2MessageSink {
   /// row leaving: (local message id, sent).
   final List<(String, bool)> outcomes = [];
 
+  /// The messages of [outcomes] that reached some members only.
+  final List<String> partly = [];
+
   /// The write of an outcome fails (a database error).
   bool failOutgoing = false;
 
   @override
-  Future<void> outgoing({
-    required String groupId,
-    required String localMessageId,
-    required bool sent,
-  }) async {
+  Future<void> outgoing(Gv2OutboxEvent event) async {
     if (failOutgoing) throw StateError('disk full');
-    outcomes.add((localMessageId, sent));
+    outcomes.add((event.localMessageId, event is Gv2MessageSent));
+    if (event is Gv2MessagePartlySent) partly.add(event.localMessageId);
   }
 
   @override
@@ -367,11 +368,7 @@ class _Device {
       memberKey: (_) async => person.memberKey,
       giveKeys: d.service.giveKeys,
       prepareGroup: d.messaging.prepareSend,
-      recordOutcome: (e) => d.sink.outgoing(
-        groupId: e.groupId,
-        localMessageId: e.localMessageId,
-        sent: e is Gv2MessageSent,
-      ),
+      recordOutcome: d.sink.outgoing,
       onEvent: d.events.add,
       nowMs: () => world.now,
     );
@@ -492,6 +489,10 @@ class _World implements Gv2TestDirectory {
 
   bool failSends = false;
 
+  /// Accounts over their inflow budget: the server queues nothing for them and says only how many they were
+  /// (GroupV2QueueService.sendBatch).
+  final Set<String> throttle = {};
+
   /// The server takes the request, then the answer is lost.
   bool loseResponses = false;
   bool refuseTokens = false;
@@ -580,6 +581,7 @@ class _World implements Gv2TestDirectory {
       final unknown = <Uint8List>[];
       final deleted = <Gv2DeletedRecipient>[];
       var count = 0;
+      var throttled = 0;
       for (final r in e.recipients) {
         final snowId = 'snow${gv2Hex(r)}';
         if (gone.containsKey(snowId)) {
@@ -596,6 +598,10 @@ class _World implements Gv2TestDirectory {
           }
           continue;
         }
+        if (throttle.contains(snowId)) {
+          throttled++;
+          continue;
+        }
         final to = devices[snowId];
         if (to == null) continue; // an account with no device in this test
         await deliver(to, e.envelope);
@@ -607,7 +613,7 @@ class _World implements Gv2TestDirectory {
           error: null,
           delivered: count,
           unknownRecipients: unknown,
-          throttledRecipients: 0,
+          throttledRecipients: throttled,
           deleted: deleted,
         ),
       );
@@ -1353,6 +1359,273 @@ void main() {
         expect(carol.sink.texts, isEmpty);
       },
     );
+  });
+
+  group('a recipient over its inflow budget (F-02)', () {
+    const minute = 60 * 1000;
+
+    /// Everyone has everyone's keys: what a full inbox holds back is the message.
+    Future<void> talking(_Device from) async {
+      await everyoneAt4();
+      await from.say('one');
+      await world.settle();
+      for (final d in [alice, bob, carol, dave]) {
+        d.sink.messages.clear();
+        d.sink.outcomes.clear();
+        d.events.clear();
+      }
+      world.requests.clear();
+    }
+
+    test('gets the message when it goes again; what is written meanwhile does '
+        'not wait for it', () async {
+      await talking(alice);
+      world.throttle.add(bob.snowId);
+      final missed = await alice.say('two');
+      await world.settle();
+      expect(carol.sink.texts, ['two']);
+      expect(bob.sink.texts, isEmpty);
+      // Not "sent": the server said that somebody got nothing.
+      expect(alice.sink.outcomes, isEmpty);
+      expect(alice.events.single, isA<Gv2MessageGoesAgain>());
+      expect(await alice.queuedKinds(), [Gv2OutboxKind.redeliver]);
+
+      world.throttle.clear();
+      final next = await alice.say('three');
+      await world.settle();
+      expect(bob.sink.texts, ['three']);
+      expect(alice.sink.outcomes, [(next.localMessageId, true)]);
+
+      expect(world.groupRequests.last.entries.single.silent, isFalse);
+      world.now += gv2RedeliverAfter.inMilliseconds;
+      await world.settle();
+      // Who has it already must not be woken by it.
+      expect(world.groupRequests.last.entries.single.silent, isTrue);
+      expect(bob.sink.texts, ['three', 'two']);
+      expect(alice.sink.outcomes.last, (missed.localMessageId, true));
+      expect(alice.sink.partly, isEmpty);
+      expect(await alice.queuedKinds(), isEmpty);
+      // Who had it shows it once, with the time it was written.
+      expect(carol.sink.texts, ['two', 'three']);
+      expect(bob.sink.messages.last.sentAtMs, missed.timestampMs);
+    });
+
+    test('that never has room: the message goes gv2RedeliverTries times more, '
+        'then reads as partly sent', () async {
+      await talking(alice);
+      world.throttle.add(bob.snowId);
+      final missed = await alice.say('two');
+      await world.settle();
+      expect(world.groupRequests, hasLength(1));
+      for (var i = 0; i < gv2RedeliverTries; i++) {
+        final wait = (gv2RedeliverAfter * (1 << i)).inMilliseconds;
+        world.now += wait - minute;
+        await world.settle();
+        expect(world.groupRequests, hasLength(i + 1), reason: 'not before its time');
+        expect(alice.sink.outcomes, isEmpty);
+        world.now += minute;
+        await world.settle();
+        expect(world.groupRequests, hasLength(i + 2));
+      }
+      expect(alice.sink.partly, [missed.localMessageId]);
+      expect(alice.events.last, isA<Gv2MessagePartlySent>());
+      expect(await alice.queuedKinds(), isEmpty);
+      expect(carol.sink.texts, ['two']);
+    });
+
+    test('a lost connection is not one of the tries', () async {
+      await talking(alice);
+      world.throttle.add(bob.snowId);
+      await alice.say('two');
+      await world.settle();
+      world.failSends = true;
+      for (var i = 0; i < 2 * gv2RedeliverTries; i++) {
+        world.now += 3600 * 1000;
+        await world.settle();
+      }
+      expect(alice.sink.outcomes, isEmpty);
+      world.failSends = false;
+      world.throttle.clear();
+      world.now += 3600 * 1000;
+      await world.settle();
+      expect(bob.sink.texts, ['two']);
+      expect(alice.sink.outcomes.single.$2, isTrue);
+    });
+
+    test('a member removed meanwhile is not among those it goes to again, and '
+        'its key does not open it', () async {
+      await talking(alice);
+      world.throttle.add(bob.snowId);
+      await alice.say('two');
+      await world.settle();
+      final oldChain = await alice.chainId();
+      world.throttle.clear();
+      world.served = 5; // carol is removed
+      await alice.inbox.requestSync(g.id);
+      world.requests.clear();
+      world.now += gv2RedeliverAfter.inMilliseconds;
+      await world.settle();
+      expect(bob.sink.texts, ['two']);
+      expect(await alice.chainId(), isNot(oldChain));
+      for (final r in world.requests) {
+        for (final e in r.entries) {
+          expect(e.recipients.any((id) => _same(id, carol.person.accountId)), isFalse);
+        }
+      }
+    });
+
+    test('who joined after it was written does not get it', () async {
+      for (final d in [alice, bob, carol]) {
+        await d.install(2);
+      }
+      world.served = 2;
+      await alice.say('one');
+      await world.settle();
+      world.throttle.add(bob.snowId);
+      final missed = await alice.say('two');
+      await world.settle();
+      expect(bob.sink.texts, ['one']);
+
+      world.throttle.clear();
+      world.served = 4; // dave was invited and joined
+      await dave.install(4);
+      for (final d in [alice, bob, carol]) {
+        await d.inbox.requestSync(g.id);
+      }
+      expect((await alice.group()).revision, 4);
+      world.requests.clear();
+      world.now += gv2RedeliverAfter.inMilliseconds;
+      await world.settle();
+      expect(bob.sink.texts, ['one', 'two']);
+      expect(alice.sink.outcomes.last, (missed.localMessageId, true));
+      expect(dave.sink.texts, isEmpty);
+      for (final e in world.groupRequests.single.entries) {
+        expect(e.recipients.any((id) => _same(id, dave.person.accountId)), isFalse);
+      }
+      // What is written now is dave's too.
+      await alice.say('three');
+      await world.settle();
+      expect(dave.sink.texts, ['three']);
+    });
+
+    test('one that was unsent does not go again', () async {
+      await talking(alice);
+      world.throttle.add(bob.snowId);
+      final missed = await alice.say('two');
+      await world.settle();
+      await alice.messaging.send(g.id, Gv2UnsendContent(missed.messageId));
+      await world.settle();
+      expect(carol.sink.unsentIds, [missed.localMessageId]);
+      world.throttle.clear();
+      for (var i = 0; i < gv2RedeliverTries; i++) {
+        world.now += 3600 * 1000;
+        await world.settle();
+      }
+      expect(bob.sink.texts, isEmpty);
+      expect(bob.sink.unsentIds, [missed.localMessageId]);
+      expect(await alice.queuedKinds(), isEmpty);
+    });
+
+    test('nor one written before the history was cleared, whoever cleared it', () async {
+      await talking(alice);
+      await carol.say('keys');
+      await world.settle();
+      bob.sink.messages.clear();
+      world.throttle.add(bob.snowId);
+      await alice.say('from alice');
+      await carol.say('from carol');
+      await world.settle();
+      world.throttle.clear();
+      world.now += minute;
+      // alice owns the group; carol's device hears of it.
+      await alice.messaging.send(g.id, Gv2ClearHistoryContent(world.now + 1000));
+      await world.settle();
+      world.now += 1;
+      await alice.say('after');
+      for (var i = 0; i < gv2RedeliverTries; i++) {
+        world.now += 3600 * 1000;
+        await world.settle();
+      }
+      expect(bob.sink.cleared, hasLength(1));
+      expect(bob.sink.texts, ['after']);
+      expect(await alice.queuedKinds(), isEmpty);
+      expect(await carol.queuedKinds(), isEmpty);
+    });
+
+    test('that still waits after gv2OutboxRetention is over: partly sent', () async {
+      await talking(alice);
+      world.throttle.add(bob.snowId);
+      final missed = await alice.say('two');
+      await world.settle();
+      world.failSends = true;
+      world.now += gv2OutboxRetention.inMilliseconds + minute;
+      await world.settle();
+      expect(alice.sink.partly, [missed.localMessageId]);
+      // One outcome, and not "failed": others have it.
+      expect(alice.sink.outcomes, hasLength(1));
+      expect(alice.events.last, isA<Gv2MessagePartlySent>());
+      expect(await alice.queuedKinds(), isEmpty);
+    });
+
+    test('a disappearing one goes again only as long as the server would have '
+        'kept its first copy', () async {
+      await talking(alice);
+      world.throttle.add(bob.snowId);
+      const hour = 3600 * 1000;
+      world.now = (world.now ~/ hour + 1) * hour; // the server keeps by the hour
+      final missed = await alice.say('gone soon', expiresInSeconds: 30);
+      for (var i = 0; i < 59; i++) {
+        await world.settle();
+        world.now += minute;
+      }
+      // After 2, 6, 14 and 30 minutes.
+      expect(world.groupRequests, hasLength(5));
+      expect([for (final r in world.groupRequests) r.entries.single.expiresIn], [30, 1, 1, 1, 1]);
+      expect(alice.sink.partly, isEmpty);
+      world.now += 5 * minute;
+      await world.settle();
+      expect(world.groupRequests, hasLength(5));
+      expect(alice.sink.partly, [missed.localMessageId]);
+      expect(await alice.queuedKinds(), isEmpty);
+    });
+
+    test('a sender that leaves meanwhile is told that it reached some only', () async {
+      await talking(carol);
+      world.throttle.add(bob.snowId);
+      final missed = await carol.say('two');
+      await world.settle();
+      world.served = 5; // carol is removed
+      await carol.inbox.requestSync(g.id);
+      world.now += 3600 * 1000;
+      await world.settle();
+      expect(carol.sink.partly, [missed.localMessageId]);
+      expect(await carol.db.gv2OutboxStore.allRows(), isEmpty);
+    });
+  });
+
+  group('the moved notice (F-25)', () {
+    test('of a plain member, while the owner is there, does not close the '
+        'group for the others', () async {
+      await everyoneAt4();
+      await dave.messaging.send(g.id, Gv2MessageContent(gv2MovedPayload()));
+      await world.settle();
+      for (final d in [alice, bob, carol, dave]) {
+        expect((await d.group()).movedBySnowId, isNull, reason: d.name);
+      }
+      expect(alice.sink.texts, isEmpty, reason: 'nor is it shown as a message');
+      await alice.say('the owner writes on');
+      await world.settle();
+      expect(bob.sink.texts, ['the owner writes on']);
+    });
+
+    test('of a plain member closes it where no owner or admin can be reached', () async {
+      await everyoneAt4();
+      await bob.store.setReach(g.id, alice.person.key, Gv2Reach.unreachable);
+      await dave.messaging.send(g.id, Gv2MessageContent(gv2MovedPayload()));
+      await world.settle();
+      expect((await bob.group()).movedBySnowId, dave.snowId);
+      expect((await carol.group()).movedBySnowId, isNull);
+    });
   });
 
   group('receiving', () {

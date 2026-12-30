@@ -7,7 +7,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-11-20
-/// @lastUpdated 2026-12-09 (start over: a moved group is read-only and is not started over again; who may start over). Earlier 2026-11-21 (views carry their ciphertext; P5.6: notReady while groups are not running). Earlier 2026-11-20 (server keys other than the build's pause a group)
+/// @lastUpdated 2026-12-30 (F-25: canUseAgain). Earlier 2026-12-09 (start over: a moved group is read-only and is not started over again; who may start over). Earlier 2026-11-21 (views carry their ciphertext; P5.6: notReady while groups are not running). Earlier 2026-11-20 (server keys other than the build's pause a group)
 ///
 /// @functions
 ///  - main(): the test groups
@@ -42,7 +42,7 @@ Gv2GroupRow _row({
 }) => Gv2GroupRow(
   groupId: _groupId,
   masterKey: Uint8List(32),
-  myCiphertext: 'a' * 130,
+  myCiphertext: _ct('me'),
   protocolVersion: 1,
   membership: membership,
   hold: hold,
@@ -414,7 +414,9 @@ void main() {
       expect(moved.canWrite, isFalse);
       expect(moved.canStartOver, isFalse);
       expect(moved.canLeave, isTrue);
+      expect(moved.canUseAgain, isTrue);
       expect(view(myRole: gv2RoleOwner).canWrite, isTrue);
+      expect(view(myRole: gv2RoleOwner).canUseAgain, isFalse);
     });
 
     test('without a valid title there is nothing to carry over', () {

@@ -6,7 +6,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-04-17
-/// @lastUpdated 2026-12-22 (an unbound call_end is remembered for five minutes: its invite, opened later, does not ring). Earlier 2026-12-19 (device test P4, background end: every call_end in flight is held by the facade under its
+/// @lastUpdated 2026-12-30 (F-36: one end for a set-up that failed, caller and callee; F-37: connectDeadline; a set-up that outlives its call never touches the next one). Earlier 2026-12-22 (an unbound call_end is remembered for five minutes: its invite, opened later, does not ring). Earlier 2026-12-19 (device test P4, background end: every call_end in flight is held by the facade under its
 ///              call id until it settled — CallKitManager.holdEnd, registered before the call's record ends; every
 ///              acknowledgement of that record's end waits for it, the cleanup still does not (review round 3: the
 ///              registry moved from here — endSendSettled — to the facade, the one place that acknowledges ends).
@@ -221,6 +221,8 @@
 ///  - CallService.startCall(): start outgoing call (call_invite + rtc_offer)
 ///  - CallService.handleIncomingInvite(): prepare to accept incoming invite
 ///  - CallService.acceptCall(): accept (call_answer) — rtc_answer is automatic after offer received
+///  - CallService._endFailedSetup(): the one end of a set-up that failed, caller and callee (F-36)
+///  - CallService._startConnectDeadline(): an answered call that never connects ends after connectDeadline (F-37)
 ///  - CallService.endCall(reason): terminate + cleanup ('ended'; 'failed' after a system reset, D-22)
 ///  - CallService.declineCall(reason) / isAutomaticEndReason(reason) / isVouchedPeer(snowId): decline a ringing call
 ///    (one call_end per call); an automatic reason (timeout, busy) tells only a vouched caller (SC-43)
@@ -231,6 +233,7 @@
 ///    connection within the call's signal window, stops when the call is gone
 ///  - CallService._sendAnswer(...): the rtc_answer, outside the remote event queue; the first one that cannot be
 ///    sent ends the call
+///  - CallService._isCurrent(pc): after an await on a connection, whether it is still the current call's
 ///  - CallService._openCallScope() (also resets mute and speaker — F5-01) / _startSignalWindow() / _goneFor(callId) / _ensureSameCall(callId): the
 ///    current call's gone signal and signal window
 ///  - CallService._scheduleIncomingTimeout() / _cancelIncomingTimeout(): callee ring timeout
@@ -760,9 +763,9 @@ class CallService {
   Completer<void>? _signalWindow;
   Timer? _signalWindowTimer;
 
-  /// acceptCall is running — a second accept (a plugin replay on resume, a
-  /// second tap) is dropped.
-  bool _accepting = false;
+  /// The call whose accept is running — a second accept of it (a plugin replay
+  /// on resume, a second tap) is dropped.
+  String? _accepting;
 
   /// A call was bound (`_callId` set): its gone signal starts.
   void _openCallScope() {
@@ -772,6 +775,7 @@ class CallService {
     // 2026-12-18 F5-01). Every call starts unmuted; its route is the system
     // call's (the plugin record starts on the default route).
     _muted = false;
+    _everConnected = false;
     final previous = _callGone;
     if (previous != null && !previous.isCompleted) previous.complete();
     _callGone = Completer<void>();
@@ -821,6 +825,12 @@ class CallService {
   void _ensureSameCall(String callId, String where) {
     if (_callId != callId) throw _CallCancelledException('call ended during $where');
   }
+
+  /// The same question for work on a connection: whether [pc] is the current
+  /// call's. Whoever awaits on a connection holds it in a variable and asks
+  /// this afterwards — `_pc` may be the next call's by then.
+  bool _isCurrent(RTCPeerConnection pc) => identical(_pc, pc);
+
   Timer? _incomingTimer;
 
   // Anti-replay set (Fix B 2026-05-06, narrowed 2026-12-01 — SC-36).
@@ -982,8 +992,10 @@ class CallService {
     if (_status != CallServiceStatus.idle) {
       throw StateError('Call already in progress');
     }
+    final callId = _generateCallId();
     try {
       await _startCallImpl(
+        callId: callId,
         recipientSnowchatId: recipientSnowchatId,
         alwaysRelay: alwaysRelay,
         remoteDisplayName: remoteDisplayName,
@@ -1003,15 +1015,43 @@ class CallService {
       // microphone on until its 30 s timeout while the screen went back to idle
       // without a word, and a second call meanwhile was refused as "already in
       // progress". The callee is told only when the invite had left.
-      // D-17: a system call that could not start is a failed call, whatever
-      // the microphone's permission.
-      final reason = e is _SystemCallRefused || await microphoneGranted()
-          ? 'failed'
-          : 'permission_denied';
-      debugPrint('[CallService] startCall failed (${e.runtimeType}) — ending ($reason)');
-      if (_startInviteSent) _sendCallEndUnawaited(reason);
-      await _cleanup(endedReason: reason, cause: CallEndCause.failed);
+      await _endFailedSetup(callId, e, tellPeer: _startInviteSent);
     }
+  }
+
+  /// The set-up of call [callId] failed, on either side: the microphone is
+  /// released, the screens and the system call end with the reason, and the
+  /// peer is told when it knows of the call ([tellPeer]). A call that is over
+  /// already is left alone — another may be bound by now.
+  Future<void> _endFailedSetup(String callId, Object error, {required bool tellPeer}) async {
+    // D-17: a system call that could not start is a failed call, whatever
+    // the microphone's permission.
+    final reason = error is _SystemCallRefused || await microphoneGranted()
+        ? 'failed'
+        : 'permission_denied';
+    debugPrint('[CallService] call set-up failed (${error.runtimeType}) — ending ($reason)');
+    if (_callId != callId) return;
+    if (tellPeer) _sendCallEndUnawaited(reason);
+    await _cleanup(endedReason: reason, cause: CallEndCause.failed);
+  }
+
+  /// F-37: how long an answered call may take to connect for the first time,
+  /// from the answer (callee: the accept, caller: the rtc_answer). Nothing
+  /// else ends a call whose peer went silent after the answer — ICE that never
+  /// starts reports no failure — and its microphone is open meanwhile. A
+  /// connected call that breaks has [iceRecoveryDeadline].
+  static const Duration connectDeadline = Duration(seconds: 45);
+  Timer? _connectTimer;
+
+  void _startConnectDeadline(String callId) {
+    if (_everConnected || _connectTimer != null) return;
+    _connectTimer = Timer(connectDeadline, () {
+      _connectTimer = null;
+      if (_callId != callId || _everConnected) return;
+      debugPrint('[CallService] not connected ${connectDeadline.inSeconds}s after the answer — ending');
+      _sendCallEndUnawaited('failed');
+      unawaited(_cleanup(endedReason: 'failed', cause: CallEndCause.failed));
+    });
   }
 
   /// The current outgoing call's invite has been sent (a failed start then
@@ -1019,6 +1059,7 @@ class CallService {
   bool _startInviteSent = false;
 
   Future<void> _startCallImpl({
+    required String callId,
     required String recipientSnowchatId,
     required bool alwaysRelay,
     String? remoteDisplayName,
@@ -1026,9 +1067,8 @@ class CallService {
   }) async {
     _startInviteSent = false;
 
-    _callId = _generateCallId();
+    _callId = callId;
     _openCallScope();
-    final callId = _callId!;
     _remoteSnowchatId = recipientSnowchatId;
     _remoteDisplayName = remoteDisplayName;
     _alwaysRelay = alwaysRelay;
@@ -1065,6 +1105,10 @@ class CallService {
       }
     }
 
+    // The user may have ended the call during the pre-warm: the timer below
+    // would end the next one.
+    _ensureSameCall(callId, 'pre-warm');
+
     // 2026-05-04 fix: outgoing answer timeout (RFC 3261 Timer B = 32s).
     // User report — even when the recipient declined/accepted, in the race where sealed_call_signaling
     // never reaches the server (first attempt after long idle, socket
@@ -1094,10 +1138,10 @@ class CallService {
       await _awaitAudioActivation(callId);
       _ensureSameCall(callId, 'audio activation');
     }
-    await _acquireLocalStream();
+    await _acquireLocalStream(callId);
 
     final iceServers = await _turnManager.getIceServers();
-    await _createPeerConnection(iceServers: iceServers, relay: alwaysRelay);
+    await _createPeerConnection(callId: callId, iceServers: iceServers, relay: alwaysRelay);
 
     // Send call_invite (meta only — actual SDP follows as rtc_offer). It
     // carries no name: the receiver names the caller from what it knows.
@@ -1126,9 +1170,12 @@ class CallService {
     // Create + send SDP offer. No constraints: flutter_webrtc reads only
     // 'mandatory' / 'optional' from them (the offerToReceive* keys it was
     // given were never applied — the audio transceiver comes from addTrack).
-    final offer = await _pc!.createOffer();
+    final pc = _pc!;
+    final offer = await pc.createOffer();
+    _ensureSameCall(callId, 'offer');
     _armIceGather();
-    await _pc!.setLocalDescription(offer);
+    await pc.setLocalDescription(offer);
+    _ensureSameCall(callId, 'offer set');
     _localIceUfrag = _sdpUfrag(offer.sdp ?? '');
     _iceDiag('offer set', localSdp: offer.sdp);
 
@@ -1532,68 +1579,58 @@ class CallService {
   Future<void> acceptCall({required bool localAlwaysRelay}) async {
     // One accept at a time: a second one while the first waits (a plugin
     // replay on resume, a second tap) would set the call up twice.
-    if (_accepting) {
+    final callId = _callId;
+    if (_status != CallServiceStatus.incoming || callId == null) {
+      throw StateError('No incoming call to accept');
+    }
+    if (_accepting == callId) {
       debugPrint('[CallService] acceptCall — an accept is already running, dropped');
       return;
     }
-    _accepting = true;
+    _accepting = callId;
     try {
-      await _acceptCallImpl(localAlwaysRelay: localAlwaysRelay);
+      await _acceptCallImpl(callId, localAlwaysRelay: localAlwaysRelay);
     } on _CallCancelledException catch (e) {
       // 2026-05-04 fix: state race audit. cleanup fires in the middle of accept →
       // orphan resources cleaned up → silent return.
       debugPrint('[CallService] acceptCall cancelled mid-setup: ${e.reason}');
+    } catch (e) {
+      // F-36: no relay credentials, no microphone, an offer that cannot be
+      // applied — the call ends here as a failed start does, and the caller is
+      // told why. Before, only a missing microphone did: any other failure
+      // left the microphone open on a call that showed nothing.
+      await _endFailedSetup(callId, e, tellPeer: true);
     } finally {
-      _accepting = false;
+      if (_accepting == callId) _accepting = null;
     }
   }
 
-  Future<void> _acceptCallImpl({required bool localAlwaysRelay}) async {
+  Future<void> _acceptCallImpl(String callId, {required bool localAlwaysRelay}) async {
     final sw = Stopwatch()..start();
     debugPrint('[CallService] acceptCall ENTER');
-    if (_status != CallServiceStatus.incoming) {
-      throw StateError('No incoming call to accept');
-    }
     _cancelIncomingTimeout();
+    _startConnectDeadline(callId);
     _alwaysRelay = _alwaysRelay || localAlwaysRelay;
-    final acceptedId = _callId;
-    if (acceptedId != null) {
-      // Design §8.1: the app took the call's answer — the plugin stops
-      // replaying it to a new engine.
-      unawaited(_callKit?.acknowledgeAnswered(acceptedId));
-      // iOS: CallKit activates the call's audio session after the answer
-      // (the system UI's, or CallKitManager.answer from the app's screen); the
-      // media waits for it (design §6.3), at most [audioActivationWait].
-      await _awaitAudioActivation(acceptedId);
-      _ensureSameCall(acceptedId, 'audio activation');
-    }
+    // Design §8.1: the app took the call's answer — the plugin stops
+    // replaying it to a new engine.
+    unawaited(_callKit?.acknowledgeAnswered(callId));
+    // iOS: CallKit activates the call's audio session after the answer
+    // (the system UI's, or CallKitManager.answer from the app's screen); the
+    // media waits for it (design §6.3), at most [audioActivationWait].
+    await _awaitAudioActivation(callId);
+    _ensureSameCall(callId, 'audio activation');
     debugPrint('[CallService] acceptCall audioSession ${sw.elapsedMilliseconds}ms');
-    try {
-      await _acquireLocalStream();
-    } on _CallCancelledException {
-      rethrow;
-    } catch (e) {
-      // No microphone: the call cannot connect. End it now instead of
-      // leaving the caller ringing until its timeout (and this side in
-      // "incoming") — the caller is told why. The permission itself is asked
-      // on the first run (core/permissions/microphone_permission.dart).
-      final reason =
-          await microphoneGranted() ? 'failed' : 'permission_denied';
-      debugPrint('[CallService] acceptCall: no microphone — ending ($reason)');
-      await declineCall(reason: reason);
-      return;
-    }
+    // The permission itself is asked on the first run
+    // (core/permissions/microphone_permission.dart).
+    await _acquireLocalStream(callId);
     debugPrint('[CallService] acceptCall localStream ${sw.elapsedMilliseconds}ms');
 
     final iceServers = await _turnManager.getIceServers();
     debugPrint('[CallService] acceptCall iceServers ${sw.elapsedMilliseconds}ms');
-    await _createPeerConnection(iceServers: iceServers, relay: _alwaysRelay);
+    await _createPeerConnection(callId: callId, iceServers: iceServers, relay: _alwaysRelay);
     debugPrint('[CallService] acceptCall peerConn ${sw.elapsedMilliseconds}ms');
-    final callId = _callId;
-    final peer = _remoteSnowchatId;
-    if (callId == null || peer == null) {
-      throw const _CallCancelledException('call ended before the answer');
-    }
+    _ensureSameCall(callId, 'set-up');
+    final peer = _remoteSnowchatId!;
 
     // Connecting BEFORE anything is sent (2026-12-15): the sends below may
     // wait for the connection, and an `incoming` status meanwhile let a
@@ -2078,7 +2115,8 @@ class CallService {
     }
     // The check awaited: the call may have ended or changed meanwhile (the
     // same guard as above).
-    if (_pc == null || (_callId != null && eventCallId != _callId)) return;
+    final pc = _pc;
+    if (pc == null || (_callId != null && eventCallId != _callId)) return;
 
     // The peer takes mid-call candidates (§6.3) — sticky for the call.
     if (event.data['iceTrickle'] == 1) _peerTrickles = true;
@@ -2107,20 +2145,23 @@ class CallService {
     // too — this side's relay candidates come from them.
     if (event.data['restart'] == true && eventCallId != null) {
       await _refreshIceServers(eventCallId);
-      if (_pc == null || _callId != eventCallId) return;
+      if (!_isCurrent(pc)) return;
     }
 
     final restartTag = event.data['restart'] == true ? 'restart ' : '';
     _iceDiag('${restartTag}offer in', remoteSdp: sdp);
-    await _pc!.setRemoteDescription(RTCSessionDescription(sdp, 'offer'));
+    await pc.setRemoteDescription(RTCSessionDescription(sdp, 'offer'));
+    if (!_isCurrent(pc)) return;
     _remoteIceUfrag = _sdpUfrag(sdp);
 
     // The answer's round holds back mid-call candidates until the answer is
     // in the send line — released on every way out, a throw included.
     try {
-      final answer = await _pc!.createAnswer();
+      final answer = await pc.createAnswer();
+      if (!_isCurrent(pc)) return;
       _armIceGather();
-      await _pc!.setLocalDescription(answer);
+      await pc.setLocalDescription(answer);
+      if (!_isCurrent(pc)) return;
       _localIceUfrag = _sdpUfrag(answer.sdp ?? '');
       _iceDiag('${restartTag}answer set', localSdp: answer.sdp);
 
@@ -2130,6 +2171,7 @@ class CallService {
       // [Trickle ICE off] Send the final SDP after waiting for inline ICE candidates.
       final finalAnswer =
           await _waitForIceGatherAndGetLocalSdp(fallback: answer.sdp);
+      if (!_isCurrent(pc)) return;
       _iceDiag('${restartTag}answer out', localSdp: finalAnswer);
 
       final fpSig = _fingerprintSignatureField(finalAnswer);
@@ -2152,7 +2194,7 @@ class CallService {
         restart: event.data['restart'] == true,
       ));
     } finally {
-      _releaseTrickle();
+      if (_isCurrent(pc)) _releaseTrickle();
     }
   }
 
@@ -2266,6 +2308,7 @@ class CallService {
       return;
     }
     _cancelOutgoingTimeout();
+    _startConnectDeadline(eventCallId!);
     // QA-12: the recipient answered — the caller is connecting now (it stayed
     // outgoing while the other phone rang). iOS: CallKit's outgoing call
     // starts connecting too (the plugin ignores it on Android).
@@ -2275,7 +2318,9 @@ class CallService {
       if (connectingId != null) unawaited(_callKit?.reportConnecting(connectingId));
     }
     _iceDiag('answer in', remoteSdp: sdp);
-    await _pc!.setRemoteDescription(RTCSessionDescription(sdp, 'answer'));
+    final pc = _pc!;
+    await pc.setRemoteDescription(RTCSessionDescription(sdp, 'answer'));
+    if (!_isCurrent(pc)) return;
     _remoteIceUfrag = _sdpUfrag(sdp);
     _restartOfferPending = false;
     if (_restartOfferOutstanding) {
@@ -2456,9 +2501,12 @@ class CallService {
       };
 
   Future<void> _createPeerConnection({
+    required String callId,
     required List<Map<String, dynamic>> iceServers,
     required bool relay,
   }) async {
+    // The relay credentials were awaited: they and the setting are this call's.
+    _ensureSameCall(callId, 'relay credentials');
     final config = _peerConnectionConfig(iceServers, relay: relay);
     final pc = await _peerConnectionFactory(config, {
       'mandatory': {},
@@ -2466,10 +2514,10 @@ class CallService {
         {'DtlsSrtpKeyAgreement': true},
       ],
     });
-    // 2026-05-04 fix: abort-check. If _cleanup fired during the await,
+    // 2026-05-04 fix: abort-check. If the call ended during the await,
     // the newly created PC is an orphan — without close() it keeps gathering ICE candidates +
     // network/memory leak. fire-and-forget close (same as the cleanup pattern).
-    if (_callId == null) {
+    if (_callId != callId) {
       debugPrint('[CallService] _createPeerConnection — call cancelled mid-await, '
           'closing orphan PC');
       unawaited(() async {
@@ -2481,6 +2529,8 @@ class CallService {
     }
     _pc = pc;
     _pcRelay = relay;
+    // A connection is closed beside the cleanup, and what it still reports
+    // then belongs to a call that ended: every handler asks _isCurrent first.
 
     // [Trickle ICE disabled — 2026-04-19]
     // Default trickle emits each discovered candidate as a separate sealed_call_signaling,
@@ -2496,7 +2546,8 @@ class CallService {
     // (now they're inlined in the SDP instead). DTLS fingerprint / SAS / Sealed Sender all unchanged.
     // Trade-off: the SDP waits for the gathering round — until it completes, or settles
     // once a relay candidate is in (iceGatherSettle), at most iceGatherTimeout.
-    _pc!.onIceCandidate = (candidate) {
+    pc.onIceCandidate = (candidate) {
+      if (!_isCurrent(pc)) return;
       final kind = _candidateKind(candidate.candidate);
       if (kind == null) return;
       final round = _iceGatheringCompleter;
@@ -2514,7 +2565,8 @@ class CallService {
 
     // [Trickle ICE off] Completes the gathering round armed by _armIceGather
     // (awaited by _waitForIceGatherAndGetLocalSdp).
-    _pc!.onIceGatheringState = (state) {
+    pc.onIceGatheringState = (state) {
+      if (!_isCurrent(pc)) return;
       debugPrint('[CallService] iceGatheringState=$state +${_iceGatherClock.elapsedMilliseconds}ms');
       if (state == RTCIceGatheringState.RTCIceGatheringStateComplete) {
         _iceSettleTimer?.cancel();
@@ -2525,7 +2577,8 @@ class CallService {
       }
     };
 
-    _pc!.onIceConnectionState = (state) {
+    pc.onIceConnectionState = (state) {
+      if (!_isCurrent(pc)) return;
       debugPrint('[CallService] iceConnectionState=$state');
       if (state == RTCIceConnectionState.RTCIceConnectionStateConnected ||
           state == RTCIceConnectionState.RTCIceConnectionStateCompleted) {
@@ -2549,6 +2602,8 @@ class CallService {
         unawaited(_logSelectedPair());
         _startMediaDiag();
         _everConnected = true;
+        _connectTimer?.cancel();
+        _connectTimer = null;
         _setReconnecting(false);
         _emit(CallServiceStatus.active);
       } else if (state == RTCIceConnectionState.RTCIceConnectionStateFailed) {
@@ -2574,8 +2629,8 @@ class CallService {
         // recovery time for international call NAT rebinding.
         _disconnectedTimer?.cancel();
         _disconnectedTimer = Timer(const Duration(seconds: 10), () {
-          if (_pc == null) return;
-          final now = _pc!.iceConnectionState;
+          if (!_isCurrent(pc)) return;
+          final now = pc.iceConnectionState;
           if (now ==
                   RTCIceConnectionState.RTCIceConnectionStateDisconnected ||
               now == RTCIceConnectionState.RTCIceConnectionStateFailed) {
@@ -2585,12 +2640,12 @@ class CallService {
       }
     };
 
-    _pc!.onConnectionState = (state) {
+    pc.onConnectionState = (state) {
       debugPrint('[CallService] connectionState=$state');
     };
 
     // Remote track — WebRTC auto-plays audio
-    _pc!.onTrack = (event) {
+    pc.onTrack = (event) {
       debugPrint('[CallService] onTrack kind=${event.track.kind}');
     };
 
@@ -2598,7 +2653,7 @@ class CallService {
     final stream = _localStream;
     if (stream != null) {
       for (final track in stream.getAudioTracks()) {
-        await _pc!.addTrack(track, stream);
+        await pc.addTrack(track, stream);
       }
     }
   }
@@ -2682,7 +2737,7 @@ class CallService {
     _incomingTimer = null;
   }
 
-  Future<void> _acquireLocalStream() async {
+  Future<void> _acquireLocalStream(String callId) async {
     // Design §7.5: right before getUserMedia, so audioswitch is in NORMAL /
     // no-focus mode whatever ran since the engine started.
     await _applyCallAudio();
@@ -2690,10 +2745,10 @@ class CallService {
       'audio': true,
       'video': false,
     });
-    // 2026-05-04 fix: abort-check. If _cleanup fired during the await (`_callId =
-    // null`), the newly acquired stream is an orphan — if not cleaned up, the mic
+    // 2026-05-04 fix: abort-check. If the call ended during the await (another
+    // may be bound by now), the newly acquired stream is an orphan — if not cleaned up, the mic
     // LED indicator stays hot (privacy + battery leak). Stop immediately.
-    if (_callId == null) {
+    if (_callId != callId) {
       debugPrint('[CallService] _acquireLocalStream — call cancelled mid-await, '
           'stopping orphan stream');
       try {
@@ -2825,7 +2880,7 @@ class CallService {
         sent = await _restartIce();
       }
     } finally {
-      _restartInFlight = false;
+      if (_callId == callId) _restartInFlight = false;
     }
     if (_pc == null || _callId != callId || !_iceRecovering) return;
     // ICE connected while this attempt ran ([_onIceConnectedAgain] left the
@@ -2863,14 +2918,15 @@ class CallService {
   Future<bool> _restartIce() async {
     final callId = _callId;
     final remote = _remoteSnowchatId;
-    if (_pc == null || remote == null || callId == null) return false;
+    final pc = _pc;
+    if (pc == null || remote == null || callId == null) return false;
     try {
       await _refreshIceServers(callId);
-      if (_pc == null || _callId != callId) return false;
+      if (!_isCurrent(pc)) return false;
       _iceDiag('restart: TURN refreshed');
-      await _pc!.restartIce();
-      final offer = await _pc!.createOffer();
-      if (_pc == null || _callId != callId) return false;
+      await pc.restartIce();
+      final offer = await pc.createOffer();
+      if (!_isCurrent(pc)) return false;
       _iceDiag('restart: offer created', localSdp: offer.sdp);
       final ufrag = _sdpUfrag(offer.sdp ?? '');
       if (ufrag != null && ufrag == _localIceUfrag) {
@@ -2878,12 +2934,13 @@ class CallService {
         return false;
       }
       _armIceGather();
-      await _pc!.setLocalDescription(offer);
+      await pc.setLocalDescription(offer);
+      if (!_isCurrent(pc)) return false;
       _localIceUfrag = ufrag;
       _restartOfferOutstanding = true;
       _iceDiag('restart offer set', localSdp: offer.sdp);
       final finalSdp = await _waitForIceGatherAndGetLocalSdp(fallback: offer.sdp);
-      if (_pc == null || _callId != callId) return false;
+      if (!_isCurrent(pc)) return false;
       _iceDiag('restart offer out', localSdp: finalSdp);
       final fpSig = _fingerprintSignatureField(finalSdp);
       if (fpSig == null) {
@@ -2916,7 +2973,7 @@ class CallService {
     } finally {
       // A restart that threw after its round began must not hold the
       // mid-call candidates for the rest of the call.
-      _releaseTrickle();
+      if (_isCurrent(pc)) _releaseTrickle();
     }
   }
 
@@ -3212,7 +3269,7 @@ class CallService {
     _isOfferer = offerer;
     _alwaysRelay = relay;
     final servers = await _turnManager.getIceServers();
-    await _createPeerConnection(iceServers: servers, relay: relay);
+    await _createPeerConnection(callId: callId, iceServers: servers, relay: relay);
     _emit(CallServiceStatus.connecting);
   }
 
@@ -3277,6 +3334,8 @@ class CallService {
     // 2026-05-04 fix: cancel outgoing timeout (manual end before timeout).
     _cancelOutgoingTimeout();
     _cancelIncomingTimeout();
+    _connectTimer?.cancel();
+    _connectTimer = null;
 
     // [2026-04-19] track.stop() is a synchronous native call, but on iOS sync negotiation
     // with the audio engine can hold the main thread (observed: 30s freeze after pressing end).

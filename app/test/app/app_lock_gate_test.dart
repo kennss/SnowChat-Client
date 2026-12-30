@@ -16,7 +16,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-12-01
-/// @lastUpdated 2026-12-20 (a call provider that fails to build draws nothing above the lock: the keypad takes the
+/// @lastUpdated 2026-12-30 (F-34: the keyboard, Back and the predictive back gesture stop at the lock). Earlier 2026-12-20 (a call provider that fails to build draws nothing above the lock: the keypad takes the
 ///              passcode and the lock opens — before, an ErrorWidget took the touches; the same with the real idle
 ///              stand-in UnavailableCallService). Earlier 2026-12-17 (the CallService fake gives reconnectingEvents). Earlier 2026-12-14 (DR-3: the in-app incoming screen stays off the lock when the passcode is required).
 ///              Earlier 2026-12-13 (the lock screen draws only its background until the passcode kind is read: the prompt is
@@ -24,13 +24,16 @@
 ///              per engine; the re-created Activity's old link is dropped in MainActivity). Earlier 2026-12-01 (the CallService fake has an empty unboundEnds — SC-36)
 ///
 /// @functions
+///  - _Input: a screen with a text field and buttons
 ///  - _Harness: a ProviderContainer + router + AppLockGate around a small route table
 ///  - _ViewingProbe: a chat stand-in that registers its route like ChatScreen does
 ///  - main(): the cases
 
 import 'dart:async';
 
+import 'package:flutter/foundation.dart' show debugDefaultTargetPlatformOverride;
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:go_router/go_router.dart';
@@ -52,10 +55,28 @@ import 'package:snowchat/features/call/screens/call_screen_for.dart';
 import 'package:snowchat/features/call/screens/incoming_call_screen.dart';
 import 'package:snowchat/features/chat/providers/mark_read_helper.dart';
 import 'package:snowchat/features/onboarding/screens/pin_login_screen.dart';
+import 'package:snowchat/features/onboarding/screens/pin_reset_screen.dart';
 import 'package:snowchat/shared/services/message_banner_service.dart';
 import 'package:snowchat/shared/widgets/message_banner.dart';
 
 import '../core/crypto/identity_test_support.dart';
+
+/// A screen with something to type into and to press (F-34).
+class _Input extends StatelessWidget {
+  const _Input();
+
+  static final typed = TextEditingController();
+  static int pressed = 0;
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+        body: Column(children: [
+          TextField(controller: typed, onSubmitted: (_) => pressed++),
+          ElevatedButton(onPressed: () => pressed++, child: const Text('SEND')),
+          ListTile(title: const Text('open'), onTap: () => pressed++),
+        ]),
+      );
+}
 
 class _Storage extends InMemorySecureStorage {
   _Storage({this.requirePin = false});
@@ -206,6 +227,7 @@ class _Harness {
         GoRoute(
             path: '/full',
             builder: (_, _) => const Scaffold(body: Text('FULL SCREEN'))),
+        GoRoute(path: '/input', builder: (_, _) => const _Input()),
         GoRoute(
             path: '/friends',
             builder: (_, _) => const Scaffold(body: Text('FRIENDS'))),
@@ -443,6 +465,120 @@ void main() {
     h.lock.setKeyguardOverlay(true);
     await tester.pump();
     expect(MarkReadHelper.isConversationActive('c1'), isFalse);
+  });
+
+  for (final wasFocused in [false, true]) {
+    testWidgets('F-34: a hardware keyboard on the locked app reaches nothing below (field focused before: $wasFocused)',
+        (tester) async {
+      _Input.typed.clear();
+      _Input.pressed = 0;
+      final h = await _Harness.pump(tester);
+      await h.typePasscode(tester);
+      h.router.go('/input');
+      await tester.pumpAndSettle();
+      if (wasFocused) {
+        await tester.tap(find.byType(TextField));
+        await tester.pump();
+      }
+      h.lock.wentToBackground(delay: Duration.zero);
+      await tester.pumpAndSettle();
+      expect(h.lock.state.locked, isTrue);
+
+      bool below() => FocusManager.instance.primaryFocus?.context?.findAncestorWidgetOfExactType<_Input>() != null;
+      for (var i = 0; i < 40; i++) {
+        await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+        await tester.pump();
+        expect(below(), isFalse, reason: 'after $i tabs');
+      }
+      for (final k in [
+        LogicalKeyboardKey.arrowDown,
+        LogicalKeyboardKey.arrowUp,
+        LogicalKeyboardKey.enter,
+        LogicalKeyboardKey.space,
+      ]) {
+        await tester.sendKeyEvent(k);
+        await tester.pump();
+        expect(below(), isFalse);
+      }
+      expect(_Input.pressed, 0);
+
+      // Unlocked, the screen below takes the keyboard again. (Enter may have
+      // opened the lock's own "Forgot passcode?" page.)
+      await tester.pumpAndSettle();
+      if (find.byType(PinResetScreen).evaluate().isNotEmpty) await tester.binding.handlePopRoute();
+      await h.typePasscode(tester);
+      expect(h.lock.state.locked, isFalse);
+      await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+      await tester.pump();
+      expect(below(), isTrue);
+    });
+  }
+
+  testWidgets('F-34: Back on the lock moves the lock only, not the app below', (tester) async {
+    final h = await _Harness.pump(tester);
+    await h.typePasscode(tester);
+    h.router.push('/chat/abc');
+    await tester.pumpAndSettle();
+    h.lock.wentToBackground(delay: Duration.zero);
+    await tester.pumpAndSettle();
+
+    expect(await tester.binding.handlePopRoute(), isTrue);
+    await tester.pumpAndSettle();
+    expect(find.text('CHAT abc', skipOffstage: false), findsOneWidget);
+    expect(h.lock.state.locked, isTrue);
+
+    // The reset page inside the lock closes; the lock stays.
+    await tester.tap(find.textContaining('Forgot'));
+    await tester.pumpAndSettle();
+    expect(find.byType(PinResetScreen), findsOneWidget);
+    expect(await tester.binding.handlePopRoute(), isTrue);
+    await tester.pumpAndSettle();
+    expect(find.byType(PinResetScreen), findsNothing);
+    expect(h.lock.state.locked, isTrue);
+    expect(find.text('CHAT abc', skipOffstage: false), findsOneWidget);
+
+    // Unlocked, Back is the app's again.
+    await h.typePasscode(tester);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(find.text('CHAT abc', skipOffstage: false), findsNothing);
+  });
+
+  testWidgets('F-34: the predictive back gesture does not reach a page below the lock', (tester) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.android;
+    Future<void> gesture(String method, [Object? arguments]) =>
+        tester.binding.defaultBinaryMessenger.handlePlatformMessage(
+          SystemChannels.backGesture.name,
+          SystemChannels.backGesture.codec.encodeMethodCall(MethodCall(method, arguments)),
+          (_) {},
+        );
+    Future<void> swipeBack() async {
+      const at = {'touchOffset': [5.0, 300.0], 'progress': 0.0, 'swipeEdge': 0};
+      await gesture('startBackGesture', at);
+      await tester.pump();
+      await gesture('updateBackGestureProgress', {...at, 'progress': 0.5});
+      await tester.pump();
+      await gesture('commitBackGesture');
+      await tester.pumpAndSettle();
+    }
+
+    try {
+      final h = await _Harness.pump(tester);
+      await h.typePasscode(tester);
+      h.router.push('/full');
+      await tester.pumpAndSettle();
+      h.lock.wentToBackground(delay: Duration.zero);
+      await tester.pumpAndSettle();
+      await swipeBack();
+      expect(find.text('FULL SCREEN', skipOffstage: false), findsOneWidget);
+      expect(h.lock.state.locked, isTrue);
+
+      await h.typePasscode(tester);
+      await swipeBack();
+      expect(find.text('FULL SCREEN', skipOffstage: false), findsNothing, reason: 'the gesture works again');
+    } finally {
+      debugDefaultTargetPlatformOverride = null;
+    }
   });
 
   testWidgets('a link handed over again (the user tapped it again) opens '

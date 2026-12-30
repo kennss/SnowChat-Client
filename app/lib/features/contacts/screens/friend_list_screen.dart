@@ -9,7 +9,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-04-09
-/// @lastUpdated 2026-12-15 (Report in the More sheet — the report screen with the 1:1 chat's messages, design
+/// @lastUpdated 2026-12-30 (F-33: the call entry passes no relay setting). Earlier 2026-12-15 (Report in the More sheet — the report screen with the 1:1 chat's messages, design
 ///              2026-12-15-app-review-1028 §4.1). Earlier 2026-12-11 (QA-21: the More sheet shows "Their name: …" under a name this user gave; QA-12: Cancel on the first-call policy calls nobody; accepting a request from an account the organisation has not confirmed asks first — R-03,
 ///              F-17). Earlier 2026-12-09 (a call that cannot start says so in words — callStartFailureText). Earlier 2026-12-09 (a received request shows the requester's organisation status — §6.4). Earlier 2026-12-08 (moved from features/channels — communities left the server; friends live in contacts). Earlier 2026-12-07 (a row shows the trust shield after the name — green verified, grey not verified, red
 ///              a refused key; a tap opens the safety number — design 2026-12-07-peer-trust-shield).
@@ -63,7 +63,6 @@ import '../blocked_peer_prompt.dart';
 import '../contact_provider.dart';
 import '../widgets/peer_name_sheet.dart';
 import '../../security/peer_trust.dart';
-import '../../settings/settings_provider.dart';
 import '../../org/org_confirm.dart';
 import '../../org/org_status.dart';
 import '../../report/account_report.dart' show ReportContext;
@@ -631,7 +630,7 @@ class _FriendListScreenState extends ConsumerState<FriendListScreen> {
   }
 
   /// A voice call from the sheet: the same start as the chat's call button
-  /// (first-call policy dialog, alwaysRelay, the peer's name from this
+  /// (first-call policy dialog, the peer's name from this
   /// device). app.dart pushes /call when the call goes outgoing.
   Future<void> _placeVoiceCall(Contact c) async {
     // An account this user blocked: offer to unblock first.
@@ -648,11 +647,9 @@ class _FriendListScreenState extends ConsumerState<FriendListScreen> {
     if (!await VoipPolicyDialog.showIfNeeded(context)) return;
     if (!mounted) return;
     final notifier = ref.read(callProvider.notifier);
-    final alwaysRelay = ref.read(settingsProvider).callAlwaysRelay;
     unawaited(notifier
         .startCall(
       recipientSnowchatId: c.snowChatId,
-      alwaysRelay: alwaysRelay,
       remoteDisplayName: friendListName(c),
     )
         .catchError((Object e) {

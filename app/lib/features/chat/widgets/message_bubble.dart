@@ -3,7 +3,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-03-29
-/// @lastUpdated 2026-12-11 (QA-25: recipientGone — a failed message to an account that no longer exists says so, with no retry). Earlier 2026-12-01 (SC-39 §2.1: the link preview is the one that came inside the message (its row's
+/// @lastUpdated 2026-12-30 (F-02: a group message that missed members says so). Earlier 2026-12-11 (QA-25: recipientGone — a failed message to an account that no longer exists says so, with no retry). Earlier 2026-12-01 (SC-39 §2.1: the link preview is the one that came inside the message (its row's
 ///              metadata, checked again with LinkPreview.fromMetadata) — the bubble no longer takes a
 ///              LinkPreviewService or fetches anything for a URL in the text). Earlier 2026-11-21 (onRetry: a failed message of this user shows "Not sent — tap to retry"
 ///              under the bubble — the 1:1 outbox sends it again). Earlier 2026-08-03 (F7: wrap the text bubble Container in Flexible so a
@@ -117,6 +117,22 @@ class MessageBubble extends StatelessWidget {
                   ),
                 ),
               ],
+            ),
+          ),
+        ],
+      );
+    }
+    if (isMine && message.status == MessageStatus.partlySent) {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.end,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          bubble,
+          const Padding(
+            padding: EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+            child: Text(
+              'Not delivered to everyone',
+              style: TextStyle(color: SnowColors.textTertiary, fontSize: 12),
             ),
           ),
         ],
@@ -398,6 +414,8 @@ class MessageBubble extends StatelessWidget {
         return const Icon(Icons.schedule_rounded, size: 14, color: statusColor);
       case MessageStatus.sent:
         return const Icon(Icons.check_rounded, size: 14, color: statusColor);
+      case MessageStatus.partlySent:
+        return const Icon(Icons.error_outline_rounded, size: 14, color: statusColor);
       case MessageStatus.delivered:
         return const Icon(Icons.done_all_rounded, size: 14, color: statusColor);
       case MessageStatus.read:

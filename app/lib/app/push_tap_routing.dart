@@ -11,12 +11,13 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-12-01
-/// @lastUpdated 2026-12-09 (R-02 / F-05: a remote push's data names no room — only its messageId is read; every
+/// @lastUpdated 2026-12-30 (F-28: a notification opens only the screens notificationRoutePath lists). Earlier 2026-12-09 (R-02 / F-05: a remote push's data names no room — only its messageId is read; every
 ///              room id is checked by chatRoutePath before it becomes a path). Earlier 2026-12-01
 ///
 /// @functions
 ///  - pushTapRoutingProvider: wires the taps of this ProviderScope
-///  - _PushTapRouting.openChatFromPush(): a tapped push to its chat (the room resolved on the
+///  - PushTapRouting.openRoute(): the screen a notification of this app names (F-28)
+///  - PushTapRouting.openChatFromPush(): a tapped push to its chat (the room resolved on the
 ///    device from the opaque message id — moved here from app.dart)
 ///
 /// Notes:
@@ -43,8 +44,8 @@ import 'chat_route.dart';
 import 'pending_navigation.dart';
 import 'providers.dart';
 
-class _PushTapRouting {
-  _PushTapRouting(this._ref);
+class PushTapRouting {
+  PushTapRouting(this._ref);
 
   final Ref _ref;
 
@@ -94,6 +95,18 @@ class _PushTapRouting {
     _go(notice ? '/friends' : '/chat');
   }
 
+  /// A notification that opens a screen, not a chat (a friend request opens
+  /// the Friends tab). F-28: only the screens this app's notifications open —
+  /// the payload may be another app's.
+  void openRoute(String route) {
+    final path = notificationRoutePath(route);
+    if (path == null) {
+      debugPrint('[DeepLink] notification route refused');
+      return;
+    }
+    _go(path);
+  }
+
   /// A remote push names its message only (an opaque per-row id); the room
   /// is resolved on this device. Nothing else in its data is read.
   void _openFromRemote(RemoteMessage message) {
@@ -107,14 +120,13 @@ class _PushTapRouting {
 /// Wires the notification taps of this ProviderScope to the navigation
 /// queue. Read once the app has started (app.dart).
 final pushTapRoutingProvider = Provider<void>((ref) {
-  final routing = _PushTapRouting(ref);
+  final routing = PushTapRouting(ref);
   final notifications = ref.read(notificationServiceProvider);
   notifications.onNotificationTap = (conversationId) {
     debugPrint('[DeepLink] onNotificationTap conv=${logRef(conversationId)}');
     unawaited(routing.openChatFromPush(conversationId: conversationId));
   };
-  // A friend notification opens the Friends tab, not a chat.
-  void routeTap(String route) => routing._go(route);
+  final routeTap = routing.openRoute;
   notifications.onRouteTap = routeTap;
 
   // Background tap → app opened from a notification.

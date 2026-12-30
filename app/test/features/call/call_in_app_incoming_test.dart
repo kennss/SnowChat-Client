@@ -10,7 +10,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-11-21
-/// @lastUpdated 2026-12-19 (P4 review: the window id is the call id; a busy / alreadyEnded report ends the call with
+/// @lastUpdated 2026-12-30 (acceptInAppCall() takes no relay setting). Earlier 2026-12-19 (P4 review: the window id is the call id; a busy / alreadyEnded report ends the call with
 ///              no in-app screen, M-1). Earlier 2026-12-19 (flutter_native_callkit: V3 by the report's result, no grace timer; the fake is
 ///              FakeCallKitManager; D-11 and the in-app answer cases). Earlier 2026-12-18 (the CallKit fake has no mute events: CallKitManager.muteEvents, systemMuted). Earlier 2026-12-15 (the signaling fake takes the wait arguments of a send (cancel, waitUntil, connectWait)). Earlier 2026-12-01 (SC-36: a window counts for the ringing call only when the plugin's
 ///              window list gives it that call id — the fake lists its windows; the nonce is a
@@ -167,7 +167,7 @@ void main() {
   test("the in-app Accept answers the system call", () {
     fakeAsync((async) {
       final (notifier, _, _, callKit) = ringing(async, report: SystemIncomingResult.noSystemUi);
-      unawaited(notifier.acceptInAppCall(localAlwaysRelay: false));
+      unawaited(notifier.acceptInAppCall());
       async.flushMicrotasks();
       expect(callKit.answered, [_callId]);
     });

@@ -7,7 +7,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-11-20
-/// @lastUpdated 2026-12-11 (QA-31: the noAccount failure's text). Earlier 2026-12-10 (an admin learns of a join request: gv2WaitingRequestsProvider — every community's
+/// @lastUpdated 2026-12-30 (F-25: canStartOver asks gv2MayStartOver; canUseAgain). Earlier 2026-12-11 (QA-31: the noAccount failure's text). Earlier 2026-12-10 (an admin learns of a join request: gv2WaitingRequestsProvider — every community's
 ///              waiting requests, for the Communities tab badge and the roster rows — and gv2JoinRequestNotifierProvider,
 ///              a local notification when one starts waiting; before, a request waited silently in the community's
 ///              info screen). Earlier 2026-12-09 (public listings, design 2026-12-08 §3.10: Gv2GroupView.canList, gv2ListingProvider, gv2ListingOfferedProvider, gv2ListingFailureText). Earlier 2026-12-09 (start over, design 2026-12-08 §6.6: Gv2Standing.moved — a group a member started over is read-only, canWrite false; Gv2GroupView.canStartOver / movedBySnowId; an invite pairs with the moved group of the same sender and kind — Gv2InviteView.movedFromGroupId / movedFromTitle). Earlier 2026-12-09 (gv2NotRunningText — B-2). Earlier 2026-12-09 (an invite is listed once this device has checked its inviter's member row, and names the inviter by the name it joined the group with when confirmed — gv2InviterChecksProvider; contact names still come first. Listed before the check, the invite and its notification named the inviter by a short snowId). Earlier 2026-12-08 (communities: gv2CommunitiesProvider, the kind of a view and of an invite, a view's valid title, gv2AvatarProvider; members show the name they joined with — gv2DisplayName(joinName:); the text of Gv2GroupFailure.noValidTitle). Earlier 2026-11-22 (gv2KnownNamesProvider: the names of the friend list on this device — no
@@ -68,7 +68,7 @@ import '../../../core/group_v2/gv2_avatar_blob.dart';
 import '../../../core/group_v2/gv2_groups.dart';
 import '../../../core/group_v2/gv2_keys.dart' show Gv2GroupKind;
 import '../../../core/group_v2/gv2_payloads_v2.dart';
-import '../../../core/group_v2/gv2_store.dart' show gv2KindOfRow;
+import '../../../core/group_v2/gv2_store.dart' show gv2MayStartOver, gv2KindOfRow;
 import '../../../core/group_v2/gv2_trusted_keys.dart' show gv2GroupsAvailable;
 import '../../../core/storage/database.dart';
 import '../../../core/storage/tables/gv2_tables.dart';
@@ -288,14 +288,18 @@ class Gv2GroupView {
       row.movedBySnowId == null &&
       row.movingTo == null &&
       validTitle != null &&
-      (_ownerOrAdmin ||
-          !members.any(
-            (m) =>
-                !m.isMe &&
-                m.role >= gv2RoleAdmin &&
-                m.confirmed &&
-                m.reach == Gv2Reach.ok,
-          ));
+      gv2MayStartOver([
+        for (final m in members)
+          (
+            ciphertext: m.ciphertext,
+            role: m.role,
+            reachable: m.isMe || (m.confirmed && m.reach == Gv2Reach.ok),
+          ),
+      ], who: row.myCiphertext);
+
+  /// Whether the user may go on with a group that a moved notice closed
+  /// (Gv2GroupStartOver.useAgain, F-25).
+  bool get canUseAgain => standing == Gv2Standing.moved;
 
   /// Whether this account may change the group at all: a confirmed member
   /// of a group on no hold, with groups running on this device.

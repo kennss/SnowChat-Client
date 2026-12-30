@@ -5,7 +5,7 @@
 /// @author      Kennt Kim
 /// @company     Calida Lab
 /// @created     2026-12-22
-/// @lastUpdated 2026-12-22
+/// @lastUpdated 2026-12-30 (F-07: a key store that does not answer). Earlier 2026-12-22
 ///
 /// @functions
 ///  - main(): the cases
@@ -23,6 +23,7 @@ import 'package:snowchat/core/crypto/signal_state_store.dart';
 import 'package:snowchat/core/errors/device_failure.dart';
 import 'package:snowchat/core/storage/database.dart';
 import 'package:snowchat/core/storage/database_key_manager.dart';
+import 'package:snowchat/core/storage/encrypted_database.dart';
 import 'package:sqlite3/sqlite3.dart';
 
 SqliteException _sqlite(int extended) => SqliteException(extendedResultCode: extended, message: 'secret text');
@@ -36,6 +37,7 @@ void main() {
     expect(isDeviceFailure(PlatformException(code: 'x')), isTrue);
     expect(isDeviceFailure(MissingPluginException()), isTrue);
     expect(isDeviceFailure(const DatabaseKeyUnavailableException('x')), isTrue);
+    expect(isDeviceFailure(const DatabaseDamagedException('x')), isTrue);
     expect(isDeviceFailure(const SignalNotReady()), isTrue);
     expect(isDeviceFailure(const SignalStoreUnavailable('x')), isTrue);
   });

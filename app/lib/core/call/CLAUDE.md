@@ -613,8 +613,11 @@ if (Platform.isAndroid) {
 ```dart
 // 설정 → 개인정보 → 통화
 // "항상 Relay 사용 (IP 주소 숨기기)"
-final alwaysRelay = await _secureStorage.read('call_always_relay') == 'true';
+final relay = await ref.read(settingsProvider.notifier).callAlwaysRelayForCall();
 ```
+
+- 걸거나 받는 순간에 `CallNotifier`가 한 곳(`_alwaysRelay`)에서 읽는다. 화면이나 시스템 창에서 넘기지 않는다 — 받는 길마다 넘기던 때에 시스템 화면으로 받은 통화가 이 값을 빠뜨렸다(F-33, 2026-12-30).
+- 저장된 값을 기다린다. 읽을 수 없으면 켜짐으로 다룬다(주소를 숨기는 쪽).
 
 ### 8.2 PeerConnection 설정
 
@@ -700,6 +703,7 @@ Future<void> handleIncomingCall(CallInvitePayload payload) async {
     - 계정이 없는 Welcome에서는 묻지 않는다.
     - 마이크를 첫 실행에 묻는 원칙은 그대로다.
 - **받을 때 마이크를 못 열면 바로 끝낸다** — `CallService._acceptCallImpl`: 권한이 없으면 `call_end` reason `permission_denied`, 그 밖의 실패는 `failed`(`microphoneGranted()`로 구분). 거는 쪽 OutgoingCallScreen이 사유를 보여 준다.
+- **받기의 준비가 실패하면 걸기와 같은 길로 끝낸다 (F-36, 2026-12-30)** — `CallService._endFailedSetup`: 마이크를 놓고, 상대에게 `call_end`(`failed` / `permission_denied`), 시스템 통화도 끝낸다. 준비가 도는 사이 다른 통화가 묶였으면 그 통화는 건드리지 않는다.
 - 권한 창은 `record` 패키지(`AudioRecorder.hasPermission`)로 띄운다 — 음성 메시지와 같은 권한. **통화 코드(core/call, features/call)는 `record`를 import하지 않는다**(§2.3): 헬퍼는 core/permissions에 있고 통화 코드는 `microphoneGranted()`만 부른다. 녹음은 하지 않는다.
 - `permission_handler`는 쓰지 않는다: iOS에서 권한마다 Podfile 매크로(`PERMISSION_MICROPHONE=1`)로 켜야 하고, 없으면 묻지도 않고 거부를 돌려준다.
 
@@ -730,6 +734,7 @@ Future<void> handleIncomingCall(CallInvitePayload payload) async {
   - answer는 have-local-offer일 때만, 재시작이면 지금 remote 자격과 다를 때만 적용한다.
   - 받는 쪽은 같은 재시작 offer에 같은 answer를 다시 보낸다.
 - **끝 = 시간**: 끊김(Disconnected·Failed)부터 `iceRecoveryDeadline` 75초, 양쪽 공용(O-1). 지나면 `call_end` reason `failed`를 보내고 끝낸다.
+- **받은 뒤 첫 연결의 시한 (F-37, 2026-12-30)**: `connectDeadline` 45초 — 받는 쪽은 받기부터, 거는 쪽은 `rtc_answer`부터. 한 번 연결되면 없어진다. 지나면 `call_end` reason `failed`. offer가 오지 않으면 ICE가 시작하지 않아 위의 75초도 시작하지 않는다.
 - **받는 쪽**: 같은 통화의 `rtc_offer`가 큐에 더 있으면 지금 재시작 offer는 건너뛴다.
 - **신호 소켓(R0)**: 망이 바뀌면 `SocketManager`가 연결된 소켓을 확인한다.
   - 연결 때 있던 기기 주소가 사라졌으면 바로 다시 연결한다.
@@ -1059,3 +1064,5 @@ Phase E (PushKit/CallKit/ConnectionService)
 - 동적 R7-2: `CallSignaling`의 전송은 시작 때 계정(`actingAccount`, `actingCallAccount`)에 묶여 연결 대기 뒤·ratchet 직전에 다시 확인, 다르면 봉인 없이 gone. dispose된 신호를 일괄 취소하지 않음(같은 계정 재생성 뒤엔 나감).
 - 전송 형식·저장 변경 없음(인계는 프로세스 메모리). 시험: `call_end_ack_after_send_test.dart`·`call_signaling_recovery_test.dart`(리뷰 7차 시험 합침), `test/features/onboarding/account_change_restart_test.dart`. |
 | 2026-12-22 | P-19·P-11 — §3.3.3 신설: 이 기기의 실패(Keychain·DB·상태 미준비)는 5분 안에 같은 봉투로 다시, 복구 없음; 신호 평문에 받는 계정 `to`(없으면 1031까지의 빌드로 보고 받아들임). 중계 형식·서버 변경 없음, 새로 저장하는 것 없음. 설계 `Documentation/TO-DO/2026-12-22-audit-fixes-design.md` §3.5·§5.3. |
+| 2026-12-30 | F-33·F-36·F-37 — "Always Relay Calls"는 `CallNotifier`가 걸거나 받을 때 스스로 읽는다(시스템 화면으로 받은 통화가 빠뜨리던 것, §8.1). 받기 준비의 모든 실패는 `_endFailedSetup`으로 끝난다(§9.4). 받은 뒤 45초 안에 연결되지 않으면 끝난다(§9.5). 끝난 통화의 늦은 일(예열·SDP 만들기·연결이 알리는 상태)은 다음 통화를 건드리지 않는다: `await` 뒤에는 `_ensureSameCall(callId)`, 연결에서 기다린 뒤와 연결의 핸들러에서는 `_isCurrent(pc)`. 전송 형식·저장 변경 없음. 설계 `Documentation/TO-DO/2026-12-30-app-1033-design.md` §E. 시험 `call_always_relay_test.dart`, `call_accept_end_test.dart`. |
+| 2026-12-30 | 수신 표시는 한 번에 하나 (Android) — 앱이 앞에 있을 때 플러그인의 수신 배너와 앱이 연 수신 화면(`showIncomingScreen`)이 겹쳤다. 플러그인이 정한다: 수신 화면이 앞에 있으면 알림은 배너 없이, 울리는 중 떠나면(홈) 배너가 돌아온다. 앱은 울림이 `shown`이 되면 바로 `showIncomingScreen`을 부른다(500 ms 안이면 배너가 한 번도 안 뜬다) — 그대로 유지할 것. 앱 코드 변경 없음, 플러그인 2143694. 설계 `Documentation/TO-DO/2026-12-18-native-callkit-design.md` §7.2. |
